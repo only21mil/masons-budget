@@ -1,7 +1,7 @@
 import { type FamilyMember, ledgerOwner } from "./family.ts"
 import { isConvexInt64 } from "./convexInt64.ts"
 import type { BTCBillPay, Transaction } from "./readModel.ts"
-import { spendAmount } from "./readModel.ts"
+import { spendContribution } from "./spendRule.ts"
 import { isIsoDate } from "./todo.ts"
 
 export interface MoneyOutTransactionSource {
@@ -46,22 +46,21 @@ export function deriveMoneyOutToday(input: {
     .filter((row) =>
       ledgerOwner(row.owner) === owner &&
       row.date === input.date &&
-      row.category.toLowerCase() !== "income" &&
-      row.category.toLowerCase() !== "credit card payment"
+      spendContribution({ kind: "transaction", category: row.category, amountCents: row.amount }) !== null
     )
-    .map((row) => ({ kind: "transaction", row, contributionCents: spendAmount(row) }))
+    .map((row) => ({ kind: "transaction", row, contributionCents: spendContribution({ kind: "transaction", category: row.category, amountCents: row.amount })! }))
   const billPaySources: MoneyOutBillPaySource[] = input.billPays
     .filter((row) =>
       ledgerOwner(row.owner) === owner &&
       row.date === input.date &&
-      row.budgetEffect !== "credit_card_payment"
+      spendContribution({ kind: "btc_bill_pay", budgetEffect: row.budgetEffect, amountUsd: row.amountUsd, feeUsd: row.feeUsd }) !== null
     )
     .map((row) => ({
       kind: "btc_bill_pay",
       row,
       principalCents: row.amountUsd,
       feeUsdCents: row.feeUsd,
-      contributionCents: checkedCentsAdd(row.amountUsd, row.feeUsd),
+      contributionCents: spendContribution({ kind: "btc_bill_pay", budgetEffect: row.budgetEffect, amountUsd: row.amountUsd, feeUsd: row.feeUsd })!,
     }))
   const sources: MoneyOutTodaySource[] = [...transactionSources, ...billPaySources]
 

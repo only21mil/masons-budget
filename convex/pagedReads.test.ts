@@ -1,0 +1,51 @@
+import type { FunctionReference } from "convex/server";
+import { describe, expect, it } from "vitest";
+import { freshSecret, setDeploymentEnv, testConvex, useIsolatedDeploymentEnv } from "./harness.test-utils";
+
+useIsolatedDeploymentEnv();
+const page = "tables:listTransactionsPage" as unknown as FunctionReference<"query", "public", { viewer: "victor"; owner: "victor"; cursor: string | null; pageSize: number; token: string }, { rows: unknown[]; isDone: boolean; nextCursor: string | null; domainRevision: number }>;
+
+describe("cursor-paged reads", () => {
+  it("returns a bounded page and a revision fence", async () => {
+    const t = testConvex();
+    const token = freshSecret();
+    setDeploymentEnv({ CONVEX_READ_TOKEN: token });
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i += 1) await ctx.db.insert("transactions", { txId: `page-${i}`, owner: "victor", date: "2027-01-01", month: "2027-01", merchant: "Synthetic", amountCents: 100n, category: "Groceries", sourceFile: "transactions", updatedAtMs: i });
+      await ctx.db.insert("ownerRevisionState", { owner: "victor", revision: 1, domains: { transactions: 7, income: 0, todos: 0, btcBuys: 0, btcBillPays: 0, btcTransfers: 0, btcAccounts: 0, budget: 0, btcBalance: 0, balances: 0, finance: 0 }, updatedAtMs: 1 });
+    });
+    const result = await t.query(page, { viewer: "victor", owner: "victor", cursor: null, pageSize: 2, token });
+    expect(result.rows).toHaveLength(2);
+    expect(result.domainRevision).toBe(7);
+    expect(result.isDone).toBe(false);
+    await expect(t.query(page, { viewer: "victor", owner: "victor", cursor: null, pageSize: 0, token })).rejects.toThrow(/PAGE_SIZE_INVALID/);
+  });
+
+  it("drains every page and returns null only on the final page", async () => {
+    const t = testConvex();
+    const token = freshSecret();
+    setDeploymentEnv({ CONVEX_READ_TOKEN: token });
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 5; i += 1) {
+        await ctx.db.insert("transactions", {
+          txId: `drain-${i}`, owner: "victor", date: `2027-01-0${i + 1}`,
+          month: "2027-01", merchant: "Synthetic", amountCents: 100n,
+          category: "Groceries", sourceFile: "transactions", updatedAtMs: i,
+        });
+      }
+    });
+    let cursor: string | null = null;
+    let pages = 0;
+    while (true) {
+      const result = await t.query(page, { viewer: "victor", owner: "victor", cursor, pageSize: 2, token });
+      pages += 1;
+      if (result.isDone) {
+        expect(result.nextCursor).toBeNull();
+        break;
+      }
+      expect(result.nextCursor).toEqual(expect.any(String));
+      cursor = result.nextCursor;
+    }
+    expect(pages).toBe(3);
+  });
+});

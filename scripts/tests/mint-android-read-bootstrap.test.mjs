@@ -66,7 +66,7 @@ test("dry-run needs no token and creates no pairing material", async () => {
   );
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no request, file write, or secret generation/);
-  assert.match(result.stdout, /capabilities=todos:write,transactions:write,budget:write,bitcoin:write/);
+  assert.match(result.stdout, /capabilities=\n/);
   await assert.rejects(readFile(output), /ENOENT/);
 });
 
@@ -95,6 +95,7 @@ test("mint sends the exact locked wire shape and writes only pairId dot canonica
   const body = JSON.parse(requests[0].body);
   assert.deepEqual(Object.keys(body.args).sort(), [
     "capabilities",
+    "contract",
     "expiresAt",
     "pairId",
     "profile",
@@ -102,6 +103,7 @@ test("mint sends the exact locked wire shape and writes only pairId dot canonica
     "token",
   ]);
   assert.equal(body.path, "dataFiles:createAndroidReadBootstrap");
+  assert.equal(body.args.contract, 2);
   assert.deepEqual(body.args.capabilities, ANDROID_BOOTSTRAP_CAPABILITIES);
   assert.deepEqual(ANDROID_BOOTSTRAP_CAPABILITIES, ["todos:write", "transactions:write", "budget:write", "bitcoin:write"]);
   assert.equal(Object.isFrozen(ANDROID_BOOTSTRAP_CAPABILITIES), true);
@@ -197,7 +199,9 @@ test("redirect and malformed or oversized responses leave no file", async () => 
  test("capability option accepts a legacy todo grant and rejects invalid grants", () => {
   assert.deepEqual(validateCapabilities("todos:write"), ["todos:write"]);
   assert.deepEqual(validateCapabilities(ANDROID_BOOTSTRAP_CAPABILITIES), ANDROID_BOOTSTRAP_CAPABILITIES);
-  for (const value of ["", "todos:write,todos:write", "admin:write", []]) {
+  assert.deepEqual(validateCapabilities([]), []);
+  assert.deepEqual(validateCapabilities("none"), []);
+  for (const value of ["", "todos:write,todos:write", "admin:write"]) {
     assert.throws(() => validateCapabilities(value), /capabilities/);
   }
 });

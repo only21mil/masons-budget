@@ -1,0 +1,13 @@
+[
+  {"id":"buy-exact","kind":"buy","sats":"100000","usdCents":"6000","priceCents":"6000000","bps":"200","expect":true},
+  {"id":"buy-plus-edge","kind":"buy","sats":"100000","usdCents":"6123","priceCents":"6000000","bps":"200","expect":true},
+  {"id":"buy-plus-over","kind":"buy","sats":"100000","usdCents":"6124","priceCents":"6000000","bps":"200","expect":false},
+  {"id":"buy-minus-edge","kind":"buy","sats":"100000","usdCents":"5883","priceCents":"6000000","bps":"200","expect":true},
+  {"id":"buy-minus-over","kind":"buy","sats":"100000","usdCents":"5876","priceCents":"6000000","bps":"200","expect":false},
+  {"id":"buy-digit-slip","kind":"buy","sats":"1000000","usdCents":"6000","priceCents":"6000000","bps":"200","expect":false},
+  {"id":"buy-penny-floor","kind":"buy","sats":"17","usdCents":"1","priceCents":"6000000","bps":"200","expect":true},
+  {"id":"bp-exact","kind":"bill_pay","sats":"50000","usdCents":"3000","priceCents":"6000000","bps":"25","expect":true},
+  {"id":"bp-principal-only-sats","kind":"bill_pay","sats":"49584","usdCents":"3000","priceCents":"6000000","bps":"25","expect":false},
+  {"id":"bp-edge","kind":"bill_pay","sats":"50141","usdCents":"3000","priceCents":"6000000","bps":"25","expect":true},
+  {"id":"bp-over","kind":"bill_pay","sats":"50142","usdCents":"3000","priceCents":"6000000","bps":"25","expect":false}
+]

@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+
+export const APPROVED_CONVEX_ORIGIN = "https://victors-macbook-pro.tail69757d.ts.net";
+
+function fail(message) { throw new Error(message); }
+export function assertApprovedOrigin(raw = process.env.CONVEX_SELF_HOSTED_URL) {
+  if (raw !== APPROVED_CONVEX_ORIGIN) fail(`CONVEX_SELF_HOSTED_URL must equal ${APPROVED_CONVEX_ORIGIN}.`);
+  return raw;
+}
+
+async function versionProbe(origin, fetchImpl) {
+  const response = await fetchImpl(`${origin}/version`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const contentType = response.headers.get("content-type") ?? "";
+  const body = await response.text();
+  if (!response.ok || !contentType.toLowerCase().startsWith("text/plain") || body.trim() !== "unknown") {
+    fail("MBP /version probe did not return 200 text/plain unknown.");
+  }
+}
+
+function envNames(run = spawnSync("npx", ["convex", "env", "list"], { encoding: "utf8" })) {
+  if (run.status !== 0) fail("npx convex env list failed.");
+  return new Set(String(run.stdout).split(/\r?\n/).flatMap((line) => {
+    const match = /^([A-Z][A-Z0-9_]*)=/.exec(line.trim());
+    return match ? [match[1]] : [];
+  }));
+}
+
+function printEnvPosture(names) {
+  for (const name of ["ALLOW_TOKENLESS_READ", "ALLOW_TOKENLESS_SYNC", "CONVEX_READ_TOKEN_NEXT", "CONVEX_SYNC_TOKEN_NEXT"]) {
+    const state = names.has(name) ? "present" : "absent";
+    console.log(`${name}: ${state}`);
+    if (state === "present") fail(`${name} must be absent for Gate 0A preflight.`);
+  }
+  for (const name of ["CONVEX_READ_TOKEN", "CONVEX_SYNC_TOKEN"]) {
+    console.log(`${name}: ${names.has(name) ? "present" : "absent"}`);
+    if (!names.has(name)) fail(`${name} is required for Gate 0A preflight.`);
+  }
+  console.log(`DEVICE_TOKEN_PEPPER: ${names.has("DEVICE_TOKEN_PEPPER") ? "present" : "absent"}`);
+}
+
+async function call(origin, path, args, token, fetchImpl) {
+  const body = { path, args: token === undefined ? args : { ...args, token }, format: "json" };
+  const response = await fetchImpl(`${origin}/api/query`, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  const value = await response.json().catch(() => null);
+  return { response, value };
+}
+
+async function authProbe(origin, path, args, knownGood, fetchImpl) {
+  const anonymous = await call(origin, path, args, undefined, fetchImpl);
+  const wrong = await call(origin, path, args, "wave0-preflight-wrong-token", fetchImpl);
+  const good = await call(origin, path, args, knownGood, fetchImpl);
+  if (anonymous.value?.status === "success" || wrong.value?.status === "success" || good.value?.status !== "success") fail(`${path} auth probe did not match rejected/rejected/accepted.`);
+}
+
+export async function runPreflight({ env = process.env, fetchImpl = fetch, runCommand } = {}) {
+  const origin = assertApprovedOrigin(env.CONVEX_SELF_HOSTED_URL);
+  await versionProbe(origin, fetchImpl);
+  const names = envNames(runCommand ? runCommand() : undefined);
+  printEnvPosture(names);
+  const token = env.CONVEX_READ_TOKEN;
+  if (!token) fail("CONVEX_READ_TOKEN is required for live probes.");
+  await authProbe(origin, "dataFiles:list", {}, token, fetchImpl);
+  await authProbe(origin, "tables:getOwnerRevisions", { viewer: "victor" }, token, fetchImpl);
+  await authProbe(origin, "marketQuotes:getSnapshot", {}, token, fetchImpl);
+  console.log("sync-auth: auth gate probe deferred until an invalid mutation is exercised");
+  console.log("MBP preflight: PASS");
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  runPreflight().catch((error) => { console.error(`FAIL: ${error instanceof Error ? error.message : "preflight failed"}`); process.exitCode = 1; });
+}

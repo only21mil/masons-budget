@@ -1,0 +1,8 @@
+{
+  "contractVersion": 1,
+  "month": "2027-01",
+  "budgets": {"adult":{"owner":"victor","categories":[{"name":"Groceries","budgetCents":"50000"},{"name":"Dining","budgetCents":"20000"},{"name":"Utilities","budgetCents":"15000"}]},"mason":{"owner":"mason","categories":[{"name":"Dining","budgetCents":"10000"}]}},
+  "transactions":[{"id":"t1","owner":"victor","date":"2027-01-03","category":"Groceries","amountCents":"12345"},{"id":"t2","owner":"victor","date":"2027-01-03","category":"groceries","amountCents":"1000"},{"id":"t3","owner":"victor","date":"2027-01-04","category":"Groceries","amountCents":"-200"},{"id":"income","owner":"victor","date":"2027-01-04","category":" income ","amountCents":"30000"}],
+  "billPays":[{"id":"bp1","owner":"victor","date":"2027-01-05","category":"Utilities","budgetEffect":"budget_category","amountUsdCents":"2200","feeUsdCents":"25"},{"id":"bp2","owner":"victor","date":"2027-01-05","category":"Anything","budgetEffect":"credit_card_payment","amountUsdCents":"4000","feeUsdCents":"25"}],
+  "expect":{"adultTotalSpendCents":"15370","adultUncategorisedCents":"0","masonTotalSpendCents":"0"}
+}

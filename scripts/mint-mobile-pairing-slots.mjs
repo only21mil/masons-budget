@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mint mobile pairing slots for a Vogel Vault build (SAT-1508).
 //
-// Creates N one-time pairing slots in Convex (dataFiles:createMobilePairing)
+// Creates N one-time pairing slots in Convex (dataFiles:createMobilePairings)
 // and writes the matching app pairing URLs to a private file. The URLs embed
 // the pair secret; the server stores only sha256(pairId.secret). The app's
 // MC2MobileWritebackClient.pairFragment parses `#pair=<pairId>.<secret>` and
@@ -34,6 +34,12 @@ import {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const deviceProfiles = ["victor", "rachel", "mason", "maddox"];
+const deviceCapabilities = [
+  "todos:write",
+  "transactions:write",
+  "budget:write",
+  "bitcoin:write",
+];
 
 function parseEnvFile(file) {
   const out = {};
@@ -64,8 +70,9 @@ function usage() {
 Options:
   --build <n>   Build number used in pairId naming. Required.
   --count <n>   Number of one-time URLs to mint. Default: 8.
-  --days <n>    Expiration window in days. Default: 365.
+  --hours <n>   Expiration window in hours (1-24). Default: 24.
   --profile <p> Required credential-bound task profile.
+  --capabilities <list|none> Comma-separated grants. Default: todos:write.
   --out <path>  Private output JSON path. Default: ~/.openclaw/private/vogel-vault-pairing/vv-build<n>-pairing-urls.json
   --dry-run     Validate arguments and show destination paths without minting or writing files.
 
@@ -92,20 +99,41 @@ if (!/^\d+$/.test(build)) {
   process.exit(2);
 }
 const count = Number(argValue("--count", "8"));
-const days = Number(argValue("--days", "365"));
+if (args.includes("--days")) {
+  console.error("ERROR: --days was removed; pairing slots live at most 24 hours (--hours).");
+  process.exit(2);
+}
+const hours = Number(argValue("--hours", "24"));
 const profile = argValue("--profile", null);
+const capabilitiesArg = argValue("--capabilities", "todos:write");
 const dryRun = args.includes("--dry-run");
 if (!Number.isInteger(count) || count < 1 || count > 50) {
   console.error("ERROR: --count must be an integer from 1 to 50.");
   process.exit(2);
 }
-if (!Number.isFinite(days) || days < 1) {
-  console.error("ERROR: --days must be a number >= 1.");
+if (!Number.isInteger(hours) || hours < 1 || hours > 24) {
+  console.error("ERROR: --hours must be an integer from 1 to 24.");
   process.exit(2);
 }
 if (profile === null || !deviceProfiles.includes(profile)) {
   console.error(`ERROR: --profile must be one of: ${deviceProfiles.join(", ")}.`);
   process.exit(2);
+}
+let capabilities;
+if (capabilitiesArg === "none") {
+  capabilities = [];
+} else {
+  capabilities = capabilitiesArg.split(",").map((capability) => capability.trim());
+  if (
+    capabilities.length === 0 ||
+    capabilities.some((capability) => !deviceCapabilities.includes(capability)) ||
+    new Set(capabilities).size !== capabilities.length
+  ) {
+    console.error(
+      `ERROR: --capabilities must be none or a comma list of: ${deviceCapabilities.join(", ")}.`,
+    );
+    process.exit(2);
+  }
 }
 const outFile = argValue(
   "--out",
@@ -144,8 +172,9 @@ if (dryRun) {
   console.log(`convexUrl=${convexUrl}`);
   console.log(`build=${build}`);
   console.log(`count=${count}`);
-  console.log(`days=${days}`);
+  console.log(`hours=${hours}`);
   console.log(`profile=${profile}`);
+  console.log(`capabilities=${capabilities.length === 0 ? "none" : capabilities.join(",")}`);
   console.log(`out=${outFile}`);
   console.log(`redacted-manifest=${manifestFile}`);
   process.exit(0);
@@ -181,48 +210,53 @@ async function convexMutation(fnPath, fnArgs) {
   return body.value;
 }
 
-const expiresAt = Date.now() + days * 24 * 60 * 60 * 1000;
+async function cancelPairings(pairIds) {
+  let lastError;
+  for (const delay of [0, 1000, 2000, 4000]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      const result = await convexMutation("dataFiles:cancelMobilePairings", { pairIds, token: syncToken });
+      console.log(`cancelled=${result.cancelled} alreadyClaimed=${result.alreadyClaimed?.length ?? 0} notFound=${result.notFound}`);
+      return result;
+    } catch (error) { lastError = error; }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Pairing orphan cleanup failed.");
+}
+
+const expiresAt = Date.now() + hours * 60 * 60 * 1000;
 const urls = [];
 const redactedSlots = [];
+const slots = [];
 
 for (let i = 1; i <= count; i++) {
   const pairId = `vv${build}-slot-${i}-${b64url(crypto.randomBytes(6))}`;
   const secret = b64url(crypto.randomBytes(24));
   const rawPair = `${pairId}.${secret}`;
   const proofHash = crypto.createHash("sha256").update(rawPair, "utf8").digest("hex");
+  slots.push({ pairId, proofHash });
+  urls.push(`${convexUrl}/#pair=${rawPair}`);
+  redactedSlots.push({ pairId, expiresAt });
+}
 
-  await convexMutation("dataFiles:createMobilePairing", {
-    pairId,
-    proofHash,
+try {
+  await convexMutation("dataFiles:createMobilePairings", {
+    slots,
     expiresAt,
-    createdBy: `SAT-1508 build${build} slot-${i}`,
+    createdBy: `SAT-1508 build${build}`,
+    capabilities,
     profile,
     token: syncToken,
   });
-
-  urls.push(`${convexUrl}/#pair=${rawPair}`);
-  redactedSlots.push({ pairId, expiresAt });
-  console.log(`minted ${pairId} (expires ${new Date(expiresAt).toISOString()})`);
+  fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(outFile, JSON.stringify(urls, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(manifestFile, JSON.stringify({ build, profile, mintedAt: new Date().toISOString(), expiresAt, note: "Redacted pairing slot manifest — no claim secrets. Distributable.", slots: redactedSlots }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+} catch (error) {
+  try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { /* the original failure remains non-secret */ }
+  for (const output of [outFile, manifestFile]) {
+    if (pathTaken(output)) { try { fs.unlinkSync(output); } catch { /* retain the original failure */ } }
+  }
+  process.exit(1);
 }
-
-fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
-fs.writeFileSync(outFile, JSON.stringify(urls, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-fs.writeFileSync(
-  manifestFile,
-  JSON.stringify(
-    {
-      build,
-      profile,
-      mintedAt: new Date().toISOString(),
-      expiresAt,
-      note: "Redacted pairing slot manifest — no claim secrets. Distributable.",
-      slots: redactedSlots,
-    },
-    null,
-    2,
-  ) + "\n",
-  { flag: "wx", mode: 0o600 },
-);
 
 console.log(`wrote ${urls.length} pairing URLs -> ${outFile}`);
 console.log(`wrote redacted slot manifest -> ${manifestFile}`);

@@ -66,8 +66,11 @@ import {
   custodyValidator,
   familyMemberValidator,
   fiatValuationValidator,
+  revisionDomainsValidator,
 } from "./schema";
 import { normalizeTodoRecord, todoUpdatedMs } from "./todoNormalize";
+import { btcTupleConsistent, BTC_BILL_PAY_TUPLE_TOLERANCE_BPS, BTC_BUY_TUPLE_TOLERANCE_BPS } from "./btcTuple";
+import { ledgerDelete, ledgerInsert, ledgerPatch } from "./ledgerWrites";
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -113,6 +116,7 @@ function warnPermissive(hatchVar: string, tokenVar: string, tokenSet: boolean) {
 
 function validateSyncToken(token?: string) {
   const expected = process.env.CONVEX_SYNC_TOKEN;
+  const next = process.env.CONVEX_SYNC_TOKEN_NEXT;
   if (process.env.ALLOW_TOKENLESS_SYNC === "true") {
     warnPermissive(
       "ALLOW_TOKENLESS_SYNC",
@@ -127,17 +131,20 @@ function validateSyncToken(token?: string) {
         "is being rejected. Configure the deployment write credential — do " +
         "not set ALLOW_TOKENLESS_SYNC to recover.",
     );
-    throw new Error(
-      "Unauthorized: write auth is not configured (fail-closed).",
-    );
+    throw new ConvexError({ code: "SYNC_UNAUTHORIZED", message: "Unauthorized: write auth is not configured (fail-closed)." });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    throw new Error("Unauthorized: invalid sync token");
+  const matchesCurrent = expected !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    throw new ConvexError({ code: "SYNC_UNAUTHORIZED", message: "Unauthorized: invalid sync token" });
   }
 }
 
 function validateReadToken(token?: string) {
   const expected = process.env.CONVEX_READ_TOKEN;
+  const next = process.env.CONVEX_READ_TOKEN_NEXT;
   if (process.env.ALLOW_TOKENLESS_READ === "true") {
     warnPermissive(
       "ALLOW_TOKENLESS_READ",
@@ -152,13 +159,16 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError(
-      "Unauthorized: read auth is not configured (fail-closed).",
-    );
+    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    throw new ConvexError("Unauthorized: invalid read token");
+  const matchesCurrent = expected !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "invalid read token" });
   }
+  console.log("SHARED_TOKEN_READ", "tables");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,13 +274,19 @@ type DeviceReadRequest = {
   deviceToken?: string;
 };
 
+function allowedSwitchTargets(profile: FamilyMember): FamilyMember[] {
+  return profile === "victor" || profile === "rachel"
+    ? [...FAMILY_MEMBERS]
+    : [profile];
+}
+
 async function authorizeQueryViewer(
   ctx: QueryCtx,
   request: DeviceReadRequest,
 ): Promise<ReadAuth> {
   if (request.deviceId !== undefined || request.deviceToken !== undefined) {
     if (request.deviceId === undefined || request.deviceToken === undefined) {
-      throw new ConvexError("Unauthorized: malformed device credential.");
+      throw new ConvexError({ code: "VALIDATION_FAILED", message: "malformed device credential." });
     }
     const device = await authenticateDeviceForRead(
       ctx,
@@ -283,14 +299,13 @@ async function authorizeQueryViewer(
         message: "This device credential is not bound to a profile.",
       });
     }
-    // The credential decides whose eyes this is. A client-asserted viewer that
-    // disagrees is a spoofing attempt, not a preference.
-    if (request.viewer !== device.profile) {
-      throw new ConvexError(
-        "Unauthorized: viewer does not match the credential profile.",
-      );
+    if (!allowedSwitchTargets(device.profile).includes(request.viewer)) {
+      throw new ConvexError({
+        code: "VIEWER_NOT_ALLOWED",
+        message: "This credential cannot view that profile; viewer does not match the credential profile.",
+      });
     }
-    return { viewer: device.profile, sharedToken: false };
+    return { viewer: request.viewer, sharedToken: false };
   }
   validateReadToken(request.token);
   return { viewer: request.viewer, sharedToken: true };
@@ -330,6 +345,20 @@ function resolveOwner(raw: unknown, fileOwner: FamilyMember): FamilyMember {
 
 function postsToHouseholdBitcoinLedger(owner: FamilyMember): boolean {
   return owner === "victor" || owner === "rachel";
+}
+
+async function requireOwnedAccountKey(ctx: MutationCtx, owner: FamilyMember, accountKey: string): Promise<void> {
+  if (!/^\S(?:.*\S)?$/.test(accountKey) || accountKey.length > 128) {
+    deviceFailure("VALIDATION_FAILED", "accountKey must be bounded and have no surrounding whitespace.", "btcBuy", accountKey);
+  }
+  if (!postsToHouseholdBitcoinLedger(owner)) {
+    deviceFailure("VALIDATION_FAILED", "Child Bitcoin buys cannot select a balance account.", "btcBuy", accountKey);
+  }
+  const sourceFile = owner === "rachel" ? "btc-balance-snapshot" : "btc-balance-snapshot";
+  const document = await ctx.db.query("btcBalanceDocuments").withIndex("by_source_file", (q) => q.eq("sourceFile", sourceFile)).unique();
+  if (!document || document.owner !== "victor" || !document.accounts.some((account) => account.key === accountKey)) {
+    deviceFailure("ACCOUNT_NOT_FOUND", "Bitcoin account was not found for this owner.", "btcBuy", accountKey);
+  }
 }
 
 /**
@@ -1091,6 +1120,51 @@ function budgetSourceFor(
 
 const scopeValidator = v.union(v.literal("visible"), v.literal("netWorth"));
 
+const ownerRevisionResultValidator = v.object({
+  contractVersion: v.literal(1),
+  viewer: familyMemberValidator,
+  owners: v.array(v.object({
+    owner: familyMemberValidator,
+    revision: v.float64(),
+    domains: revisionDomainsValidator,
+    updatedAtMs: v.float64(),
+  })),
+  readAuth: v.optional(v.object({ mode: v.literal("shared-token"), deprecated: v.literal(true) })),
+});
+
+export const getOwnerRevisions = query({
+  args: {
+    viewer: familyMemberValidator,
+    token: v.optional(v.string()),
+    deviceId: v.optional(v.string()),
+    deviceToken: v.optional(v.string()),
+  },
+  returns: ownerRevisionResultValidator,
+  handler: async (ctx, { viewer, token, deviceId, deviceToken }) => {
+    const auth = await authorizeQueryViewer(ctx, { viewer, token, deviceId, deviceToken });
+    const owners = ownersInScope(auth.viewer, "visible");
+    const rows = await Promise.all(owners.map(async (owner) => {
+      const state = await ctx.db.query("ownerRevisionState")
+        .withIndex("by_owner", (q) => q.eq("owner", owner)).unique();
+      return {
+        owner,
+        revision: state?.revision ?? 0,
+        domains: state?.domains ?? {
+          transactions: 0, income: 0, todos: 0, btcBuys: 0, btcBillPays: 0,
+          btcTransfers: 0, btcAccounts: 0, budget: 0, btcBalance: 0, balances: 0, finance: 0,
+        },
+        updatedAtMs: state?.updatedAtMs ?? 0,
+      };
+    }));
+    return {
+      contractVersion: 1 as const,
+      viewer: auth.viewer,
+      owners: rows,
+      ...(auth.sharedToken ? { readAuth: { mode: "shared-token" as const, deprecated: true as const } } : {}),
+    };
+  },
+});
+
 /**
  * Executable index audit for public financial reads.
  *
@@ -1154,6 +1228,13 @@ export const PUBLIC_QUERY_INDEX_PLAN = {
     table: "btcAccounts",
     all: { name: "by_owner_key", fields: ["owner", "key"] },
   },
+  listTransactionsPage: { table: "transactions", all: { name: "by_owner_date", fields: ["owner", "date"] } },
+  listIncomePage: { table: "income", all: { name: "by_owner_date_income_id", fields: ["owner", "date", "incomeId"] } },
+  listTodosPage: { table: "todos", all: { name: "by_owner_done", fields: ["owner", "done", "updatedAtMs"] } },
+  listBtcBuysPage: { table: "btcBuys", all: { name: "by_owner_date", fields: ["owner", "date"] } },
+  listBtcBillPaysPage: { table: "btcBillPays", all: { name: "by_owner_date", fields: ["owner", "date"] } },
+  listBtcTransfersPage: { table: "btcTransfers", all: { name: "by_owner_date", fields: ["owner", "date"] } },
+  listBtcAccountsPage: { table: "btcAccounts", all: { name: "by_owner_key", fields: ["owner", "key"] } },
   listBalanceDocuments: {
     table: "balanceDocuments",
     all: { name: "by_owner", fields: ["owner"] },
@@ -1296,7 +1377,7 @@ export const listTodos = query({
         ctx.db
           .query("todos")
           .withIndex(PUBLIC_QUERY_INDEX_PLAN.listTodos.all.name, (q) =>
-            q.eq("owner", viewer).eq("done", doneValue),
+            q.eq("owner", auth.viewer).eq("done", doneValue),
           )
           .order("desc")
           .take(cap),
@@ -1497,6 +1578,93 @@ export const listBtcAccounts = query({
     };
   },
 });
+
+const pagedArgs = {
+  viewer: familyMemberValidator,
+  owner: familyMemberValidator,
+  cursor: v.union(v.string(), v.null()),
+  pageSize: v.float64(),
+  token: v.optional(v.string()),
+  deviceId: v.optional(v.string()),
+  deviceToken: v.optional(v.string()),
+};
+const pageResult = (rows: unknown[], owner: FamilyMember, nextCursor: string | null, isDone: boolean, domainRevision: number, auth: ReadAuth) => ({
+  contractVersion: 1 as const,
+  owner,
+  rows,
+  nextCursor,
+  isDone,
+  domainRevision,
+  ...(auth.sharedToken ? { readAuth: { mode: "shared-token" as const, deprecated: true as const } } : {}),
+});
+function requirePageSize(pageSize: number): number {
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+    throw new ConvexError({ code: "PAGE_SIZE_INVALID", message: "pageSize must be an integer from 1 to 500." });
+  }
+  return pageSize;
+}
+function requirePageOwner(auth: ReadAuth, owner: FamilyMember, scope: VisibilityScope): void {
+  if (!ownersInScope(auth.viewer, scope).includes(owner)) {
+    throw new ConvexError({ code: "READ_FORBIDDEN", message: "Owner is outside the credential's profile scope." });
+  }
+}
+async function revisionFor(ctx: QueryCtx, owner: FamilyMember, domain: string): Promise<number> {
+  const state = await ctx.db.query("ownerRevisionState").withIndex("by_owner", (q) => q.eq("owner", owner)).unique();
+  return state?.domains[domain as keyof typeof state.domains] ?? 0;
+}
+function cursorFailure(): never {
+  throw new ConvexError({ code: "CURSOR_INVALID", message: "The supplied page cursor is invalid." });
+}
+
+export const listTransactionsPage = query({ args: pagedArgs, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, "visible"); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("transactions").withIndex("by_owner_date", (q) => q.eq("owner", args.owner)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectTransaction), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "transactions"), auth);
+}});
+export const listIncomePage = query({ args: pagedArgs, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, "visible"); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("income").withIndex("by_owner_date_income_id", (q) => q.eq("owner", args.owner)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectIncome), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "income"), auth);
+}});
+export const listTodosPage = query({ args: { ...pagedArgs, done: v.boolean() }, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, "visible"); if (args.owner !== auth.viewer) throw new ConvexError({ code: "READ_FORBIDDEN", message: "Todos are profile-bound." }); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("todos").withIndex("by_owner_done", (q) => q.eq("owner", args.owner).eq("done", args.done)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectTodo), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "todos"), auth);
+}});
+export const listBtcBuysPage = query({ args: { ...pagedArgs, scope: scopeValidator }, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, args.scope); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("btcBuys").withIndex("by_owner_date", (q) => q.eq("owner", args.owner)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectBtcBuy), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "btcBuys"), auth);
+}});
+export const listBtcBillPaysPage = query({ args: { ...pagedArgs, scope: scopeValidator }, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, args.scope); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("btcBillPays").withIndex("by_owner_date", (q) => q.eq("owner", args.owner)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectBtcBillPay), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "btcBillPays"), auth);
+}});
+export const listBtcTransfersPage = query({ args: { ...pagedArgs, scope: scopeValidator }, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, args.scope); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("btcTransfers").withIndex("by_owner_date", (q) => q.eq("owner", args.owner)).order("desc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectBtcTransfer), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "btcTransfers"), auth);
+}});
+export const listBtcAccountsPage = query({ args: { ...pagedArgs, scope: scopeValidator }, handler: async (ctx, args) => {
+  const auth = await authorizeQueryViewer(ctx, args); requirePageOwner(auth, args.owner, args.scope); const size = requirePageSize(args.pageSize);
+  const page = await (async () => {
+    try { return await ctx.db.query("btcAccounts").withIndex("by_owner_key", (q) => q.eq("owner", args.owner)).order("asc").paginate({ cursor: args.cursor, numItems: size }); } catch { return cursorFailure(); }
+  })();
+  return pageResult(page.page.map(projectBtcAccount), args.owner, page.isDone ? null : page.continueCursor, page.isDone, await revisionFor(ctx, args.owner, "btcAccounts"), auth);
+}});
 
 /**
  * The stranded `balances` document is adult-household BTC. Scope is applied at
@@ -1862,6 +2030,10 @@ type RowEntityType =
 
 type DeviceErrorCode =
   | "DEVICE_UNAUTHORIZED"
+  | "ACCOUNT_NOT_FOUND"
+  | "ACCOUNT_IMMUTABLE"
+  | "INCONSISTENT_BTC_TUPLE"
+  | "CATEGORY_NOT_IN_BUDGET"
   | "ENTITY_CONFLICT"
   | "ENTITY_DELETED"
   | "ENTITY_NOT_FOUND"
@@ -2573,7 +2745,7 @@ async function upsertTransactionRow(
           balancePostingVersion: undefined,
         };
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "transactions", existing, {
       ...storedRow,
       updatedAtMs: optimistic
         ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -2613,7 +2785,7 @@ async function upsertTransactionRow(
     };
   }
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("transactions", storedRow);
+  await ledgerInsert(ctx, "transactions", storedRow);
   await clearRowTombstone(ctx, "transaction", row.sourceFile, row.txId);
   return "inserted";
 }
@@ -2659,6 +2831,22 @@ async function upsertTodoRow(
         row.todoId,
       );
     }
+    const same =
+      existing.owner === row.owner &&
+      existing.done === row.done &&
+      existing.flagged === row.flagged &&
+      existing.title === row.title &&
+      existing.lane === row.lane &&
+      existing.project === row.project &&
+      existing.area === row.area &&
+      existing.due === row.due &&
+      existing.notes === row.notes &&
+      existing.priority === row.priority &&
+      existing.createdAt === row.createdAt &&
+      existing.updatedAt === row.updatedAt &&
+      existing.completedAt === row.completedAt &&
+      existing.sourceFile === row.sourceFile;
+    if (same) return "updated";
     if (optimistic && optimistic.baseUpdatedAtMs === undefined) {
       deviceFailure(
         "REVISION_REQUIRED",
@@ -2676,7 +2864,7 @@ async function upsertTodoRow(
       );
     }
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "todos", existing, {
       ...row,
       updatedAtMs: optimistic
         ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -2717,7 +2905,7 @@ async function upsertTodoRow(
     );
   }
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("todos", row);
+  await ledgerInsert(ctx, "todos", row);
   await clearRowTombstone(ctx, "todo", row.sourceFile, row.todoId);
   await clearLegacyTodoTombstone(ctx, row.todoId);
   return "inserted";
@@ -2763,6 +2951,9 @@ async function upsertBtcBuyRow(
         row.buyId,
       );
     }
+    if (row.balanceAccountKey !== undefined && existing.balanceAccountKey !== undefined && row.balanceAccountKey !== existing.balanceAccountKey) {
+      deviceFailure("ACCOUNT_IMMUTABLE", "Record a transfer instead.", "btcBuy", row.buyId);
+    }
     const same =
       existing.date === row.date &&
       existing.month === row.month &&
@@ -2778,6 +2969,9 @@ async function upsertBtcBuyRow(
       existing.archimedesRequestId === row.archimedesRequestId &&
       existing.linkedIncomeId === row.linkedIncomeId;
     if (same) return "updated";
+    if (!btcTupleConsistent(row.sats, row.priceUsdCents, row.usdCents, BTC_BUY_TUPLE_TOLERANCE_BPS)) {
+      deviceFailure("INCONSISTENT_BTC_TUPLE", "Sats, price and dollars don't agree.", "btcBuy", row.buyId);
+    }
     if (existing.linkedIncomeId !== undefined) {
       deviceFailure(
         "ENTITY_CONFLICT",
@@ -2827,7 +3021,7 @@ async function upsertBtcBuyRow(
       };
     }
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "btcBuys", existing, {
       ...storedRow,
       updatedAtMs: optimistic
         ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -2854,9 +3048,16 @@ async function upsertBtcBuyRow(
       row.buyId,
     );
   }
+  if (!btcTupleConsistent(row.sats, row.priceUsdCents, row.usdCents, BTC_BUY_TUPLE_TOLERANCE_BPS)) {
+    deviceFailure("INCONSISTENT_BTC_TUPLE", "Sats, price and dollars don't agree.", "btcBuy", row.buyId);
+  }
   let storedRow = row;
+  if (!postsToHouseholdBitcoinLedger(row.owner) && row.balanceAccountKey !== undefined) {
+    await requireOwnedAccountKey(ctx, row.owner, row.balanceAccountKey);
+  }
   if (postsToHouseholdBitcoinLedger(row.owner)) {
-    const key = await riverAccountKey(ctx, row.owner);
+      const key = row.balanceAccountKey ?? await riverAccountKey(ctx, row.owner);
+      await requireOwnedAccountKey(ctx, row.owner, key);
     const deltas = new Map<string, bigint>();
     addDelta(deltas, key, row.sats);
     await applyBtcAccountDeltas(ctx, row.owner, deltas);
@@ -2867,7 +3068,7 @@ async function upsertBtcBuyRow(
     };
   }
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("btcBuys", storedRow);
+  await ledgerInsert(ctx, "btcBuys", storedRow);
   await clearRowTombstone(ctx, "btcBuy", row.sourceFile, row.buyId);
   return "inserted";
 }
@@ -2991,7 +3192,7 @@ async function upsertLinkedIncomeRow(
     );
   }
   await lockRuntimeSource(ctx, "income");
-  await ctx.db.insert("income", row);
+  await ledgerInsert(ctx, "income", row);
   return "inserted";
 }
 
@@ -3044,6 +3245,9 @@ async function upsertBtcBillPayRow(
       existing.feeUsdCents === row.feeUsdCents &&
       existing.reference === row.reference;
     if (same) return "updated";
+    if (!btcTupleConsistent(row.btcSpentSats, row.btcPriceCents, row.amountUsdCents + row.feeUsdCents, BTC_BILL_PAY_TUPLE_TOLERANCE_BPS)) {
+      deviceFailure("INCONSISTENT_BTC_TUPLE", "Sats, price and dollars don't agree.", "btcBillPay", row.billPayId);
+    }
     if (
       existing.balancePostingVersion === 1n &&
       optimistic?.baseUpdatedAtMs === undefined
@@ -3085,7 +3289,7 @@ async function upsertBtcBillPayRow(
       };
     }
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "btcBillPays", existing, {
       ...storedRow,
       updatedAtMs: optimistic
         ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -3112,6 +3316,9 @@ async function upsertBtcBillPayRow(
       row.billPayId,
     );
   }
+  if (!btcTupleConsistent(row.btcSpentSats, row.btcPriceCents, row.amountUsdCents + row.feeUsdCents, BTC_BILL_PAY_TUPLE_TOLERANCE_BPS)) {
+    deviceFailure("INCONSISTENT_BTC_TUPLE", "Sats, price and dollars don't agree.", "btcBillPay", row.billPayId);
+  }
   let storedRow = row;
   if (postsToHouseholdBitcoinLedger(row.owner)) {
     const key = await riverAccountKey(ctx, row.owner);
@@ -3125,7 +3332,7 @@ async function upsertBtcBillPayRow(
     };
   }
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("btcBillPays", storedRow);
+  await ledgerInsert(ctx, "btcBillPays", storedRow);
   await clearRowTombstone(ctx, "btcBillPay", row.sourceFile, row.billPayId);
   return "inserted";
 }
@@ -3251,7 +3458,7 @@ async function upsertBtcTransferRow(
     addDelta(deltas, row.toAccountKey, row.sats);
     await applyBtcAccountDeltas(ctx, row.owner, deltas);
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "btcTransfers", existing, {
       ...row,
       // Monotonic for every writer: a raw wall-clock stamp can land below a
       // revision a concurrent reader already holds.
@@ -3283,7 +3490,7 @@ async function upsertBtcTransferRow(
   addDelta(deltas, row.toAccountKey, row.sats);
   await applyBtcAccountDeltas(ctx, row.owner, deltas);
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("btcTransfers", row);
+  await ledgerInsert(ctx, "btcTransfers", row);
   await clearRowTombstone(ctx, "btcTransfer", row.sourceFile, row.transferId);
   return "inserted";
 }
@@ -3358,7 +3565,7 @@ async function deleteBtcTransferCore(
   addDelta(deltas, existing.toAccountKey, -existing.sats);
   await applyBtcAccountDeltas(ctx, existing.owner, deltas);
   await lockRuntimeSource(ctx, sourceFile);
-  await ctx.db.delete(existing._id);
+  await ledgerDelete(ctx, "btcTransfers", existing);
   await upsertRowTombstone(
     ctx,
     "btcTransfer",
@@ -3381,13 +3588,26 @@ async function upsertBtcAccountRow(
     )
     .unique();
   if (existing) {
+    if (
+      existing.key === row.key &&
+      existing.owner === row.owner &&
+      existing.label === row.label &&
+      existing.custody === row.custody &&
+      existing.sats === row.sats &&
+      existing.fiatCents === row.fiatCents &&
+      sameFiatValuation(row.fiatValuation, existing.fiatValuation) &&
+      sameFiatValuation(existing.fiatValuation, row.fiatValuation) &&
+      existing.asOf === row.asOf &&
+      existing.schemaVersion === row.schemaVersion &&
+      existing.sourceFile === row.sourceFile
+    ) return "updated";
     await lockRuntimeSource(ctx, row.sourceFile);
-    await ctx.db.patch(existing._id, row);
+    await ledgerPatch(ctx, "btcAccounts", existing, row);
     await clearRowTombstone(ctx, "btcAccount", row.sourceFile, row.key);
     return "updated";
   }
   await lockRuntimeSource(ctx, row.sourceFile);
-  await ctx.db.insert("btcAccounts", row);
+  await ledgerInsert(ctx, "btcAccounts", row);
   await clearRowTombstone(ctx, "btcAccount", row.sourceFile, row.key);
   return "inserted";
 }
@@ -3504,6 +3724,15 @@ function requireBillPayBudgetEffect(billPay: {
   }
 }
 
+async function requireBudgetCategory(ctx: MutationCtx, owner: FamilyMember, category: string): Promise<string> {
+  const sourceFile = owner === "mason" ? "mason-budget" : "budget";
+  const document = await ctx.db.query("budgetDocuments").withIndex("by_source_file", (q) => q.eq("sourceFile", sourceFile)).unique();
+  const identity = category.trim().toLocaleLowerCase("en-US");
+  const match = document?.categories.find((entry) => entry.name.trim().toLocaleLowerCase("en-US") === identity);
+  if (!match) deviceFailure("CATEGORY_NOT_IN_BUDGET", "Bill-pay category is not present in the owner's budget.", "btcBillPay", category);
+  return match.name;
+}
+
 const transactionInput = v.object({
   id: v.string(),
   date: v.string(),
@@ -3587,6 +3816,7 @@ const btcBuyDeviceInput = v.object({
   costBasisStatus: v.optional(v.string()),
   loggedBy: v.optional(v.string()),
   archimedesRequestId: v.optional(v.string()),
+  accountKey: v.optional(v.string()),
 });
 
 const linkedIncomeInput = v.object({
@@ -3661,6 +3891,7 @@ const deviceUpsertResultValidator = v.object({
   ok: v.literal(true),
   entityId: v.string(),
   outcome: v.union(v.literal("inserted"), v.literal("updated")),
+  updatedAtMs: v.float64(),
 });
 
 const deviceDeleteResultValidator = v.object({
@@ -3714,7 +3945,7 @@ export const upsertTransaction = mutation({
       transaction.category,
       transaction.id,
     );
-    const row = {
+  const row = {
       txId: transaction.id,
       owner,
       date,
@@ -3847,7 +4078,7 @@ export const deleteTransaction = mutation({
       await applyBtcAccountDeltas(ctx, existing.owner, deltas);
     }
     await lockRuntimeSource(ctx, file);
-    await ctx.db.delete(existing._id);
+    await ledgerDelete(ctx, "transactions", existing);
     await upsertRowTombstone(
       ctx,
       "transaction",
@@ -3919,7 +4150,7 @@ export const deleteTodo = mutation({
       return { todoId, removed: false };
     }
     await lockRuntimeSource(ctx, existing.sourceFile);
-    await ctx.db.delete(existing._id);
+    await ledgerDelete(ctx, "todos", existing);
     await upsertRowTombstone(
       ctx,
       "todo",
@@ -3948,6 +4179,7 @@ const btcBuyInput = v.object({
   loggedBy: v.optional(v.string()),
   archimedesRequestId: v.optional(v.string()),
   owner: v.optional(familyMemberValidator),
+  accountKey: v.optional(v.string()),
 });
 
 export const upsertBtcBuy = mutation({
@@ -3992,6 +4224,7 @@ export const upsertBtcBuy = mutation({
         : { linkedIncomeId: linkedIncome.id }),
       sourceFile: file,
       updatedAtMs: now,
+      ...(buy.accountKey === undefined ? {} : { balanceAccountKey: buy.accountKey }),
     };
     if (linkedIncome) {
       await upsertLinkedIncomeRow(ctx, linkedIncomeRow(row, linkedIncome, now));
@@ -4053,7 +4286,7 @@ export const upsertBtcBillPay = mutation({
     const budgetEffect = billPay.budgetEffect ?? "credit_card_payment";
     const category = budgetEffect === "credit_card_payment"
       ? "Credit Card Payment"
-      : billPay.category;
+      : await requireBudgetCategory(ctx, resolveOwner(billPay.owner, fileOwner), billPay.category);
     requireBillPayBudgetEffect({ category, budgetEffect });
     const row = {
       billPayId: billPay.id,
@@ -4385,7 +4618,7 @@ async function upsertBudgetCategoryCore(
       previousName ?? category.name,
     );
   }
-  if (month !== existing.month) {
+  if (month !== (canonicalBudgetMonth(existing.month) ?? existing.month)) {
     deviceFailure(
       "ENTITY_CONFLICT",
       `requested month ${JSON.stringify(month)} does not match ` +
@@ -4452,9 +4685,17 @@ async function upsertBudgetCategoryCore(
   const outcome: UpsertOutcome = writeIndex === -1 ? "inserted" : "updated";
   if (writeIndex === -1) categories.push(normalizedCategory);
   else categories[writeIndex] = normalizedCategory;
+  if (
+    writeIndex !== -1 &&
+    existing.categories[writeIndex]?.name === normalizedCategory.name &&
+    existing.categories[writeIndex]?.icon === normalizedCategory.icon &&
+    existing.categories[writeIndex]?.budgetCents === normalizedCategory.budgetCents
+  ) {
+    return { entityId: name, outcome };
+  }
 
   await lockRuntimeSource(ctx, sourceFile);
-  await ctx.db.patch(existing._id, {
+  await ledgerPatch(ctx, "budgetDocuments", existing, {
     categories,
     updatedAtMs: optimistic
       ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -4648,7 +4889,7 @@ async function copyBudgetPlanForwardCore(
 
   const updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs);
   await lockRuntimeSource(ctx, sourceFile);
-  await ctx.db.patch(existing._id, {
+  await ledgerPatch(ctx, "budgetDocuments", existing, {
     month: storedBudgetMonthLike(existing.month, toMonth),
     mtdIncomeCents: 0n,
     ...(existing.income
@@ -4721,7 +4962,7 @@ async function deleteBudgetCategoryCore(
       name,
     );
   }
-  if (month !== existing.month) {
+  if (month !== (canonicalBudgetMonth(existing.month) ?? existing.month)) {
     deviceFailure(
       "ENTITY_CONFLICT",
       `requested month ${JSON.stringify(month)} does not match ` +
@@ -4800,7 +5041,7 @@ async function deleteBudgetCategoryCore(
     const categories = [...existing.categories];
     categories.splice(index, 1);
     await lockRuntimeSource(ctx, sourceFile);
-    await ctx.db.patch(existing._id, {
+    await ledgerPatch(ctx, "budgetDocuments", existing, {
       categories,
       updatedAtMs: optimistic
         ? nextUpdatedAtMs(existing.updatedAtMs)
@@ -4993,7 +5234,7 @@ async function deleteTransactionCore(
     await applyBtcAccountDeltas(ctx, existing.owner, deltas);
   }
   await lockRuntimeSource(ctx, sourceFile);
-  if (existing) await ctx.db.delete(existing._id);
+  if (existing) await ledgerDelete(ctx, "transactions", existing);
   await upsertRowTombstone(
     ctx,
     "transaction",
@@ -5068,7 +5309,7 @@ async function deleteTodoCore(
     );
   }
   await lockRuntimeSource(ctx, "todos");
-  if (existing) await ctx.db.delete(existing._id);
+  if (existing) await ledgerDelete(ctx, "todos", existing);
   await upsertRowTombstone(
     ctx,
     "todo",
@@ -5163,7 +5404,7 @@ async function restoreTodoCore(
     Math.max(baseUpdatedAtMs, tombstone.deletedAtMs),
   );
   await lockRuntimeSource(ctx, "todos");
-  await ctx.db.insert("todos", { ...capsule, updatedAtMs });
+  await ledgerInsert(ctx, "todos", { ...capsule, updatedAtMs });
   await ctx.db.delete(tombstone._id);
   // The legacy blob still contains the pre-row-authority value. Keep its
   // compatibility tombstone until a later cutover removes or rewrites that
@@ -5247,7 +5488,7 @@ async function deleteBtcBuyCore(
     await applyBtcAccountDeltas(ctx, existing.owner, deltas);
   }
   await lockRuntimeSource(ctx, sourceFile);
-  if (existing) await ctx.db.delete(existing._id);
+  if (existing) await ledgerDelete(ctx, "btcBuys", existing);
   await upsertRowTombstone(
     ctx,
     "btcBuy",
@@ -5325,7 +5566,7 @@ async function deleteBtcBillPayCore(
     await applyBtcAccountDeltas(ctx, existing.owner, deltas);
   }
   await lockRuntimeSource(ctx, sourceFile);
-  if (existing) await ctx.db.delete(existing._id);
+  if (existing) await ledgerDelete(ctx, "btcBillPays", existing);
   await upsertRowTombstone(
     ctx,
     "btcBillPay",
@@ -5711,10 +5952,10 @@ async function upsertBtcAccountCore(
   };
   if (existingDocument) {
     await lockRuntimeSource(ctx, sourceFile);
-    await ctx.db.patch(existingDocument._id, documentPatch);
+    await ledgerPatch(ctx, "btcBalanceDocuments", existingDocument, documentPatch);
   } else {
     await lockRuntimeSource(ctx, sourceFile);
-    await ctx.db.insert("btcBalanceDocuments", {
+    await ledgerInsert(ctx, "btcBalanceDocuments", {
       sourceFile,
       ...documentPatch,
     });
@@ -5729,8 +5970,8 @@ async function upsertBtcAccountCore(
     sourceFile,
     updatedAtMs: now,
   };
-  if (existingMirror) await ctx.db.patch(existingMirror._id, mirrorRow);
-  else await ctx.db.insert("btcAccounts", mirrorRow);
+  if (existingMirror) await ledgerPatch(ctx, "btcAccounts", existingMirror, mirrorRow);
+  else await ledgerInsert(ctx, "btcAccounts", mirrorRow);
   await clearRowTombstone(ctx, "btcAccount", sourceFile, key);
   return outcome;
 }
@@ -5831,7 +6072,7 @@ async function deleteBtcAccountCore(
   }
   if (document && removed) {
     await lockRuntimeSource(ctx, sourceFile);
-    await ctx.db.patch(document._id, {
+    await ledgerPatch(ctx, "btcBalanceDocuments", document, {
       accounts,
       totals: btcAccountTotals(accounts),
       updatedAtMs: optimistic
@@ -5848,7 +6089,7 @@ async function deleteBtcAccountCore(
         .eq("key", btcAccountMirrorKey(sourceFile, accountKey)),
     )
     .unique();
-  if (mirror) await ctx.db.delete(mirror._id);
+  if (mirror) await ledgerDelete(ctx, "btcAccounts", mirror);
   await upsertRowTombstone(
     ctx,
     "btcAccount",
@@ -5929,7 +6170,7 @@ export const upsertIncomeFromDevice = mutation({
           deviceFailure("ENTITY_CONFLICT", "Income changed after it was read.", "income", input.id);
         }
         await lockRuntimeSource(ctx, "income");
-        await ctx.db.patch(existing._id, { ...fields, updatedAtMs: nextUpdatedAtMs(existing.updatedAtMs) });
+        await ledgerPatch(ctx, "income", existing, { ...fields, updatedAtMs: nextUpdatedAtMs(existing.updatedAtMs) });
       }
       outcome = "updated";
     } else {
@@ -5937,12 +6178,15 @@ export const upsertIncomeFromDevice = mutation({
         deviceFailure("ENTITY_NOT_FOUND", "Income to update does not exist.", "income", input.id);
       }
       await lockRuntimeSource(ctx, "income");
-      await ctx.db.insert("income", { ...fields, sourceKey: `id:${input.id}`,
+      await ledgerInsert(ctx, "income", { ...fields, sourceKey: `id:${input.id}`,
         incomeId: input.id, sourceFile: "income", updatedAtMs: now });
       outcome = "inserted";
     }
+    const stored = await ctx.db.query("income")
+      .withIndex("by_source_income_id", (q) => q.eq("sourceFile", "income").eq("incomeId", input.id))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: input.id, outcome };
+    return { ok: true as const, entityId: input.id, outcome, updatedAtMs: stored?.updatedAtMs ?? now };
   },
 });
 
@@ -5970,7 +6214,7 @@ export const deleteIncomeFromDevice = mutation({
       deviceFailure("ENTITY_CONFLICT", "Income changed after it was read.", "income", args.entityId);
     }
     await lockRuntimeSource(ctx, "income");
-    await ctx.db.delete(existing._id);
+    await ledgerDelete(ctx, "income", existing);
     await upsertRowTombstone(ctx, "income", "income", args.entityId, owner, args.baseUpdatedAtMs);
     await markDeviceSeen(ctx, device);
     return { ok: true as const, entityId: args.entityId, removed: true };
@@ -6076,8 +6320,11 @@ export const upsertTransactionFromDevice = mutation({
       },
       { baseUpdatedAtMs: args.baseUpdatedAtMs },
     );
+    const stored = await ctx.db.query("transactions")
+      .withIndex("by_source_tx_id", (q) => q.eq("sourceFile", args.sourceFile).eq("txId", args.transaction.id))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: args.transaction.id, outcome };
+    return { ok: true as const, entityId: args.transaction.id, outcome, updatedAtMs: stored?.updatedAtMs ?? now };
   },
 });
 
@@ -6196,8 +6443,11 @@ export async function executeTodoUpsertFromDevice(
     { baseUpdatedAtMs: args.baseUpdatedAtMs },
     args.operation,
   );
+  const stored = await ctx.db.query("todos")
+    .withIndex("by_todo_id", (q) => q.eq("todoId", args.todo.id))
+    .unique();
   await markDeviceSeen(ctx, device);
-  return { ok: true as const, entityId: args.todo.id, outcome };
+  return { ok: true as const, entityId: args.todo.id, outcome, updatedAtMs: stored?.updatedAtMs ?? Date.now() };
 }
 
 export const upsertTodoFromDevice = mutation({
@@ -6351,7 +6601,10 @@ export const upsertBudgetCategoryFromDevice = mutation({
       { baseUpdatedAtMs: args.baseUpdatedAtMs },
     );
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, ...result };
+    const stored = await ctx.db.query("budgetDocuments")
+      .withIndex("by_source_file", (q) => q.eq("sourceFile", args.sourceFile))
+      .unique();
+    return { ok: true as const, ...result, updatedAtMs: stored?.updatedAtMs ?? Date.now() };
   },
 });
 
@@ -6495,6 +6748,9 @@ export const upsertBtcBuyFromDevice = mutation({
       args.buy.archimedesRequestId,
       "buy.archimedesRequestId",
     );
+    if (args.buy.accountKey !== undefined && (!/^\S(?:.*\S)?$/.test(args.buy.accountKey) || args.buy.accountKey.length > 128)) {
+      deviceFailure("VALIDATION_FAILED", "accountKey must be bounded and have no surrounding whitespace.", "btcBuy", args.buy.id);
+    }
     if (args.linkedIncome) {
       requireDeviceIdentifier(args.linkedIncome.id, "linkedIncome.id");
       requireDeviceText(args.linkedIncome.source, "linkedIncome.source");
@@ -6559,6 +6815,7 @@ export const upsertBtcBuyFromDevice = mutation({
         : { linkedIncomeId: args.linkedIncome.id }),
       sourceFile: args.sourceFile,
       updatedAtMs: now,
+      ...(args.buy.accountKey === undefined ? {} : { balanceAccountKey: args.buy.accountKey }),
     };
     if (args.linkedIncome) {
       await upsertLinkedIncomeRow(
@@ -6571,8 +6828,11 @@ export const upsertBtcBuyFromDevice = mutation({
       row,
       { baseUpdatedAtMs: args.baseUpdatedAtMs },
     );
+    const stored = await ctx.db.query("btcBuys")
+      .withIndex("by_source_buy_id", (q) => q.eq("sourceFile", args.sourceFile).eq("buyId", args.buy.id))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: args.buy.id, outcome };
+    return { ok: true as const, entityId: args.buy.id, outcome, updatedAtMs: stored?.updatedAtMs ?? now };
   },
 });
 
@@ -6659,7 +6919,7 @@ export const upsertBtcBillPayFromDevice = mutation({
     const budgetEffect = args.billPay.budgetEffect ?? "credit_card_payment";
     const category = budgetEffect === "credit_card_payment"
       ? "Credit Card Payment"
-      : args.billPay.category;
+      : await requireBudgetCategory(ctx, ledgerOwner, args.billPay.category);
     requireBillPayBudgetEffect({ category, budgetEffect });
     const now = Date.now();
     const date = requireIsoDate(
@@ -6691,8 +6951,11 @@ export const upsertBtcBillPayFromDevice = mutation({
       },
       { baseUpdatedAtMs: args.baseUpdatedAtMs },
     );
+    const stored = await ctx.db.query("btcBillPays")
+      .withIndex("by_source_bill_pay_id", (q) => q.eq("sourceFile", args.sourceFile).eq("billPayId", args.billPay.id))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: args.billPay.id, outcome };
+    return { ok: true as const, entityId: args.billPay.id, outcome, updatedAtMs: stored?.updatedAtMs ?? now };
   },
 });
 
@@ -6802,8 +7065,11 @@ export const upsertBtcTransferFromDevice = mutation({
     const outcome = await upsertBtcTransferRow(ctx, row, {
       baseUpdatedAtMs: args.baseUpdatedAtMs,
     });
+    const stored = await ctx.db.query("btcTransfers")
+      .withIndex("by_transfer_id", (q) => q.eq("transferId", row.transferId))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: row.transferId, outcome };
+    return { ok: true as const, entityId: row.transferId, outcome, updatedAtMs: stored?.updatedAtMs ?? now };
   },
 });
 
@@ -6909,8 +7175,11 @@ export const upsertBtcAccountFromDevice = mutation({
     const outcome = await upsertBtcAccountCore(ctx, args.sourceFile, account, {
       baseUpdatedAtMs: args.baseUpdatedAtMs,
     });
+    const stored = await ctx.db.query("btcAccounts")
+      .withIndex("by_owner_key", (q) => q.eq("owner", account.owner).eq("key", account.key))
+      .unique();
     await markDeviceSeen(ctx, device);
-    return { ok: true as const, entityId: args.account.key, outcome };
+    return { ok: true as const, entityId: args.account.key, outcome, updatedAtMs: stored?.updatedAtMs ?? Date.now() };
   },
 });
 

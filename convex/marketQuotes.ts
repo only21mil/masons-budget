@@ -79,6 +79,7 @@ function warnPermissive(hatchVar: string, tokenVar: string, tokenSet: boolean) {
 // surface answered them.
 function validateReadToken(token?: string) {
   const expected = process.env.CONVEX_READ_TOKEN;
+  const next = process.env.CONVEX_READ_TOKEN_NEXT;
   if (process.env.ALLOW_TOKENLESS_READ === "true") {
     warnPermissive(
       "ALLOW_TOKENLESS_READ",
@@ -93,13 +94,16 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError(
-      "Unauthorized: read auth is not configured (fail-closed).",
-    );
+    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    throw new ConvexError("Unauthorized: invalid read token");
+  const matchesCurrent = expected !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "invalid read token" });
   }
+  console.log("SHARED_TOKEN_READ", "marketQuotes");
 }
 
 function unavailableQuote(

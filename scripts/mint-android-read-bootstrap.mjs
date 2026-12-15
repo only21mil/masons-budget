@@ -45,8 +45,8 @@ function validateProfile(value) {
 }
 
 export function validateCapabilities(value) {
-  const capabilities = typeof value === "string" ? value.split(",") : value;
-  if (!Array.isArray(capabilities) || capabilities.length === 0 ||
+  const capabilities = value === "none" ? [] : typeof value === "string" ? value.split(",") : value;
+  if (!Array.isArray(capabilities) ||
       new Set(capabilities).size !== capabilities.length ||
       capabilities.some((capability) => !ANDROID_BOOTSTRAP_CAPABILITIES.includes(capability))) {
     throw new Error("--capabilities must contain distinct supported write capabilities separated by commas.");
@@ -58,7 +58,7 @@ function parseArgs(args) {
   let output;
   let minutes = DEFAULT_TTL_MINUTES;
   let profile;
-  let capabilities = ANDROID_BOOTSTRAP_CAPABILITIES;
+  let capabilities = [];
   let capabilitiesSupplied = false;
   let dryRun = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -240,6 +240,7 @@ export async function mintAndroidReadBootstrap({
           pairId,
           proofHash,
           expiresAt,
+          contract: 2,
           capabilities: deviceCapabilities,
           profile: deviceProfile,
           token: syncToken,
@@ -269,7 +270,7 @@ Options:
   --out <path>     Required new mode-0600 file beneath $HOME/work.
   --minutes <n>    Pairing lifetime, 1-${MAX_TTL_MINUTES}. Default: ${DEFAULT_TTL_MINUTES}.
   --profile <name> Required credential-bound profile.
-  --capabilities <list> Comma-separated write capabilities. Default: all four.
+  --capabilities <list|none> Comma-separated write capabilities. Default: none.
   --dry-run        Validate configuration without a request, file, or secret generation.
 
 CONVEX_SYNC_TOKEN must come from the environment. No credential is accepted in argv.

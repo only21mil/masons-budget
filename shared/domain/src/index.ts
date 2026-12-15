@@ -24,3 +24,5 @@ export {
 export * from "./writeContract.ts"
 
 export * from "./incomeWriteContract.ts"
+export * from "./btcTuple.ts"
+export * from "./spendRule.ts"

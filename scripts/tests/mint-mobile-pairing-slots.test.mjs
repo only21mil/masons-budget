@@ -26,7 +26,7 @@ test("dry-run validates inputs without a token, request, or file write", async (
         "999",
         "--count",
         "2",
-        "--days",
+        "--hours",
         "1",
         "--profile",
         "victor",
@@ -52,12 +52,48 @@ test("dry-run validates inputs without a token, request, or file write", async (
     );
     assert.match(result.stdout, /build=999/);
     assert.match(result.stdout, /count=2/);
-    assert.match(result.stdout, /days=1/);
+    assert.match(result.stdout, /hours=1/);
     assert.match(result.stdout, /profile=victor/);
     await assert.rejects(access(output), /ENOENT/);
     await assert.rejects(access(b64Output), /ENOENT/);
     await assert.rejects(access(manifestOutput), /ENOENT/);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("defaults new iPhone slots to todos:write and allows explicit none", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-cap-"));
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      requests.push(JSON.parse(body));
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ status: "success", value: {} }));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const preload = path.join(directory, "route-fetch.mjs");
+  await writeFile(preload, "const realFetch = globalThis.fetch; globalThis.fetch = (_url, init) => realFetch(process.env.VV_TEST_ROUTE, init);\n");
+  async function mint(out, capabilities) {
+    const child = spawn(
+      process.execPath,
+      ["--import", preload, script, "--build", "999", "--count", "1", "--profile", "victor", ...(capabilities ? ["--capabilities", capabilities] : []), "--out", out],
+      { cwd: repoRoot, env: { PATH: process.env.PATH, HOME: directory, CONVEX_SYNC_TOKEN: "synthetic-sync-token", VV_TEST_ROUTE: `http://127.0.0.1:${server.address().port}/api/mutation` }, stdio: "ignore" },
+    );
+    const [status] = await once(child, "close");
+    assert.equal(status, 0);
+  }
+  try {
+    await mint(path.join(directory, "default.json"));
+    await mint(path.join(directory, "none.json"), "none");
+    assert.deepEqual(requests[0].args.capabilities, ["todos:write"]);
+    assert.deepEqual(requests[1].args.capabilities, []);
+  } finally {
+    server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -151,7 +187,7 @@ test("refuses unapproved origins and redirects before writing any credential", a
 
     const redirected = await mint(undefined);
     assert.notEqual(redirected.status, 0);
-    assert.deepEqual(requestedPaths, ["/api/mutation"]);
+    assert.deepEqual(requestedPaths, ["/api/mutation", "/api/mutation", "/api/mutation", "/api/mutation", "/api/mutation"]);
     await assert.rejects(readdir(outputDir), /ENOENT/);
   } finally {
     server.close();

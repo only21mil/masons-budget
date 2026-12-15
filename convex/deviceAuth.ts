@@ -287,11 +287,16 @@ export async function authenticateDeviceForRead(
     .query("mobileDevices")
     .withIndex("by_device_id", (q) => q.eq("deviceId", deviceId))
     .unique();
-  const tokenHash = await sha256Hex(deviceToken);
+  // Queries cannot persist a rehash, but they must verify against the same
+  // peppered representation used by mutation paths. Legacy hashes remain
+  // readable through verifyDeviceToken and are upgraded on the next write.
+  const verdict = device
+    ? await verifyDeviceToken(deviceToken, device.tokenHash)
+    : { ok: false as const };
   if (
     !device ||
     device.revokedAt !== undefined ||
-    !equalSha256Hex(tokenHash, device.tokenHash)
+    !verdict.ok
   ) {
     throw new ConvexError({
       code: "DEVICE_UNAUTHORIZED",

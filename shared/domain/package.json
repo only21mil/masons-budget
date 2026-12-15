@@ -26,6 +26,9 @@
     "./fixtures/income-buy-write-cases.json": "./fixtures/income-buy-write-cases.json",
     "./fixtures/todo-visibility-cases.json": "./fixtures/todo-visibility-cases.json",
     "./fixtures/visibility-cases.json": "./fixtures/visibility-cases.json",
+    "./fixtures/btc-tuple-cases.json": "./fixtures/btc-tuple-cases.json",
+    "./fixtures/budget-moneyout-parity-cases.json": "./fixtures/budget-moneyout-parity-cases.json",
+    "./fixtures/over-cap-ledger.json": "./fixtures/over-cap-ledger.json",
     "./incomeWriteContract": "./src/incomeWriteContract.ts"
   },
   "scripts": {

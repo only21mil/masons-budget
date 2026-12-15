@@ -27,6 +27,7 @@ import {
   semanticFingerprintForOperatorImportOp,
   sha256Hex,
 } from "./operatorImportValidation";
+import { ledgerDelete, ledgerInsert, ledgerPatch } from "./ledgerWrites";
 
 const CONTRACT_VERSION = 1;
 const FINGERPRINT = /^sha256:[0-9a-f]{64}$/u;
@@ -959,7 +960,7 @@ async function insertExpectedRow(
 ): Promise<void> {
   const op = row.op;
   if (op.kind === "transaction") {
-    await ctx.db.insert("transactions", {
+    await ledgerInsert(ctx, "transactions", {
       txId: op.record_id,
       owner: op.owner,
       date: op.date,
@@ -975,7 +976,7 @@ async function insertExpectedRow(
     return;
   }
   if (op.kind === "income") {
-    await ctx.db.insert("income", {
+    await ledgerInsert(ctx, "income", {
       sourceKey: incomeSourceKey(op.record_id),
       incomeId: op.record_id,
       owner: op.owner,
@@ -992,7 +993,7 @@ async function insertExpectedRow(
     return;
   }
   if (op.kind === "btc_buy") {
-    await ctx.db.insert("btcBuys", {
+    await ledgerInsert(ctx, "btcBuys", {
       buyId: op.record_id,
       owner: op.owner,
       date: op.date,
@@ -1011,7 +1012,7 @@ async function insertExpectedRow(
     });
     return;
   }
-  await ctx.db.insert("btcBillPays", {
+  await ledgerInsert(ctx, "btcBillPays", {
     billPayId: op.record_id,
     owner: op.owner,
     date: op.date,
@@ -1140,7 +1141,7 @@ export const applyBatch = internalMutation({
       const correction = row.correction;
       const target = correction?.targetRow;
       if (correction && target) {
-        await ctx.db.delete(target._id);
+        await ledgerDelete(ctx, "transactions", target as never);
         await ctx.db.insert("rowTombstones", {
           entityType: "transaction",
           sourceFile: row.sourceFile,
@@ -1159,7 +1160,7 @@ export const applyBatch = internalMutation({
         analysis.budget.document.updatedAtMs + 1,
       );
       await lockRuntimeSource(ctx, advance.source_file);
-      await ctx.db.patch(analysis.budget.document._id, {
+      await ledgerPatch(ctx, "budgetDocuments", analysis.budget.document, {
         month: advance.target_month,
         mtdIncomeCents: 0n,
         income: analysis.budget.document.income

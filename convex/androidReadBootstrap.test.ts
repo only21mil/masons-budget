@@ -110,6 +110,18 @@ async function storedBootstrap(pairId: string) {
 }
 
 describe("createAndroidReadBootstrap", () => {
+  it("accepts the next sync token during rotation with timing-safe validation", async () => {
+    const next = freshSecret();
+    setDeploymentEnv({ CONVEX_SYNC_TOKEN: freshSecret(), CONVEX_SYNC_TOKEN_NEXT: next });
+    const pairId = newPairId();
+    await expect(t.mutation(createAndroidReadBootstrap, {
+      pairId,
+      proofHash: freshProofHash(),
+      expiresAt: Date.now() + 60_000,
+      token: next,
+    })).resolves.toEqual({ pairId, expiresAt: expect.any(Number) });
+  });
+
   it("is hatch-free and requires the configured sync token", async () => {
     delete process.env.CONVEX_SYNC_TOKEN;
     setDeploymentEnv({ ALLOW_TOKENLESS_SYNC: "true" });
@@ -678,6 +690,7 @@ describe("claimAndroidReadBootstrap", () => {
       proofHash: proofHash(mobileProof),
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await expect(
       t.mutation(claimAndroidReadBootstrap, {

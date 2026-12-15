@@ -181,6 +181,43 @@ test("a redirect is rejected without issuing a second request", async () => {
   await assert.rejects(readFile(output), /ENOENT/);
 });
 
+test("caps lifetime at 24 hours and cancels a pairing when the request outcome is unknown", async () => {
+  const output = await destination("vv-linux-pair-unknown-");
+  await assert.rejects(
+    mintLinuxDevicePairing({
+      convexUrl: APPROVED_CONVEX_ORIGIN,
+      syncToken: "test-token",
+      name: "Test Linux",
+      profile: "victor",
+      hours: 25,
+      output,
+      fetchImpl: async () => successResponseFor({ body: JSON.stringify({ args: { pairId: "unused" } }) }),
+    }),
+    /at most 24/,
+  );
+
+  const requests = [];
+  await assert.rejects(
+    mintLinuxDevicePairing({
+      convexUrl: APPROVED_CONVEX_ORIGIN,
+      syncToken: "test-token",
+      name: "Test Linux",
+      profile: "victor",
+      hours: 24,
+      output,
+      fetchImpl: async (url, request) => {
+        requests.push({ url, request });
+        if (requests.length === 1) throw new Error("synthetic timeout");
+        return new Response(JSON.stringify({ status: "success", value: {} }), { status: 200 });
+      },
+    }),
+    /request failed/,
+  );
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.parse(requests[1].request.body).path, "dataFiles:cancelMobilePairings");
+  assert.equal(JSON.parse(requests[1].request.body).args.pairIds.length, 1);
+});
+
 test("oversized, malformed, and wrong-schema responses write no artifact", async () => {
   const cases = [
     {

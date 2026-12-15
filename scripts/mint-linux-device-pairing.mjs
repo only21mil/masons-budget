@@ -146,6 +146,9 @@ export async function mintLinuxDevicePairing({
       "CONVEX_SYNC_TOKEN is required on the trusted operator machine.",
     );
   }
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+    throw new Error("--hours must be greater than 0 and at most 24.");
+  }
   if (fs.existsSync(output)) {
     throw new Error("Refusing to overwrite the existing pairing file.");
   }
@@ -158,6 +161,25 @@ export async function mintLinuxDevicePairing({
     .update(pairingCode, "utf8")
     .digest("hex");
   const expiresAt = now + hours * 60 * 60 * 1000;
+
+  async function cancelUnknownOutcome() {
+    try {
+      await fetchImpl(`${convexOrigin}/api/mutation`, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: "dataFiles:cancelMobilePairings",
+          args: { pairIds: [pairId], token: syncToken },
+          format: "json",
+        }),
+      });
+    } catch {
+      // The original failure is the useful result. The slot is still visible
+      // to the operator for manual cancellation if cleanup also fails.
+    }
+  }
 
   let response;
   try {
@@ -181,36 +203,49 @@ export async function mintLinuxDevicePairing({
       }),
     });
   } catch {
+    await cancelUnknownOutcome();
     throw new Error(
       "The approved Convex pairing request failed; no secret file was written.",
     );
   }
   if (!response.ok) {
+    if (response.status >= 400) await cancelUnknownOutcome();
     throw new Error(
       `The approved Convex pairing request failed (${response.status}); ` +
         "no secret file was written.",
     );
   }
-  const body = await readCappedJson(response);
-  validateSuccessResponse(body, pairId, expiresAt);
+  let body;
+  try {
+    body = await readCappedJson(response);
+    validateSuccessResponse(body, pairId, expiresAt);
+  } catch (error) {
+    await cancelUnknownOutcome();
+    throw error;
+  }
 
-  fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
-    output,
-    `${JSON.stringify(
-      {
-        version: 1,
-        pairingCode,
-        expiresAt,
-        capabilities: LINUX_DEVICE_CAPABILITIES,
-        profile,
-      },
-      null,
-      2,
-    )}\n`,
-    { encoding: "utf8", flag: "wx", mode: 0o600 },
-  );
-  fs.chmodSync(output, 0o600);
+  try {
+    fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      output,
+      `${JSON.stringify(
+        {
+          version: 1,
+          pairingCode,
+          expiresAt,
+          capabilities: LINUX_DEVICE_CAPABILITIES,
+          profile,
+        },
+        null,
+        2,
+      )}\n`,
+      { encoding: "utf8", flag: "wx", mode: 0o600 },
+    );
+    fs.chmodSync(output, 0o600);
+  } catch (error) {
+    await cancelUnknownOutcome();
+    throw error;
+  }
   return { output };
 }
 
@@ -267,8 +302,8 @@ export async function main(
   if (!name || name.length > 80) {
     throw new Error("--name must contain 1-80 characters.");
   }
-  if (!Number.isFinite(hours) || hours <= 0 || hours > 168) {
-    throw new Error("--hours must be greater than 0 and at most 168.");
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+    throw new Error("--hours must be greater than 0 and at most 24.");
   }
   if (profile === null || !DEVICE_PROFILES.includes(profile)) {
     throw new Error(`--profile must be one of: ${DEVICE_PROFILES.join(", ")}.`);

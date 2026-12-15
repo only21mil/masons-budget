@@ -999,6 +999,27 @@ async function seedPostingLedgers(t: T) {
         postingActivatedAtMs: 1,
         updatedAtMs: 1,
       });
+      const budgetSource = owner === "victor" ? "budget" : "mason-budget";
+      const existingBudget = await ctx.db.query("budgetDocuments")
+        .withIndex("by_source_file", (q) => q.eq("sourceFile", budgetSource)).unique();
+      if (existingBudget) {
+        await ctx.db.patch(existingBudget._id, {
+          categories: [
+            ...(existingBudget.categories ?? []),
+            ...(owner === "victor"
+              ? [{ name: "Groceries", budgetCents: 50_000n }, { name: "Food", budgetCents: 50_000n }, { name: "Fun", budgetCents: 50_000n }, { name: "Utilities", budgetCents: 50_000n }, { name: "Bills", budgetCents: 50_000n }, { name: "Other", budgetCents: 50_000n }]
+              : [{ name: "Fun", budgetCents: 50_000n }]),
+          ],
+        });
+      } else {
+        await ctx.db.insert("budgetDocuments", {
+          sourceFile: budgetSource, owner, month: "2026-07", coinbaseOneBalanceCents: 0n,
+          categories: owner === "victor"
+            ? [{ name: "Groceries", budgetCents: 50_000n }, { name: "Food", budgetCents: 50_000n }, { name: "Fun", budgetCents: 50_000n }, { name: "Utilities", budgetCents: 50_000n }, { name: "Bills", budgetCents: 50_000n }, { name: "Other", budgetCents: 50_000n }]
+            : [{ name: "Fun", budgetCents: 50_000n }],
+          mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 1,
+        });
+      }
       await ctx.db.insert("btcAccounts", {
         key: mirrorKey,
         owner,
@@ -2926,7 +2947,7 @@ describe("row mutations", () => {
         merchant: "Electric Utility",
         category: "Utilities",
         budgetEffect: "budget_category",
-        amountUsdCents: 18_655n,
+        amountUsdCents: 18_560n,
         btcSpentSats: 200_000n,
         btcPriceCents: 9_327_500n,
         platform: "river",
@@ -2954,7 +2975,7 @@ describe("row mutations", () => {
         merchant: "Electric Utility",
         category: "Utilities",
         budgetEffect: "budget_category",
-        amountUsdCents: 18_700n,
+        amountUsdCents: 18_605n,
         btcSpentSats: 200_000n,
         btcPriceCents: 9_327_500n,
         feeUsdCents: 95n,
@@ -2969,7 +2990,7 @@ describe("row mutations", () => {
     expect(rows.filter((row) => row.billPayId === "app-bp-1")).toHaveLength(1);
     expect(rows.find((row) => row.billPayId === "app-bp-1")).toMatchObject({
       budgetEffect: "budget_category",
-      amountUsdCents: 18_700n,
+      amountUsdCents: 18_605n,
       btcSpentSats: 200_000n,
       btcPriceCents: 9_327_500n,
       feeUsdCents: 95n,
@@ -3118,9 +3139,9 @@ describe("row mutations", () => {
     const base = {
       date: "2026-07-24",
       merchant: "Electric Utility",
-      category: "Utilities",
+      category: "Fun",
       budgetEffect: "budget_category" as const,
-      amountUsdCents: 18_655n,
+      amountUsdCents: 20_000n,
       btcSpentSats: 200_000n,
       btcPriceCents: 10_000_000n,
       feeUsdCents: 0n,
@@ -3151,7 +3172,7 @@ describe("row mutations", () => {
     );
     expect(survivor).toBeDefined();
     expect(survivor?.owner).toBe("victor");
-    expect(survivor?.amountUsdCents).toBe(18_655n);
+    expect(survivor?.amountUsdCents).toBe(20_000n);
   });
 
   it("refuses a BTC bill pay source outside the closed source catalogue", async () => {

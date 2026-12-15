@@ -76,6 +76,34 @@ export const btcBillPayBudgetEffectValidator = v.union(
   v.literal("credit_card_payment"),
 );
 
+export const revisionDomainValidator = v.union(
+  v.literal("transactions"),
+  v.literal("income"),
+  v.literal("todos"),
+  v.literal("btcBuys"),
+  v.literal("btcBillPays"),
+  v.literal("btcTransfers"),
+  v.literal("btcAccounts"),
+  v.literal("budget"),
+  v.literal("btcBalance"),
+  v.literal("balances"),
+  v.literal("finance"),
+);
+
+export const revisionDomainsValidator = v.object({
+  transactions: v.float64(),
+  income: v.float64(),
+  todos: v.float64(),
+  btcBuys: v.float64(),
+  btcBillPays: v.float64(),
+  btcTransfers: v.float64(),
+  btcAccounts: v.float64(),
+  budget: v.float64(),
+  btcBalance: v.float64(),
+  balances: v.float64(),
+  finance: v.float64(),
+});
+
 const balanceAmountsSatsValidator = v.object({
   cashAppSats: v.optional(v.int64()),
   coldcardSats: v.optional(v.int64()),
@@ -328,6 +356,7 @@ export default defineSchema({
     claimedAt: v.optional(v.float64()),
     capabilities: v.optional(v.array(deviceCapabilityValidator)),
     profile: v.optional(deviceProfileValidator),
+    contract: v.optional(v.literal(2)),
   }).index("by_pair_id", ["pairId"]),
 
   // ── Mobile writeback pairing (SAT-1429) ──
@@ -337,7 +366,10 @@ export default defineSchema({
   // token, and Convex stores only token hashes.
   mobilePairings: defineTable({
     pairId: v.string(),
-    proofHash: v.string(),
+    // Legacy direct proof, retained only until pairingMigration clears it.
+    proofHash: v.optional(v.string()),
+    // Wave 0 digest of the presented proof hash, domain separated.
+    proofDigest: v.optional(v.string()),
     createdAt: v.float64(),
     expiresAt: v.float64(),
     createdBy: v.string(),
@@ -345,6 +377,7 @@ export default defineSchema({
     deviceId: v.optional(v.string()),
     capabilities: v.optional(v.array(deviceCapabilityValidator)),
     profile: v.optional(deviceProfileValidator),
+    cancelledAt: v.optional(v.float64()),
   }).index("by_pair_id", ["pairId"]),
 
   mobileDevices: defineTable({
@@ -359,6 +392,13 @@ export default defineSchema({
     // Optional only for stored pre-cutover credentials. Task writes require it.
     profile: v.optional(deviceProfileValidator),
   }).index("by_device_id", ["deviceId"]),
+
+  ownerRevisionState: defineTable({
+    owner: familyMemberValidator,
+    revision: v.float64(),
+    domains: revisionDomainsValidator,
+    updatedAtMs: v.float64(),
+  }).index("by_owner", ["owner"]),
 
   // ── Operational market quote cache ──
   // This is deliberately separate from household finance data. Each row is the

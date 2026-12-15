@@ -214,6 +214,7 @@ describe("mutation auth: createMobilePairing is deliberately stricter", () => {
         proofHash: freshProofHash(),
         expiresAt: Date.now() + 60_000,
         token: freshSecret(),
+        profile: "victor",
       }),
     ).rejects.toThrow(/invalid sync token/);
   });
@@ -227,6 +228,7 @@ describe("mutation auth: createMobilePairing is deliberately stricter", () => {
         proofHash: freshProofHash(),
         expiresAt: Date.now() - 1,
         token: syncToken,
+        profile: "victor",
       }),
     ).rejects.toThrow(/expiresAt must be in the future/);
   });
@@ -240,6 +242,7 @@ describe("mutation auth: createMobilePairing is deliberately stricter", () => {
         proofHash: freshProofHash(),
         expiresAt: Date.now() + 60_000,
         token: syncToken,
+        profile: "victor",
       }),
     ).rejects.toThrow(/pairId is malformed/);
   });
@@ -251,9 +254,10 @@ describe("mutation auth: createMobilePairing is deliberately stricter", () => {
       t.mutation(api.createMobilePairing, {
         pairId: "pair-too-long",
         proofHash: freshProofHash(),
-        expiresAt: Date.now() + 367 * 24 * 60 * 60 * 1000,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000 + 60_000,
         token: syncToken,
+        profile: "victor",
       }),
-    ).rejects.toThrow(/within 366 days/);
+    ).rejects.toThrow(/within 24 hours/);
   });
 });

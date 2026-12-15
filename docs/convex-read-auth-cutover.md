@@ -90,12 +90,13 @@ Never leave the hatch enabled after an incident or token rotation.
 ## Incident rollback
 
 Every production config change is approval-gated. If an enforcing deployment
-locks out a legitimate reader, restore service first, then diagnose.
+locks out a legitimate reader, restore service first, then diagnose. Rollback
+is a function redeploy. Production hatches stay absent.
 
 ```bash
-export DEPLOY="CONVEX_DEPLOYMENT=prod:keen-elephant-452"
-env $DEPLOY npx convex env set ALLOW_TOKENLESS_READ true
-scripts/verify-read-auth.sh --expect open
+git checkout <last-known-good-tag> in a clean worktree
+npx convex deploy
+CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scripts/vv-deploy-preflight.mjs
 ```
 
 This immediately reopens reads without changing `CONVEX_READ_TOKEN` or
@@ -110,10 +111,9 @@ While permissive:
 5. Inspect deployment logs for expected `PERMISSIVE:` admissions; these prove the
    hatch is active, not that a client sent the right token.
 
-Then restore enforcement:
+Then verify enforcement:
 
 ```bash
-env $DEPLOY npx convex env remove ALLOW_TOKENLESS_READ
 CONVEX_READ_TOKEN="$THE_TOKEN" scripts/verify-read-auth.sh --expect enforced
 ```
 
@@ -128,20 +128,15 @@ fix, remove the hatch, and verify both rejection and known-good success.
 
 ## Token rotation
 
-Rotation uses the same temporary permissive window:
+Rotation uses dual acceptance and never opens a tokenless window:
 
 1. Obtain Victor's approval for the production config change.
-2. Set `ALLOW_TOKENLESS_READ=true` and verify `STATE: OPEN`.
-3. Replace `CONVEX_READ_TOKEN` on the deployment. Its new value is inert while
-   the hatch is enabled.
+2. Set `CONVEX_READ_TOKEN_NEXT` on the deployment.
 4. Roll the same value to every reader through approved runtime configuration.
 5. Exercise every reader; do not infer readiness from the server accepting it.
 6. Remove `ALLOW_TOKENLESS_READ`.
 7. Verify unauthenticated and wrong-token rejection plus known-good success.
-8. Confirm the hatch remains absent.
-
-The permissive window exposes reads to anyone with the deployment URL. Keep it
-short and supervised.
+8. Confirm both hatches remain absent.
 
 ---
 
