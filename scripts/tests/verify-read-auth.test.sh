@@ -34,6 +34,7 @@ fi
 
 output=""
 request=""
+target_url=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output)
@@ -51,12 +52,14 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     *)
+      target_url="$1"
       shift
       ;;
   esac
 done
 
 [ -n "$output" ] && [ -n "$request" ]
+[ "$target_url" = "https://victors-macbook-pro.tail69757d.ts.net/api/query" ] || exit 96
 
 token="$(node -e '
   const fs = require("node:fs");
@@ -186,9 +189,36 @@ run_rejected_url_case() {
   printf 'ok - %s\n' "$label"
 }
 
+run_rejected_env_url_case() {
+  local label="$1" env_url="$2" extra_url="${3:-}" output rc
+  local marker="$test_dir/curl-called-env-$RANDOM"
+  local -a args=(--expect enforced)
+  if [ -n "$extra_url" ]; then args=(--url "$extra_url" --expect enforced); fi
+  set +e
+  output=$(env -u CONVEX_READ_TOKEN CONVEX_URL="$env_url" VERIFY_READ_AUTH_CURL="$stub" VERIFY_READ_AUTH_CURL_CALLED="$marker" VERIFY_READ_AUTH_TEST_SCENARIO=enforced PATH="$test_dir/bin:$PATH" "$subject" "${args[@]}" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || { printf 'FAIL: %s returned %s, expected 2\n%s\n' "$label" "$rc" "$output" >&2; exit 1; }
+  [ ! -e "$marker" ] || { printf 'FAIL: %s invoked curl\n' "$label" >&2; exit 1; }
+  printf 'ok - %s\n' "$label"
+}
+
 run_rejected_url_case "legacy cloud URL rejected" "https://keen-elephant-452.convex.cloud"
 run_rejected_url_case "retired Framework Desktop URL rejected" "https://framework-desktop.tail69757d.ts.net"
 run_rejected_url_case "non-HTTPS URL rejected" "http://victors-macbook-pro.tail69757d.ts.net"
+run_rejected_env_url_case "wrong CONVEX_URL rejected" "https://framework-desktop.tail69757d.ts.net"
+run_rejected_env_url_case "wrong CONVEX_URL with valid --url rejected" "https://framework-desktop.tail69757d.ts.net" "https://victors-macbook-pro.tail69757d.ts.net"
+
+default_output="$(
+  env -u CONVEX_URL \
+    CONVEX_READ_TOKEN='known-good-test-token-DO-NOT-PRINT' \
+    VERIFY_READ_AUTH_CURL="$stub" \
+    VERIFY_READ_AUTH_TEST_SCENARIO=enforced \
+    PATH="$test_dir/bin:$PATH" \
+    "$subject" --expect enforced 2>&1
+)"
+assert_contains "$default_output" "STATE: ENFORCED"
+printf 'ok - default MBP URL without --url\n'
 
 run_case "verified enforcement" enforced present 0 ENFORCED --verbose
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED

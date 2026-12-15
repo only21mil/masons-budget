@@ -148,6 +148,14 @@ else
   }
 fi
 
+if [ -n "${CONVEX_URL:-}" ]; then
+  env_url="${CONVEX_URL%/}"
+  if [ "$env_url" != "$DEFAULT_URL" ]; then
+    printf '%s\n' "verify-read-auth: CONVEX_URL must be exactly $DEFAULT_URL" >&2
+    exit 2
+  fi
+fi
+
 url="${url%/}"
 if [ "$url" != "$DEFAULT_URL" ]; then
   printf '%s\n' "verify-read-auth: deployment URL must be exactly $DEFAULT_URL" >&2

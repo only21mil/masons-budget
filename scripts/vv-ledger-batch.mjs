@@ -442,17 +442,30 @@ function evidence(command, outcome, counts, checks, writes = "none") {
 }
 
 export function validateProductionAdminKey(key) {
-  if (typeof key !== "string") fail("ADMIN_KEY_MISSING");
+  if (typeof key !== "string" || key === "") fail("ADMIN_KEY_MISSING");
   const separator = key.indexOf("|");
   if (separator < 1 || separator === key.length - 1) fail("ADMIN_KEY_INVALID");
   if (key.slice(0, separator) !== PRODUCTION_INSTANCE) {
     fail("ADMIN_KEY_WRONG_TARGET");
   }
+  const secret = key.slice(separator + 1);
+  if (!secret || /\s/.test(secret)) fail("ADMIN_KEY_INVALID");
 }
+
+const FORBIDDEN_CLOUD_ENV_VARS = Object.freeze([
+  "CONVEX_DEPLOY_KEY",
+  "CONVEX_DEPLOYMENT_TOKEN",
+  "CONVEX_DEPLOYMENT",
+]);
 
 /** ConvexHttpClient.setAdminAuth explicitly supports internal functions. */
 export async function createAdminTransport(env = process.env) {
-  const key = env.CONVEX_DEPLOY_KEY;
+  for (const name of FORBIDDEN_CLOUD_ENV_VARS) {
+    if (env[name] !== undefined && env[name] !== "") {
+      fail("ADMIN_KEY_FORBIDDEN_ENV");
+    }
+  }
+  const key = env.CONVEX_SELF_HOSTED_ADMIN_KEY;
   validateProductionAdminKey(key);
   let ConvexHttpClient;
   let makeFunctionReference;

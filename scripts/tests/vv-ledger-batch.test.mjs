@@ -277,6 +277,19 @@ test("argv accepts only commands and numeric non-stdio fd flags", () => {
 test("MBP self-hosted admin target validates the production key identity", async () => {
   assert.equal(PRODUCTION_URL, "https://victors-macbook-pro.tail69757d.ts.net");
   assert.doesNotThrow(() => validateProductionAdminKey(PRIVATE.deployKey));
+  for (const key of [undefined, ""]) {
+    expectCode(() => validateProductionAdminKey(key), "ADMIN_KEY_MISSING");
+  }
+  for (const key of [
+    "no-separator",
+    "|secret",
+    "vogel-vault|",
+    "vogel-vault|   ",
+    "vogel-vault|has space",
+    "vogel-vault|has\nnewline",
+  ]) {
+    expectCode(() => validateProductionAdminKey(key), "ADMIN_KEY_INVALID");
+  }
   for (const key of [
     "prod:keen-elephant-452|secret",
     "dev:vogel-vault|secret",
@@ -288,15 +301,41 @@ test("MBP self-hosted admin target validates the production key identity", async
   }
 });
 
-test("admin transport rejects missing, non-production, and wrong deployment keys before SDK use", async () => {
-  for (const env of [
-    {},
-    { CONVEX_DEPLOY_KEY: "prod:keen-elephant-452|secret" },
-    { CONVEX_DEPLOY_KEY: "dev:vogel-vault|secret" },
-    { CONVEX_DEPLOY_KEY: "preview:vogel-vault|secret" },
-    { CONVEX_DEPLOY_KEY: "project:team:project|secret" },
+test("admin transport rejects missing, invalid, wrong-target, and forbidden cloud env keys before SDK use", async () => {
+  for (const [env, expectedCode] of [
+    [{}, "ADMIN_KEY_MISSING"],
+    [{ CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|   " }, "ADMIN_KEY_INVALID"],
+    [{ CONVEX_SELF_HOSTED_ADMIN_KEY: "prod:keen-elephant-452|secret" }, "ADMIN_KEY_WRONG_TARGET"],
+    [{ CONVEX_SELF_HOSTED_ADMIN_KEY: "dev:vogel-vault|secret" }, "ADMIN_KEY_WRONG_TARGET"],
+    [{ CONVEX_SELF_HOSTED_ADMIN_KEY: "preview:vogel-vault|secret" }, "ADMIN_KEY_WRONG_TARGET"],
+    [{ CONVEX_SELF_HOSTED_ADMIN_KEY: "project:team:project|secret" }, "ADMIN_KEY_WRONG_TARGET"],
+    [{ CONVEX_DEPLOY_KEY: PRIVATE.deployKey }, "ADMIN_KEY_FORBIDDEN_ENV"],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_DEPLOY_KEY: "prod:keen-elephant-452|secret",
+      },
+      "ADMIN_KEY_FORBIDDEN_ENV",
+    ],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_DEPLOYMENT_TOKEN: "cloud-token",
+      },
+      "ADMIN_KEY_FORBIDDEN_ENV",
+    ],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_DEPLOYMENT: "prod:keen-elephant-452",
+      },
+      "ADMIN_KEY_FORBIDDEN_ENV",
+    ],
   ]) {
-    await assert.rejects(createAdminTransport(env), OperatorFailure);
+    await assert.rejects(
+      createAdminTransport(env),
+      (error) => error instanceof OperatorFailure && error.code === expectedCode,
+    );
   }
 });
 
@@ -348,7 +387,7 @@ test("dry-run sends rows in memory, writes private plan, and redacts output", as
     const planFd = openOutput(planPath);
     let observed;
     const transportFactory = async (env) => {
-      assert.equal(env.CONVEX_DEPLOY_KEY, PRIVATE.deployKey);
+      assert.equal(env.CONVEX_SELF_HOSTED_ADMIN_KEY, PRIVATE.deployKey);
       return {
         preflight: async (args) => {
           observed = args;
@@ -365,7 +404,7 @@ test("dry-run sends rows in memory, writes private plan, and redacts output", as
     };
     const result = await run(
       ["dry-run", "--manifest-fd", String(manifestFd), "--plan-fd", String(planFd)],
-      { env: { CONVEX_DEPLOY_KEY: PRIVATE.deployKey }, transportFactory },
+      { env: { CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey }, transportFactory },
     );
     closeSync(manifestFd);
     closeSync(planFd);

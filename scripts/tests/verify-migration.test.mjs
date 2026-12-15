@@ -317,10 +317,14 @@ test("HTTP requests keep the token out of argv and child env in mode-0600 bodies
 
 test("administrative runners allow only read surfaces", async () => {
   const calls = [];
+  const workdir = mkdtempSync(resolve(tmpdir(), "verify-migration-admin-test-"));
+  const adminKey = "vogel-vault|MBP-ADMIN-KEY-SENTINEL";
   const ambient = {
     CONVEX_DEPLOY_KEY: "AMBIENT-DEPLOY-KEY",
     CONVEX_DEPLOYMENT_TOKEN: "AMBIENT-DEPLOYMENT-TOKEN",
     CONVEX_DEPLOYMENT: "AMBIENT-DEPLOYMENT",
+    CONVEX_SELF_HOSTED_URL: "https://ambient.invalid",
+    CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|AMBIENT-ADMIN-KEY",
   };
   const previousAmbient = Object.fromEntries(
     Object.keys(ambient).map((name) => [name, process.env[name]]),
@@ -332,27 +336,37 @@ test("administrative runners allow only read surfaces", async () => {
       return { status: 0, stdout: "[]", stderr: "" };
     };
     const adminTable = createAdminTableRead({
-      adminKey: "MBP-ADMIN-KEY-SENTINEL",
+      adminKey,
+      workdir,
       repoRoot: "/fixture",
       spawn,
     });
     assert.deepEqual(await adminTable("dataFiles"), []);
-    assert.deepEqual(calls[0].argv.slice(0, 4), [
+    const tableEnvIndex = calls[0].argv.indexOf("--env-file");
+    assert.notEqual(tableEnvIndex, -1);
+    const tableEnvFile = calls[0].argv[tableEnvIndex + 1];
+    assert.equal(statSync(tableEnvFile).mode & 0o777, 0o600);
+    assert.equal(
+      readFileSync(tableEnvFile, "utf8"),
+      `CONVEX_SELF_HOSTED_URL=${DEFAULT_URL}\nCONVEX_SELF_HOSTED_ADMIN_KEY=${adminKey}\n`,
+    );
+    assert.deepEqual(calls[0].argv.slice(0, 6), [
       "--no-install",
       "convex",
       "data",
+      "--env-file",
+      tableEnvFile,
       "dataFiles",
     ]);
-    assert.equal(Object.hasOwn(calls[0].options.env, "CONVEX_READ_TOKEN"), false);
-    assert.equal(calls[0].options.env.CONVEX_SELF_HOSTED_URL, DEFAULT_URL);
-    assert.equal(calls[0].options.env.CONVEX_SELF_HOSTED_ADMIN_KEY, "MBP-ADMIN-KEY-SENTINEL");
-    for (const name of ["CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN", "CONVEX_DEPLOYMENT", "CONVEX_READ_TOKEN"]) {
-      assert.equal(Object.hasOwn(calls[0].options.env, name), false);
-    }
+    assert.equal(
+      Object.keys(calls[0].options.env).some((name) => name.startsWith("CONVEX_")),
+      false,
+    );
     await assert.rejects(() => adminTable("transactions"));
 
     const internalQuery = createInternalQuery({
-      adminKey: "MBP-ADMIN-KEY-SENTINEL",
+      adminKey,
+      workdir,
       repoRoot: "/fixture",
       spawn: (command, argv, options) => {
         calls.push({ command, argv, options });
@@ -361,11 +375,18 @@ test("administrative runners allow only read surfaces", async () => {
     });
     assert.deepEqual(await internalQuery("migrate:status", {}), {});
     const internalCall = calls.at(-1);
-    assert.equal(internalCall.options.env.CONVEX_SELF_HOSTED_URL, DEFAULT_URL);
-    assert.equal(internalCall.options.env.CONVEX_SELF_HOSTED_ADMIN_KEY, "MBP-ADMIN-KEY-SENTINEL");
-    for (const name of ["CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN", "CONVEX_DEPLOYMENT", "CONVEX_READ_TOKEN"]) {
-      assert.equal(Object.hasOwn(internalCall.options.env, name), false);
-    }
+    const internalEnvIndex = internalCall.argv.indexOf("--env-file");
+    assert.notEqual(internalEnvIndex, -1);
+    const internalEnvFile = internalCall.argv[internalEnvIndex + 1];
+    assert.equal(statSync(internalEnvFile).mode & 0o777, 0o600);
+    assert.equal(
+      readFileSync(internalEnvFile, "utf8"),
+      `CONVEX_SELF_HOSTED_URL=${DEFAULT_URL}\nCONVEX_SELF_HOSTED_ADMIN_KEY=${adminKey}\n`,
+    );
+    assert.equal(
+      Object.keys(internalCall.options.env).some((name) => name.startsWith("CONVEX_")),
+      false,
+    );
     assert.equal(internalCall.argv.includes("--prod"), false);
     await assert.rejects(() =>
       internalQuery("migrate:migrateFile", { apply: false }),
@@ -375,6 +396,7 @@ test("administrative runners allow only read surfaces", async () => {
       0,
     );
   } finally {
+    rmSync(workdir, { recursive: true, force: true });
     for (const name of Object.keys(ambient)) {
       if (previousAmbient[name] === undefined) delete process.env[name];
       else process.env[name] = previousAmbient[name];
@@ -802,24 +824,45 @@ test("full verifier uses only query functions and never relays sensitive evidenc
   assert.match(output, /^VERDICT: VERIFIED/m);
 });
 
-test("rejects wrong URL and missing admin key before any query or child process", async () => {
+test("rejects wrong URL and invalid or missing admin key before any query or child process", async () => {
+  const validAdminKey = "vogel-vault|MBP-ADMIN-KEY-SENTINEL";
   for (const env of [
     {
       CONVEX_SELF_HOSTED_URL: "https://framework-desktop.tail69757d.ts.net",
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: validAdminKey,
       CONVEX_READ_TOKEN: PRIVATE.token,
     },
     {
       CONVEX_SELF_HOSTED_URL: "https://framework-desktop.tail69757d.ts.net",
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: validAdminKey,
     },
     {
       CONVEX_SELF_HOSTED_URL: "https://keen-elephant-452.convex.cloud",
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: validAdminKey,
       CONVEX_READ_TOKEN: PRIVATE.token,
     },
     {
       CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "   ",
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "prod:keen-elephant-452|secret",
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|bad secret",
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|bad\nsecret",
       CONVEX_READ_TOKEN: PRIVATE.token,
     },
   ]) {
@@ -834,13 +877,20 @@ test("rejects wrong URL and missing admin key before any query or child process"
     assert.equal(queried, false);
   }
 
-  for (const adminKey of ["", undefined]) {
+  for (const adminKey of [
+    "",
+    undefined,
+    "   ",
+    "prod:keen-elephant-452|secret",
+    "vogel-vault|   ",
+    "vogel-vault|has\nnewline",
+  ]) {
     assert.throws(
-      () => createInternalQuery({ adminKey, repoRoot: "/fixture" }),
+      () => createInternalQuery({ adminKey, workdir: "/fixture", repoRoot: "/fixture" }),
       (error) => error.state === "INVALID" && error.exitCode === EXIT.INVALID,
     );
     assert.throws(
-      () => createAdminTableRead({ adminKey, repoRoot: "/fixture" }),
+      () => createAdminTableRead({ adminKey, workdir: "/fixture", repoRoot: "/fixture" }),
       (error) => error.state === "INVALID" && error.exitCode === EXIT.INVALID,
     );
   }
@@ -854,7 +904,7 @@ test("rejects every ambient Convex override before any child process", async () 
       [],
       {
         CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
-        CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+        CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|MBP-ADMIN-KEY-SENTINEL",
         CONVEX_READ_TOKEN: PRIVATE.token,
         [name]: "AMBIENT-SHOULD-REJECT",
       },
@@ -892,7 +942,7 @@ test("CLI maps successful and failed evidence to explicit exit codes", async () 
     [],
     {
       CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|MBP-ADMIN-KEY-SENTINEL",
       CONVEX_READ_TOKEN: PRIVATE.token,
     },
     {
@@ -916,7 +966,7 @@ test("CLI maps successful and failed evidence to explicit exit codes", async () 
     [],
     {
       CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
-      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "vogel-vault|MBP-ADMIN-KEY-SENTINEL",
     },
     {
       out: () => assert.fail("no-token case must not write stdout"),

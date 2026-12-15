@@ -28,7 +28,9 @@ def ago(minutes):
 class SwiftContextTests(unittest.TestCase):
     def test_swift_context_requires_workflow_xcode_pin(self):
         workflow = Path(__file__).parents[2] / "swift.yml"
+        deploy_workflow = Path(__file__).parents[2] / "deploy.yml"
         self.assertIn("XCODE_VERSION: '27.2'", workflow.read_text())
+        self.assertIn("expected='27.2'", deploy_workflow.read_text())
         command_outputs = iter([
             "Python 3.13.0", "macOS 15.0", "Xcode 27.2\nBuild version 17C",
             "Swift 6.0", "15.0", "/Applications/Xcode.app", "", "/usr/bin/swiftc",
