@@ -854,6 +854,16 @@ export function createHttpQuery({
   };
 }
 
+function resolveAdminEnvFile(envFile, workdir, adminKey) {
+  if (envFile !== undefined) {
+    if (typeof envFile !== "string" || envFile === "") {
+      throw invalid();
+    }
+    return envFile;
+  }
+  return writeConvexAdminEnvFile(workdir, adminKey);
+}
+
 export function createInternalQuery({
   adminKey,
   envFile,
@@ -862,7 +872,7 @@ export function createInternalQuery({
   spawn = spawnSync,
 }) {
   validateSelfHostedAdminKey(adminKey);
-  const resolvedEnvFile = envFile ?? writeConvexAdminEnvFile(workdir, adminKey);
+  const resolvedEnvFile = resolveAdminEnvFile(envFile, workdir, adminKey);
   return async (functionName, args) => {
     if (
       functionName !== "migrate:status" &&
@@ -914,7 +924,7 @@ export function createAdminTableRead({
   spawn = spawnSync,
 }) {
   validateSelfHostedAdminKey(adminKey);
-  const resolvedEnvFile = envFile ?? writeConvexAdminEnvFile(workdir, adminKey);
+  const resolvedEnvFile = resolveAdminEnvFile(envFile, workdir, adminKey);
   return async (table) => {
     if (
       table !== "dataFiles" &&

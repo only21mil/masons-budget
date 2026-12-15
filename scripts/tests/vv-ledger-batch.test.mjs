@@ -331,6 +331,33 @@ test("admin transport rejects missing, invalid, wrong-target, and forbidden clou
       },
       "ADMIN_KEY_FORBIDDEN_ENV",
     ],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_URL: PRODUCTION_URL,
+      },
+      "ADMIN_KEY_FORBIDDEN_ENV",
+    ],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_SELF_HOSTED_URL: "https://framework-desktop.tail69757d.ts.net",
+      },
+      "ADMIN_KEY_WRONG_TARGET",
+    ],
+    [
+      {
+        CONVEX_SELF_HOSTED_ADMIN_KEY: PRIVATE.deployKey,
+        CONVEX_SELF_HOSTED_URL: "https://keen-elephant-452.convex.cloud",
+      },
+      "ADMIN_KEY_WRONG_TARGET",
+    ],
+    [
+      {
+        CONVEX_SELF_HOSTED_URL: `${PRODUCTION_URL}/`,
+      },
+      "ADMIN_KEY_MISSING",
+    ],
   ]) {
     await assert.rejects(
       createAdminTransport(env),

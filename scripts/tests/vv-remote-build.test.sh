@@ -17,11 +17,14 @@ mkdir -p "$test_dir/bin" "$test_dir/log dir (1)"
 cat > "$test_dir/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-}" = "--" ]; then shift; fi
+[ "${1:-}" = "--" ] || { printf 'ERROR: ssh invoked without -- separator\n' >&2; exit 94; }
+shift
 script="$2"
 : > "${VV_SSH_CALLED:-/dev/null}"
 printf '%s\n' "$script" >"$VV_CAPTURE"
-bash -c "$script"
+# Append trailing stdin bytes after the approval note so removing `</dev/null`
+# on xcodebuild fails the test instead of seeing EOF after `read -r`.
+{ cat; printf 'EXTRA_STDIN_SENTINEL\n'; } | bash -c "$script"
 STUB
 cat > "$test_dir/bin/xcodebuild" <<'STUB'
 #!/usr/bin/env bash

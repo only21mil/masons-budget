@@ -362,6 +362,7 @@ test("administrative runners allow only read surfaces", async () => {
       Object.keys(calls[0].options.env).some((name) => name.startsWith("CONVEX_")),
       false,
     );
+    assert.equal(calls[0].argv.includes("--prod"), false);
     await assert.rejects(() => adminTable("transactions"));
 
     const internalQuery = createInternalQuery({

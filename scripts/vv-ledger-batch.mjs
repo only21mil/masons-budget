@@ -452,17 +452,30 @@ export function validateProductionAdminKey(key) {
   if (!secret || /\s/.test(secret)) fail("ADMIN_KEY_INVALID");
 }
 
-const FORBIDDEN_CLOUD_ENV_VARS = Object.freeze([
-  "CONVEX_DEPLOY_KEY",
-  "CONVEX_DEPLOYMENT_TOKEN",
-  "CONVEX_DEPLOYMENT",
+const ALLOWED_CONVEX_ENV_VARS = new Set([
+  "CONVEX_SELF_HOSTED_ADMIN_KEY",
+  "CONVEX_SELF_HOSTED_URL",
 ]);
 
 /** ConvexHttpClient.setAdminAuth explicitly supports internal functions. */
 export async function createAdminTransport(env = process.env) {
-  for (const name of FORBIDDEN_CLOUD_ENV_VARS) {
-    if (env[name] !== undefined && env[name] !== "") {
+  for (const [name, value] of Object.entries(env)) {
+    if (
+      name.startsWith("CONVEX_") &&
+      !ALLOWED_CONVEX_ENV_VARS.has(name) &&
+      value !== undefined &&
+      value !== ""
+    ) {
       fail("ADMIN_KEY_FORBIDDEN_ENV");
+    }
+  }
+  if (
+    env.CONVEX_SELF_HOSTED_URL !== undefined &&
+    env.CONVEX_SELF_HOSTED_URL !== ""
+  ) {
+    const normalizedUrl = env.CONVEX_SELF_HOSTED_URL.replace(/\/$/, "");
+    if (normalizedUrl !== PRODUCTION_URL) {
+      fail("ADMIN_KEY_WRONG_TARGET");
     }
   }
   const key = env.CONVEX_SELF_HOSTED_ADMIN_KEY;
