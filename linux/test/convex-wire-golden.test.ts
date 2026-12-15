@@ -14,11 +14,11 @@ const settings = resolveRemoteReadSettings({
 
 const queryNames = new Map<string, string>([
   ["tables:rowCounts", "rowCounts"],
-  ["tables:listTransactions", "listTransactions"],
-  ["tables:listTodos", "listTodos"],
-  ["tables:listBtcBuys", "listBtcBuys"],
-  ["tables:listBtcAccounts", "listBtcAccounts"],
-  ["tables:listBtcBillPays", "listBtcBillPays"],
+  ["tables:listTransactionsPage", "listTransactions"],
+  ["tables:listTodosPage", "listTodos"],
+  ["tables:listBtcBuysPage", "listBtcBuys"],
+  ["tables:listBtcAccountsPage", "listBtcAccounts"],
+  ["tables:listBtcBillPaysPage", "listBtcBillPays"],
   ["tables:getBudgetDocument", "getBudgetDocument"],
 ])
 

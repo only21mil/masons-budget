@@ -14,11 +14,11 @@ import type {
 const GOLDEN_ROOT = new URL("../../shared/domain/fixtures/convex-wire-golden/", import.meta.url)
 const QUERY_NAMES = new Map<string, string>([
   ["tables:rowCounts", "rowCounts"],
-  ["tables:listTransactions", "listTransactions"],
-  ["tables:listTodos", "listTodos"],
-  ["tables:listBtcBuys", "listBtcBuys"],
-  ["tables:listBtcAccounts", "listBtcAccounts"],
-  ["tables:listBtcBillPays", "listBtcBillPays"],
+  ["tables:listTransactionsPage", "listTransactions"],
+  ["tables:listTodosPage", "listTodos"],
+  ["tables:listBtcBuysPage", "listBtcBuys"],
+  ["tables:listBtcAccountsPage", "listBtcAccounts"],
+  ["tables:listBtcBillPaysPage", "listBtcBillPays"],
   ["tables:getBudgetDocument", "getBudgetDocument"],
 ])
 const settings = resolveRemoteReadSettings({

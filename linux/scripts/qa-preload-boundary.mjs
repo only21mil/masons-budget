@@ -870,8 +870,11 @@ require_(
   "rows: configuration never reaches a result",
 )
 require_(
-  rowResponses[0]?.path === "tables:listTransactions" &&
+  rowResponses[0]?.path === "tables:listTransactionsPage" &&
     rowResponses[0]?.args?.viewer === "victor" &&
+    rowResponses[0]?.args?.owner === "victor" &&
+    rowResponses[0]?.args?.cursor === null &&
+    rowResponses[0]?.args?.pageSize === 250 &&
     rowResponses[0]?.args?.token === SAMPLE_CREDENTIAL,
   "rows: a fixed path carries the credential only on the wire",
 )

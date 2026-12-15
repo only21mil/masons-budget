@@ -58,6 +58,13 @@ const ROW_QUERY_PATHS = {
   btcAccounts: "tables:listBtcAccounts",
   btcBillPays: "tables:listBtcBillPays",
   btcTransfers: "tables:listBtcTransfers",
+  transactionsPage: "tables:listTransactionsPage",
+  incomePage: "tables:listIncomePage",
+  todosPage: "tables:listTodosPage",
+  btcBuysPage: "tables:listBtcBuysPage",
+  btcBillPaysPage: "tables:listBtcBillPaysPage",
+  btcTransfersPage: "tables:listBtcTransfersPage",
+  btcAccountsPage: "tables:listBtcAccountsPage",
   budget: "tables:getBudgetDocument",
   btcSnapshotMeta: "tables:getBtcSnapshotMetadata",
   btcBalanceDocuments: "tables:listBtcBalanceDocuments",
@@ -67,13 +74,13 @@ const ROW_QUERY_PATHS = {
 
 export const CONVEX_ROW_LIMITS = {
   maxResponseBytes: 4 * 1_048_576,
-  maxTransactions: 2_000,
-  maxIncome: 2_000,
-  maxTodos: 1_000,
-  maxBtcBuys: 1_000,
+  maxTransactions: 50_000,
+  maxIncome: 50_000,
+  maxTodos: 50_000,
+  maxBtcBuys: 50_000,
   maxBtcAccounts: 256,
-  maxBtcBillPays: 1_000,
-  maxBtcTransfers: 1_000,
+  maxBtcBillPays: 50_000,
+  maxBtcTransfers: 50_000,
   maxBtcBalanceDocuments: 256,
   maxBudgetCategories: 256,
   maxBudgetPaychecks: 512,
@@ -1106,6 +1113,313 @@ function parseListEnvelope<T>(
   return { rows: rows.map(parseRow), complete }
 }
 
+const PAGE_SIZE = 250
+const PAGE_LIMIT = 200
+
+type PagedRequest = Extract<
+  ResolvedRowRequest,
+  { readonly kind: "transactions" | "income" | "todos" | "btcBuys" | "btcBillPays" | "btcTransfers" | "btcAccounts" }
+>
+type PagedRow =
+  | VogelVaultTransactionRow
+  | VogelVaultIncomeRow
+  | VogelVaultTodoRow
+  | VogelVaultBtcBuyRow
+  | VogelVaultBtcBillPayRow
+  | VogelVaultBtcTransferRow
+  | VogelVaultBtcAccountRow
+
+interface PagedEnvelope {
+  readonly owner: VogelVaultMember
+  readonly rows: readonly PagedRow[]
+  readonly nextCursor: string | null
+  readonly isDone: boolean
+  readonly domainRevision: number
+}
+
+function pagePath(kind: PagedRequest["kind"]): string {
+  switch (kind) {
+    case "transactions": return ROW_QUERY_PATHS.transactionsPage
+    case "income": return ROW_QUERY_PATHS.incomePage
+    case "todos": return ROW_QUERY_PATHS.todosPage
+    case "btcBuys": return ROW_QUERY_PATHS.btcBuysPage
+    case "btcBillPays": return ROW_QUERY_PATHS.btcBillPaysPage
+    case "btcTransfers": return ROW_QUERY_PATHS.btcTransfersPage
+    case "btcAccounts": return ROW_QUERY_PATHS.btcAccountsPage
+  }
+}
+
+function maxRowsForPagedKind(kind: PagedRequest["kind"]): number {
+  switch (kind) {
+    case "transactions": return CONVEX_ROW_LIMITS.maxTransactions
+    case "income": return CONVEX_ROW_LIMITS.maxIncome
+    case "todos": return CONVEX_ROW_LIMITS.maxTodos
+    case "btcBuys": return CONVEX_ROW_LIMITS.maxBtcBuys
+    case "btcBillPays": return CONVEX_ROW_LIMITS.maxBtcBillPays
+    case "btcTransfers": return CONVEX_ROW_LIMITS.maxBtcTransfers
+    case "btcAccounts": return CONVEX_ROW_LIMITS.maxBtcAccounts
+  }
+}
+
+function ownersForPagedRequest(
+  kind: PagedRequest["kind"],
+  viewer: VogelVaultMember,
+  scope: VogelVaultBtcScope | undefined,
+): readonly VogelVaultMember[] {
+  if (kind === "todos") return [viewer]
+  if (kind === "transactions" || kind === "income") {
+    return ADULTS.has(viewer) ? MEMBERS : [viewer]
+  }
+  if (scope === "netWorth") return ADULTS.has(viewer) ? ["victor", "rachel"] : [viewer]
+  return ADULTS.has(viewer) ? MEMBERS : [viewer]
+}
+
+function parsePagedEnvelope(
+  value: unknown,
+  expectedOwner: VogelVaultMember,
+  parseRow: (value: unknown) => PagedRow,
+): PagedEnvelope {
+  const envelope = responseObject(value, [
+    "contractVersion", "owner", "rows", "nextCursor", "isDone", "domainRevision",
+  ])
+  if (integerValue(envelope, "contractVersion") !== 1) throw new InvalidValue()
+  if (member(envelope) !== expectedOwner) throw new InvalidValue()
+  const rows = envelope["rows"]
+  if (!Array.isArray(rows) || rows.length > PAGE_SIZE) throw new InvalidValue()
+  const nextCursor = envelope["nextCursor"]
+  if (nextCursor !== null && (typeof nextCursor !== "string" || nextCursor.length === 0 || nextCursor.length > CONVEX_ROW_LIMITS.maxStringLength)) {
+    throw new InvalidValue()
+  }
+  const isDone = envelope["isDone"]
+  if (typeof isDone !== "boolean" || (!isDone && (typeof nextCursor !== "string" || nextCursor.length === 0))) throw new InvalidValue()
+  const domainRevision = integerValue(envelope, "domainRevision")
+  if (domainRevision < 0) throw new InvalidValue()
+  return {
+    owner: expectedOwner,
+    rows: rows.map(parseRow),
+    nextCursor,
+    isDone,
+    domainRevision,
+  }
+}
+
+function pageRowParser(request: PagedRequest): (value: unknown) => PagedRow {
+  switch (request.kind) {
+    case "transactions": return (value) => transaction(value, request.viewer)
+    case "income": return (value) => income(value, request.viewer)
+    case "todos": return (value) => todo(value, request.viewer)
+    case "btcBuys": return (value) => btcBuy(value, request.viewer, request.scope)
+    case "btcBillPays": return (value) => btcBillPay(value, request.viewer, request.scope)
+    case "btcTransfers": return (value) => btcTransfer(value, request.viewer, request.scope)
+    case "btcAccounts": return (value) => btcAccount(value, request.viewer, request.scope)
+  }
+}
+
+function pagedArgs(
+  request: PagedRequest,
+  owner: VogelVaultMember,
+  cursor: string | null,
+  done: boolean | undefined,
+  credential: string | null,
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    viewer: request.viewer,
+    owner,
+    cursor,
+    pageSize: PAGE_SIZE,
+  }
+  if (request.kind === "todos") args.done = done
+  if (request.kind === "btcBuys" || request.kind === "btcBillPays" || request.kind === "btcTransfers" || request.kind === "btcAccounts") {
+    args.scope = request.scope
+  }
+  if (credential !== null) args.token = credential
+  return args
+}
+
+function pagedLegacyEnvelope(value: unknown): boolean {
+  if (!isRecord(value) || !Object.hasOwn(value, "rows") || !Object.hasOwn(value, "complete")) return false
+  return !["contractVersion", "owner", "nextCursor", "isDone", "domainRevision"].some((key) => Object.hasOwn(value, key))
+}
+
+type ConvexErrorKind = "unauthorized" | "function-not-found" | "invalid"
+type ConvexResponseValue = unknown | "unauthorized" | "function-not-found"
+
+function structuredErrorCode(errorData: unknown): string | null {
+  if (isRecord(errorData) && typeof errorData["code"] === "string") return errorData["code"]
+  if (typeof errorData !== "string") return null
+  try {
+    const parsed: unknown = JSON.parse(errorData)
+    return isRecord(parsed) && typeof parsed["code"] === "string" ? parsed["code"] : null
+  } catch {
+    return null
+  }
+}
+
+function convexErrorKind(envelope: Record<string, unknown>): ConvexErrorKind {
+  const errorData = envelope["errorData"]
+  const errorMessage = envelope["errorMessage"]
+  const code = structuredErrorCode(errorData)
+  if (code === "READ_TOKEN_INVALID" || code === "DEVICE_UNAUTHORIZED") return "unauthorized"
+  if (code === "FUNCTION_NOT_FOUND") return "function-not-found"
+  if (code !== null) return "invalid"
+  const text = [
+    typeof errorData === "string" ? errorData : "",
+    typeof errorMessage === "string" ? errorMessage : "",
+  ].join(" ")
+  if (/function(?:\s+[^\s]+)*\s+(?:not found|does not exist)|(?:could not|cannot) find function|unknown function/i.test(text)) {
+    return "function-not-found"
+  }
+  if (typeof text === "string" && /unauthorized/i.test(text)) return "unauthorized"
+  return "invalid"
+}
+
+function rowField(row: PagedRow, key: string): unknown {
+  return (row as unknown as Record<string, unknown>)[key]
+}
+
+function naturalCompare(left: string, right: string): number {
+  const leftParts = left.match(/\d+|\D+/g) ?? [left]
+  const rightParts = right.match(/\d+|\D+/g) ?? [right]
+  const length = Math.max(leftParts.length, rightParts.length)
+  for (let index = 0; index < length; index += 1) {
+    const a = leftParts[index]
+    const b = rightParts[index]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+      const numeric = BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0
+      if (numeric !== 0) return numeric
+    } else if (a !== b) {
+      return a < b ? -1 : 1
+    }
+  }
+  return 0
+}
+
+function comparePagedRows(kind: PagedRequest["kind"], left: PagedRow, right: PagedRow): number {
+  if (kind === "btcAccounts") {
+    const owners = naturalCompare(String(rowField(left, "owner")), String(rowField(right, "owner")))
+    if (owners !== 0) return owners
+    return naturalCompare(String(rowField(left, "key")), String(rowField(right, "key")))
+  }
+  if (kind === "todos") {
+    const updated = Number(rowField(right, "updatedAtMs")) - Number(rowField(left, "updatedAtMs"))
+    if (updated !== 0) return updated
+    const ids = naturalCompare(String(rowField(right, "todoId")), String(rowField(left, "todoId")))
+    if (ids !== 0) return ids
+  } else {
+    const dates = naturalCompare(String(rowField(right, "date")), String(rowField(left, "date")))
+    if (dates !== 0) return dates
+    const idKey = kind === "transactions" ? "txId"
+      : kind === "income" ? "incomeId"
+      : kind === "btcBuys" ? "buyId"
+      : kind === "btcBillPays" ? "billPayId"
+      : "transferId"
+    const ids = naturalCompare(String(rowField(right, idKey)), String(rowField(left, idKey)))
+    if (ids !== 0) return ids
+  }
+  return naturalCompare(String(rowField(right, "owner")), String(rowField(left, "owner")))
+}
+
+function pagedSuccess(request: PagedRequest, rows: PagedRow[]): VogelVaultRowResult {
+  const filtered = request.kind === "transactions" || request.kind === "income" || request.kind === "btcBuys" || request.kind === "btcBillPays" || request.kind === "btcTransfers"
+    ? rows.filter((row) => request.month === undefined || rowField(row, "month") === request.month)
+    : rows
+  filtered.sort((left, right) => comparePagedRows(request.kind, left, right))
+  const requestedLimit = "limit" in request ? request.limit : undefined
+  const limited = requestedLimit === undefined ? filtered : filtered.slice(0, requestedLimit)
+  switch (request.kind) {
+    case "transactions": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTransactionRow[], complete: true }
+    case "income": return { status: "ok", kind: request.kind, rows: limited as VogelVaultIncomeRow[], complete: true }
+    case "todos": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTodoRow[], complete: true }
+    case "btcBuys": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBuyRow[], complete: true }
+    case "btcBillPays": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBillPayRow[], complete: true }
+    case "btcTransfers": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcTransferRow[], complete: true }
+    case "btcAccounts": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcAccountRow[], complete: true }
+  }
+}
+
+async function collectPaged(
+  request: PagedRequest,
+  endpoint: string,
+  credential: string | null,
+  post: JsonPoster,
+): Promise<VogelVaultRowResult> {
+  const owners = ownersForPagedRequest(request.kind, request.viewer, "scope" in request ? request.scope : undefined)
+  const parseRow = pageRowParser(request)
+  const legacyPath = ROW_QUERY_PATHS[request.kind]
+  const legacyBody = JSON.stringify({
+    path: legacyPath,
+    args: requestArgs(request, credential),
+    format: "convex_encoded_json",
+  })
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const assembled: PagedRow[] = []
+    let restart = false
+    for (const owner of owners) {
+      let fence: number | undefined
+      let pages = 0
+      const doneValues = request.kind === "todos"
+        ? (request.done === undefined ? [false, true] : [request.done])
+        : [undefined]
+      for (const done of doneValues) {
+        let cursor: string | null = null
+        while (true) {
+          const body = JSON.stringify({
+            path: pagePath(request.kind),
+            args: pagedArgs(request, owner, cursor, done, credential),
+            format: "convex_encoded_json",
+          })
+          let response: JsonPostResponse
+          try {
+            response = await post(endpoint, body, CONVEX_ROW_LIMITS.maxResponseBytes)
+          } catch {
+            return { status: "error", code: "unavailable" }
+          }
+          let value: ConvexResponseValue
+          try {
+            value = successValue(response)
+          } catch (error) {
+            return { status: "error", code: error instanceof RangeError ? "response-too-large" : "invalid-response" }
+          }
+          if (value === "unauthorized") return { status: "error", code: "unauthorized" }
+          if (value === "function-not-found") {
+            try {
+              response = await post(endpoint, legacyBody, CONVEX_ROW_LIMITS.maxResponseBytes)
+            } catch {
+              return { status: "error", code: "unavailable" }
+            }
+            return parseResponse(request, response)
+          }
+          if (pagedLegacyEnvelope(value)) return parseResponse(request, response)
+          let page: PagedEnvelope
+          try {
+            page = parsePagedEnvelope(value, owner, parseRow)
+          } catch {
+            return { status: "error", code: "invalid-response" }
+          }
+          if (fence === undefined) fence = page.domainRevision
+          else if (page.domainRevision !== fence) {
+            restart = true
+            break
+          }
+          pages += 1
+          if (pages > PAGE_LIMIT) return { status: "error", code: "invalid-response" }
+          assembled.push(...page.rows)
+          if (assembled.length > maxRowsForPagedKind(request.kind)) return { status: "error", code: "invalid-response" }
+          if (page.isDone) break
+          cursor = page.nextCursor
+        }
+        if (restart) break
+      }
+      if (restart) break
+    }
+    if (restart) continue
+    return pagedSuccess(request, assembled)
+  }
+  return { status: "error", code: "invalid-response" }
+}
+
 function parseDocumentEnvelope<T>(
   value: unknown,
   key: "document",
@@ -1116,7 +1430,7 @@ function parseDocumentEnvelope<T>(
   return parseDocument(envelope[key])
 }
 
-function successValue(response: JsonPostResponse): unknown | "unauthorized" {
+function successValue(response: JsonPostResponse): ConvexResponseValue {
   if (response.truncated === true || Buffer.byteLength(response.body, "utf8") > CONVEX_ROW_LIMITS.maxResponseBytes) {
     throw new RangeError()
   }
@@ -1131,8 +1445,9 @@ function successValue(response: JsonPostResponse): unknown | "unauthorized" {
   if (!isRecord(envelope)) throw new InvalidValue()
   if (envelope["status"] === "success") return envelope["value"]
   if (envelope["status"] === "error") {
-    const message = envelope["errorData"] ?? envelope["errorMessage"]
-    if (typeof message === "string" && /unauthorized/i.test(message)) return "unauthorized"
+    const kind = convexErrorKind(envelope)
+    if (kind === "unauthorized") return "unauthorized"
+    if (kind === "function-not-found") return "function-not-found"
   }
   throw new InvalidValue()
 }
@@ -1343,15 +1658,29 @@ export function createConvexRowRepository(options: ConvexRowRepositoryOptions): 
         return Promise.resolve({ status: "error", code: "unavailable" })
       }
 
-      const body = JSON.stringify({
-        path: ROW_QUERY_PATHS[resolvedRequest.kind],
-        args: requestArgs(resolvedRequest, configuration.settings.credentialOrNull()),
-        format: "convex_encoded_json",
-      })
-      const started = options
-        .post(endpoint, body, CONVEX_ROW_LIMITS.maxResponseBytes)
-        .then((response) => parseResponse(resolvedRequest, response))
-        .catch((): VogelVaultRowResult => ({ status: "error", code: "unavailable" }))
+      const credential = configuration.settings.credentialOrNull()
+      const isPagedRequest = resolvedRequest.kind === "transactions"
+        || resolvedRequest.kind === "income"
+        || resolvedRequest.kind === "todos"
+        || resolvedRequest.kind === "btcBuys"
+        || resolvedRequest.kind === "btcAccounts"
+        || resolvedRequest.kind === "btcBillPays"
+        || resolvedRequest.kind === "btcTransfers"
+      const read = isPagedRequest
+        ? collectPaged(resolvedRequest, endpoint, credential, options.post)
+        : options
+          .post(
+            endpoint,
+            JSON.stringify({
+              path: ROW_QUERY_PATHS[resolvedRequest.kind],
+              args: requestArgs(resolvedRequest, credential),
+              format: "convex_encoded_json",
+            }),
+            CONVEX_ROW_LIMITS.maxResponseBytes,
+          )
+          .then((response) => parseResponse(resolvedRequest, response))
+          .catch((): VogelVaultRowResult => ({ status: "error", code: "unavailable" }))
+      const started = read
         .then((result) => {
           cache.set(cacheKey, { expiresAt: now() + CONVEX_ROW_LIMITS.cacheMs, result })
           while (cache.size > CONVEX_ROW_LIMITS.maxCachedRequests) {
