@@ -108,6 +108,8 @@ struct MasonsBudgetApp: App {
                 if authentication.isUnlocked {
                     ContentView()
                         .task {
+                            _ = CredentialScrubber.scrubChildSyncTokenIfNeeded()
+                            _ = await CredentialScrubber.scrubIfDeviceAuthenticated()
                             await syncFromConvex()
                             guard authentication.isUnlocked, !Task.isCancelled else { return }
                             startPriceRefresh()
@@ -351,11 +353,12 @@ struct MasonsBudgetApp: App {
         defer {
             windows.subscriptionEnded(windowID) { retryController.cancel() }
         }
-        let args = ConvexClient.authenticatedArguments(
-            endpoint: "api/query",
-            args: [:],
-            syncToken: ConvexConfig.syncToken,
-            readToken: ConvexConfig.readToken
+        let args = ConvexSubscriptionClient.ownerRevisionArguments(
+            viewer: selectedMember,
+            hasBoundDevice: AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil,
+            deviceID: AppWritebackConfig.deviceID,
+            deviceToken: AppWritebackConfig.deviceToken,
+            readToken: ConvexConfig.readToken,
         )
         await withTaskCancellationHandler {
             for await versions in client.subscribeVersions(authArgs: args) {

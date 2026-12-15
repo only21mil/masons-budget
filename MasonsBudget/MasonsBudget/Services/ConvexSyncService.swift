@@ -426,11 +426,17 @@ final class ConvexSyncService {
         errors: [String],
         totalEntities: Int,
     ) {
-        let published = Self.completedVersions(
+        var published = Self.completedVersions(
             previous: previous,
             remote: remote,
             completed: completed,
         )
+        // A successful source is loaded even when the revision probe was
+        // temporarily unreachable. Store a local success marker so fresh,
+        // genuinely empty data does not render as unavailable.
+        for source in completed where published[source] == nil {
+            published[source] = now()
+        }
         metadataStore.set(member.rawValue, forKey: Self.versionsMemberKey)
         metadataStore.set(Array(failed), forKey: Self.failedFilesKey)
         if errors.isEmpty {
@@ -521,6 +527,18 @@ final class ConvexSyncService {
         store.set(message, forKey: lastSyncErrorKey)
     }
 
+    static func syncDiagnostic(_ error: Error) -> String {
+        if let convex = error as? ConvexError {
+            switch convex {
+            case .offTailnetOrUnreachable: return "OFF_TAILNET"
+            case .offline: return "OFFLINE"
+            default: break
+            }
+            if convex.isReadTokenInvalid { return "READ_TOKEN_INVALID" }
+        }
+        return "UNAVAILABLE"
+    }
+
     static func publishSuccessfulSync(
         versions: [String: Double],
         totalEntities: Int,
@@ -557,7 +575,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Transactions sync failed: \(error.localizedDescription)")
-            errors.append("Transactions: \(error.localizedDescription)")
+            errors.append("Transactions: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -577,7 +595,7 @@ final class ConvexSyncService {
             return 1 + historicalSnapshots.count + categories.count + incomeTransactions.count
         } catch {
             log.error("Budget sync failed: \(error.localizedDescription)")
-            errors.append("Budget: \(error.localizedDescription)")
+            errors.append("Budget: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -591,7 +609,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("BTC accounts sync failed: \(error.localizedDescription)")
-            errors.append("BTC accounts: \(error.localizedDescription)")
+            errors.append("BTC accounts: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -609,7 +627,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("BTC buys sync failed: \(error.localizedDescription)")
-            errors.append("BTC buys: \(error.localizedDescription)")
+            errors.append("BTC buys: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -623,7 +641,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("BTC bill pays sync failed: \(error.localizedDescription)")
-            errors.append("BTC bill pays: \(error.localizedDescription)")
+            errors.append("BTC bill pays: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -641,7 +659,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Todos sync failed: \(error.localizedDescription)")
-            errors.append("Todos: \(error.localizedDescription)")
+            errors.append("Todos: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -655,7 +673,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("Finances sync failed: \(error.localizedDescription)")
-            errors.append("Finances: \(error.localizedDescription)")
+            errors.append("Finances: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -669,7 +687,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("Son balances sync failed: \(error.localizedDescription)")
-            errors.append("Son balances: \(error.localizedDescription)")
+            errors.append("Son balances: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -685,7 +703,7 @@ final class ConvexSyncService {
             return 1 + categories.count
         } catch {
             log.error("Mason budget sync failed: \(error.localizedDescription)")
-            errors.append("Mason budget: \(error.localizedDescription)")
+            errors.append("Mason budget: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -731,7 +749,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Mason transactions sync failed: \(error.localizedDescription)")
-            errors.append("Mason transactions: \(error.localizedDescription)")
+            errors.append("Mason transactions: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -749,7 +767,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Mason BTC buys sync failed: \(error.localizedDescription)")
-            errors.append("Mason BTC buys: \(error.localizedDescription)")
+            errors.append("Mason BTC buys: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -863,19 +881,22 @@ final class ConvexSyncService {
     private func replaceBTCAccounts(ownedBy owners: [FamilyMember], with accounts: [BTCAccount]) throws {
         let existing = try context.fetch(FetchDescriptor<BTCAccount>())
 
-        let remoteKeys = Set(accounts.map(\.key))
+        let remoteKeys = Set(accounts.map(\.identity))
         var existingByKey: [String: BTCAccount] = [:]
         for account in existing {
-            existingByKey[account.key] = account
+            if account.identity.isEmpty {
+                account.identity = BTCAccount.identity(owner: account.ownerMember, key: account.key)
+            }
+            existingByKey[account.identity] = account
         }
 
         for account in existing where owners.contains(account.ownerMember) {
-            guard !remoteKeys.contains(account.key) else { continue }
+            guard !remoteKeys.contains(account.identity) else { continue }
             context.delete(account)
         }
 
         for account in accounts {
-            if let local = existingByKey[account.key] {
+            if let local = existingByKey[account.identity] {
                 updateBTCAccount(local, from: account)
             } else {
                 context.insert(account)
@@ -889,6 +910,7 @@ final class ConvexSyncService {
         local.btc = remote.btc
         local.fiat = remote.fiat
         local.owner = remote.owner
+        local.identity = BTCAccount.identity(owner: remote.ownerMember, key: local.key)
         local.lastUpdated = remote.lastUpdated
     }
 
@@ -1001,6 +1023,7 @@ final class ConvexSyncService {
     private func updateBTCBuy(_ local: BTCBuy, from remote: BTCBuy) {
         local.date = remote.date
         local.source = remote.source
+        local.accountKey = remote.accountKey
         local.amountBTC = remote.amountBTC
         local.amountSats = remote.amountSats
         local.priceUSD = remote.priceUSD
@@ -1098,6 +1121,9 @@ final class ConvexSyncService {
         let scopedLegacyImports = exactOwnerExisting.filter {
             $0.createdBy == "mc2" && remoteOwners.contains($0.ownerMember)
         }
+        let scopedAuthoritativeApp = exactOwnerExisting.filter {
+            $0.createdBy == "app" && $0.hasServerAuthority && remoteOwners.contains($0.ownerMember)
+        }
         // Full id index across ALL existing rows so an insert can never collide with an
         // existing @Attribute(.unique) id (app-created or out-of-scope owner).
         let existingById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1121,6 +1147,24 @@ final class ConvexSyncService {
                         log.warning("Skipping imported todo \(remote.id): id belongs to another profile")
                         continue
                     }
+                    if !local.hasServerAuthority {
+                        Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                        continue
+                    }
+                    local.title = remote.title
+                    local.project = remote.project
+                    local.lane = remote.lane
+                    local.area = remote.area
+                    local.notes = remote.notes
+                    local.dueDate = remote.dueDate
+                    local.priority = remote.priority
+                    local.isFlagged = remote.isFlagged
+                    local.isDone = remote.isDone
+                    local.owner = remote.owner
+                    local.createdAt = remote.createdAt
+                    local.updatedAt = remote.updatedAt
+                    local.completedAt = remote.completedAt
+                    local.sourceFile = remote.sourceFile
                     Self.installTodoRevision(local, revision: remote.updatedAtMs)
                     continue
                 }
@@ -1132,7 +1176,9 @@ final class ConvexSyncService {
                 if remote.updatedAt > local.updatedAt {
                     local.title = remote.title
                     local.project = remote.project
+                    local.lane = remote.lane
                     local.area = remote.area
+                    local.notes = remote.notes
                     local.dueDate = remote.dueDate
                     local.priority = remote.priority
                     local.isFlagged = remote.isFlagged
@@ -1154,6 +1200,9 @@ final class ConvexSyncService {
             if remoteById[local.id] == nil {
                 context.delete(local)
             }
+        }
+        for local in scopedAuthoritativeApp where remoteById[local.id] == nil && local.id != pendingDeleteID {
+            context.delete(local)
         }
     }
 

@@ -203,14 +203,18 @@ final class AppleScreenAdoptionTests: XCTestCase {
 
     func testHomeUnavailableHintMatchesReadConnectionRecovery() {
         // A missing read credential still needs setup after a previous sync error.
-        for lastError in ["", "Offline"] {
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, lastError: ""),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
+            "Unavailable until this device is connected.",
+        )
+        for lastError in ["Offline"] {
             XCTAssertEqual(
                 ContentView.readSyncMessage(hasReadToken: false, lastError: lastError),
-                "Connect this device to load your household data.",
-            )
-            XCTAssertEqual(
-                HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
-                "Unavailable until this device is connected.",
+                "You're offline — viewing last saved snapshot (saved …).",
             )
         }
         // Once reads are configured, absent balances or prices can request refresh.

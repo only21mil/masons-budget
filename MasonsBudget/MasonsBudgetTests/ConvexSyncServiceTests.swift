@@ -6,6 +6,15 @@ import UIKit
 #endif
 
 final class ConvexSyncServiceTests: XCTestCase {
+    @MainActor
+    func testInvalidReadTokenProducesReentryDiagnosticAndPrompt() {
+        let error = ConvexError.structured(path: "tables:listTodos", code: "READ_TOKEN_INVALID")
+        XCTAssertEqual(ConvexSyncService.syncDiagnostic(error), "READ_TOKEN_INVALID")
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, lastError: "READ_TOKEN_INVALID"),
+            "The read access token is invalid. Re-enter it in Sync Setup.",
+        )
+    }
     #if os(iOS)
     @MainActor
     func testActivityRetrySurvivesUnavailableButtonDisappearingAfterPartialRows() async throws {
@@ -639,8 +648,11 @@ final class ConvexSyncServiceTests: XCTestCase {
                 let name = args?["name"] as? String ?? "versions"
                 await requests.record(name)
                 let value: Any
-                if path == "dataFiles:getVersions" {
-                    value = ["todos": 42, "transactions": 7]
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "victor", "owners": [[
+                        "owner": "victor", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42, "transactions": 7],
+                    ]]]
                 } else if name == "todos" {
                     value = [Any]()
                 } else {
@@ -714,13 +726,14 @@ final class ConvexSyncServiceTests: XCTestCase {
                              "accounts": [["key": owner == "mason" ? "strike" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000]],
                              "totals": ["sats": 100_000_000, "exchangeSats": 100_000_000, "selfCustodySats": 0]]
                         }]
-                    } else if path == "tables:listBtcAccounts" {
+                    } else if path == "tables:listBtcAccountsPage" {
                         XCTAssertEqual(args?["viewer"] as? String, "rachel")
                         XCTAssertEqual(args?["scope"] as? String, "visible")
-                        value = ["complete": true, "rows": ["victor", "mason"].map { owner -> [String: Any] in
-                            ["owner": owner, "schemaVersion": 2, "asOf": "2026-09-01",
-                             "key": owner == "mason" ? "son-strike-mason" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000]
-                        }]
+                        let owner = args?["owner"] as? String ?? "victor"
+                        value = ["contractVersion": 1, "owner": owner, "rows": [[
+                            "owner": owner, "schemaVersion": 2, "asOf": "2026-09-01",
+                            "key": owner == "mason" ? "son-strike-mason" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000,
+                        ]], "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
                     } else if path == "dataFiles:get", args?["name"] as? String == "son-balances" {
                         value = ["strike": 1, "river": 0, "coldcard": 0, "total": 1, "lastUpdated": "2026-09-01"]
                     } else {
@@ -971,8 +984,11 @@ final class ConvexSyncServiceTests: XCTestCase {
                 let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let path = object["path"] as? String
                 let value: Any
-                if path == "dataFiles:getVersions" {
-                    value = ["todos": 42]
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "maddox", "owners": [[
+                        "owner": "maddox", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42],
+                    ]]]
                 } else {
                     entered.fulfill()
                     await gate.wait() // deliberately ignores task cancellation

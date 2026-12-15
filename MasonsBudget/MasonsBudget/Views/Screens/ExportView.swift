@@ -10,6 +10,7 @@ struct ExportView: View {
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
 
     @Query(sort: \Transaction.date, order: .reverse) private var allTransactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var allBillPays: [BTCBillPay]
     @Query(sort: \BudgetCategory.sortOrder) private var categories: [BudgetCategory]
     @Query private var budgetSnapshots: [MonthlyBudgetSnapshot]
     @Query(sort: \NetWorthSnapshot.date, order: .reverse) private var netWorthSnapshots: [NetWorthSnapshot]
@@ -140,10 +141,21 @@ struct ExportView: View {
         let cal = Calendar.current
 
         let monthTxns = myTransactions.filter { cal.isDate($0.date, equalTo: Date(), toGranularity: .month) }
+        let monthBillPays = allBillPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                cal.isDate($0.date, equalTo: Date(), toGranularity: .month) &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }
 
         var csv = "Category,Budget,Actual,Remaining,Percent Used\n"
         for cat in categories.filter({ activeMember.sharesNetWorth(with: $0.ownerMember) && !$0.isIncome }) {
-            let spent = monthTxns.filter { $0.category == cat.name && $0.isSpend }.reduce(Decimal(0)) { $0 + $1.spendAmount }
+            let categoryID = cat.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let spent = monthTxns.filter {
+                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID &&
+                    $0.isSpend && !["income", "credit card payment"].contains(categoryID)
+            }.reduce(Decimal(0)) { $0 + $1.amount } + monthBillPays.filter {
+                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID
+            }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
             let remaining = cat.monthlyBudget - spent
             let pct = cat.monthlyBudget > 0 ? Int(NSDecimalNumber(decimal: (spent / cat.monthlyBudget) * 100).doubleValue) : 0
             let row = [

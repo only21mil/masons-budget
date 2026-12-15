@@ -14,22 +14,16 @@ final class AppWritebackConfigTests: XCTestCase {
         }
         XCTAssertNil(AppWritebackConfig.resolvedBaseURL("http://framework-desktop.tail69757d.ts.net"))
         XCTAssertNil(AppWritebackConfig.resolvedBaseURL("https://framework-desktop.tail69757d.ts.net/path"))
-        XCTAssertEqual(
-            AppWritebackConfig.resolvedBaseURL("https://example.convex.cloud")?.absoluteString,
-            "https://example.convex.cloud",
-        )
+        XCTAssertNil(AppWritebackConfig.resolvedBaseURL("https://example.convex.cloud"))
     }
 
     func testPairingLinkIssuedBeforeTheMoveClaimsAgainstTheCurrentDeployment() throws {
         let retired = try XCTUnwrap(URL(string: "https://framework-desktop.tail69757d.ts.net/#pair=p.s"))
         XCTAssertEqual(AppWritebackClient.pairingBaseURL(from: retired), ConvexConfig.deploymentURL)
         let lookalike = try XCTUnwrap(URL(string: "https://framework-desktop.tail69757d.ts.net.example.test/#pair=p.s"))
-        XCTAssertEqual(
-            AppWritebackClient.pairingBaseURL(from: lookalike)?.host,
-            "framework-desktop.tail69757d.ts.net.example.test",
-        )
+        XCTAssertNil(AppWritebackClient.pairingBaseURL(from: lookalike))
         let cloud = try XCTUnwrap(URL(string: "https://example.convex.cloud/#pair=p.s"))
-        XCTAssertEqual(AppWritebackClient.pairingBaseURL(from: cloud)?.absoluteString, "https://example.convex.cloud")
+        XCTAssertNil(AppWritebackClient.pairingBaseURL(from: cloud))
     }
 
     func testPairingRefusesEveryOriginButTheHouseholdBeforeSendingTheProof() async {
@@ -79,7 +73,7 @@ final class AppWritebackConfigTests: XCTestCase {
     func testBlankDeviceTokenCannotMixNewIdentifiersWithOldCredential() {
         let credentials = InMemoryCredentialStore()
         XCTAssertTrue(AppWritebackConfig.save(
-            baseURL: "https://first.example",
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
             deviceID: "device-one",
             deviceToken: "test-device-token",
             profile: .mason,
@@ -94,7 +88,7 @@ final class AppWritebackConfigTests: XCTestCase {
             credentialStore: credentials,
         ))
 
-        XCTAssertEqual(AppWritebackConfig.baseURL?.absoluteString, "https://first.example")
+        XCTAssertEqual(AppWritebackConfig.baseURL, ConvexConfig.deploymentURL)
         XCTAssertEqual(AppWritebackConfig.deviceID, "device-one")
         XCTAssertEqual(credentials.stored, "test-device-token")
         XCTAssertEqual(AppWritebackConfig.boundProfile, .mason)
@@ -103,7 +97,7 @@ final class AppWritebackConfigTests: XCTestCase {
     func testFailedCredentialReplacementPreservesPreviousPairing() {
         let credentials = InMemoryCredentialStore()
         XCTAssertTrue(AppWritebackConfig.save(
-            baseURL: "https://first.example",
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
             deviceID: "device-one",
             deviceToken: "old-token",
             profile: .rachel,
@@ -119,7 +113,7 @@ final class AppWritebackConfigTests: XCTestCase {
             credentialStore: credentials,
         ))
 
-        XCTAssertEqual(AppWritebackConfig.baseURL?.absoluteString, "https://first.example")
+        XCTAssertEqual(AppWritebackConfig.baseURL, ConvexConfig.deploymentURL)
         XCTAssertEqual(AppWritebackConfig.deviceID, "device-one")
         XCTAssertEqual(credentials.stored, "old-token")
         XCTAssertEqual(AppWritebackConfig.boundProfile, .rachel)
@@ -139,6 +133,54 @@ final class AppWritebackConfigTests: XCTestCase {
         XCTAssertTrue(AppWritebackConfig.deviceID.isEmpty)
         XCTAssertFalse(AppWritebackConfig.hasDeviceToken)
         XCTAssertNil(AppWritebackConfig.boundProfile)
+    }
+
+    func testChildPairingAdoptsServerProfileFromFreshVictorInstall() {
+        UserDefaults.standard.set(FamilyMember.victor.rawValue, forKey: ConvexSyncService.selectedMemberKey)
+        XCTAssertEqual(AppWritebackConfig.activeProfile, .victor)
+        XCTAssertFalse(AppWritebackConfig.profileSwitcherIsLocked)
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "child-device",
+            deviceToken: "child-device-token",
+            profile: .mason,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        AppWritebackConfig.adoptBoundProfile(.mason)
+        XCTAssertEqual(AppWritebackConfig.activeProfile, .mason)
+        XCTAssertTrue(AppWritebackConfig.profileSwitcherIsLocked)
+    }
+
+    func testBundledPairingStopsAfterNonRetryableFailure() {
+        XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.unexpectedResponse))
+        XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.remote(.ownerMismatch)))
+        XCTAssertTrue(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.remote(.pairingExpired)))
+    }
+
+    func testQueryWithUnboundCredentialFallsBackToReadToken() {
+        let args = ConvexClient.queryAuthenticationArguments(
+            args: ["viewer": "victor"],
+            deviceID: "device",
+            deviceToken: "device-token",
+            boundProfile: nil,
+            readToken: "shared-token",
+        )
+        XCTAssertEqual(args["token"] as? String, "shared-token")
+        XCTAssertNil(args["deviceId"])
+        XCTAssertNil(args["deviceToken"])
+    }
+
+    func testBoundQueryUsesDeviceCredentialWithoutReadToken() {
+        let args = ConvexClient.queryAuthenticationArguments(
+            args: ["viewer": "mason"],
+            deviceID: "device",
+            deviceToken: "device-token",
+            boundProfile: .mason,
+            readToken: "shared-token",
+        )
+        XCTAssertEqual(args["deviceId"] as? String, "device")
+        XCTAssertEqual(args["deviceToken"] as? String, "device-token")
+        XCTAssertNil(args["token"])
     }
 
     func testTaskCredentialMustHaveAndMatchAProfileBinding() {

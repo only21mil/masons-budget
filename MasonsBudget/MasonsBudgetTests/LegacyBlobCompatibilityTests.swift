@@ -351,7 +351,7 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
     @MainActor
     func testUnavailableRowReaderFallsBackWithoutReapingPendingRow() async throws {
         let client = try makeSnapshotClient(
-            missingRowPath: "tables:listTransactions",
+            missingRowPath: "tables:listTransactionsPage",
             valueForPath: { path in
                 XCTAssertEqual(path, "dataFiles:get")
                 return []
@@ -384,10 +384,12 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
 
     @MainActor
     func testRealRowReaderSnapshotReapsOnlyServerAbsentPendingRow() async throws {
-        let client = try makeSnapshotClient(valueForPath: { path in
-            XCTAssertEqual(path, "tables:listTransactions")
+        let client = try makeSnapshotClient(valueForRequest: { path, args in
+            XCTAssertEqual(path, "tables:listTransactionsPage")
+            let owner = try XCTUnwrap(args["owner"] as? String)
             return [
-                "complete": true,
+                "contractVersion": 1,
+                "owner": owner,
                 "rows": [[
                     "txId": "server-present",
                     "owner": "victor",
@@ -407,6 +409,9 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
                     "category": "Other",
                     "updatedAtMs": 43,
                 ]],
+                "nextCursor": NSNull(),
+                "isDone": true,
+                "domainRevision": 1,
             ]
         })
         let reader = ConvexDataReader(client: client, rowReadsEnabled: { true })
@@ -475,7 +480,8 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
 
     private func makeSnapshotClient(
         missingRowPath: String? = nil,
-        valueForPath: @escaping @Sendable (String) throws -> Any,
+        valueForRequest: ((String, [String: Any]) throws -> Any)? = nil,
+        valueForPath: (@Sendable (String) throws -> Any)? = nil,
     ) throws -> ConvexClient {
         let deploymentURL = try XCTUnwrap(URL(string: "https://snapshot.invalid"))
         return ConvexClient(deploymentURL: deploymentURL, requestExecutor: { request in
@@ -493,7 +499,7 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
             } else {
                 envelope = [
                     "status": "success",
-                    "value": try valueForPath(path),
+                    "value": try valueForRequest?(path, object["args"] as? [String: Any] ?? [:]) ?? valueForPath?(path) ?? [],
                 ]
             }
             let response = try XCTUnwrap(HTTPURLResponse(
@@ -938,7 +944,7 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
         XCTAssertEqual(accounts.count, 2)
         for acct in accounts {
             XCTAssertEqual(acct.ownerMember, .victor)
-            XCTAssertTrue(acct.key.hasSuffix("-victor"))
+            XCTAssertTrue(["strike", "coldcard"].contains(acct.key))
         }
 
         // Label comes from the decoded blob; keep the historical value.
@@ -1250,7 +1256,7 @@ final class LegacyBlobCompatibilityTests: XCTestCase {
         XCTAssertEqual(accounts.count, 3)
         for acct in accounts {
             XCTAssertEqual(acct.ownerMember, .mason)
-            XCTAssertTrue(acct.key.hasSuffix("-mason"))
+            XCTAssertTrue(["strike", "river", "coldcard"].contains(acct.key))
         }
 
         // Label is produced by mapSonBalances; follow the production rename.

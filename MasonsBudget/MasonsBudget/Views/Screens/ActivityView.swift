@@ -35,7 +35,7 @@ struct ActivityView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     enum TxFilter: String, CaseIterable {

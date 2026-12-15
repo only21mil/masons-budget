@@ -11,6 +11,7 @@ final class BTCBuy {
     @Attribute(.unique) var id: String
     var date: Date
     var source: String
+    var accountKey: String?
     var amountBTC: Decimal
     var amountSats: Int64
     var priceUSD: Decimal
@@ -30,6 +31,7 @@ final class BTCBuy {
         id: String,
         date: Date,
         source: String,
+        accountKey: String? = nil,
         amountBTC: Decimal,
         amountSats: Int64,
         priceUSD: Decimal,
@@ -46,6 +48,7 @@ final class BTCBuy {
         self.id = id
         self.date = date
         self.source = source
+        self.accountKey = accountKey
         self.amountBTC = amountBTC
         self.amountSats = amountSats
         self.priceUSD = priceUSD

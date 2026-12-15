@@ -100,14 +100,18 @@ struct SyncSetupView: View {
                 }
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
 
-                convexReadTokenCard
-                    .glassCard(padding: 14, radius: AppLayout.radiusMedium)
-                    .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                if AppWritebackConfig.boundProfile?.isAdult != false {
+                    convexReadTokenCard
+                        .glassCard(padding: 14, radius: AppLayout.radiusMedium)
+                        .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                }
 
                 DisclosureGroup("Diagnostics") {
                     Text("Device pairing handles everyday changes. The administrator credential is retained here for compatibility.")
                         .ledgerType(.rowMeta)
-                    ConvexSyncTokenCard()
+                    if AppWritebackConfig.boundProfile?.isAdult != false {
+                        ConvexSyncTokenCard()
+                    }
                 }
                 .glassCard(padding: 14, radius: AppLayout.radiusMedium)
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)

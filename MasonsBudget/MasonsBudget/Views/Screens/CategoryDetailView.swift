@@ -10,6 +10,7 @@ struct CategoryDetailView: View {
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
     @Bindable var category: BudgetCategory
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var billPays: [BTCBillPay]
 
     let selectedMonth: Date
     @State private var monthlyBudget: String
@@ -34,7 +35,7 @@ struct CategoryDetailView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var categoryTransactions: [Transaction] {
@@ -44,6 +45,16 @@ struct CategoryDetailView: View {
             category: category.displayName,
             selectedMonth: selectedMonth,
         )
+    }
+
+    private var categoryBillPays: [BTCBillPay] {
+        let id = category.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return billPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                Calendar.current.isDate($0.date, equalTo: selectedMonth, toGranularity: .month) &&
+                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == id &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }
     }
 
     private var canDelete: Bool {
@@ -72,7 +83,10 @@ struct CategoryDetailView: View {
                 ScreenHeader(title: category.displayName, eyebrow: "Budget category")
 
                 VStack(alignment: .leading, spacing: 8) {
-                    let spent = categoryTransactions.reduce(Decimal(0)) { $0 + $1.spendAmount }
+                    let spent = categoryTransactions
+                        .filter { $0.isSpend && !Self.isExcludedSpendCategory($0.category) }
+                        .reduce(Decimal(0)) { $0 + $1.amount } +
+                        categoryBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
                     Text("Spent \(AppFormatter.formatCurrency(spent))")
                         .ledgerType(.rowFigure)
                     Text("Limit \(AppFormatter.formatCurrency(category.monthlyBudget)) · Remaining \(AppFormatter.formatCurrency(category.monthlyBudget - spent))")
@@ -120,7 +134,7 @@ struct CategoryDetailView: View {
                             .ledgerType(.rowPrimary)
                             .foregroundStyle(theme.textMuted)
                         Spacer()
-                        Text("\(categoryTransactions.count)")
+                        Text("\(categoryTransactions.count + categoryBillPays.count)")
                             .ledgerType(.rowFigure)
                             .foregroundStyle(theme.text)
                     }
@@ -164,6 +178,26 @@ struct CategoryDetailView: View {
                 }
                 .glassCard(padding: 0, radius: AppLayout.radiusMedium)
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+
+                if !categoryBillPays.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(categoryBillPays, id: \.id) { billPay in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(billPay.merchant).ledgerType(.rowPrimary).foregroundStyle(theme.text)
+                                    Text("Bill pay · fee \(AppFormatter.formatCurrency(billPay.effectiveFeeUSD))")
+                                        .ledgerType(.rowMeta).foregroundStyle(theme.textMuted)
+                                }
+                                Spacer()
+                                Text(AppFormatter.formatCurrency(billPay.amountUSD + billPay.effectiveFeeUSD))
+                                    .ledgerType(.rowFigure).foregroundStyle(theme.text)
+                            }
+                            .padding(14)
+                        }
+                    }
+                    .glassCard(padding: 0, radius: AppLayout.radiusMedium)
+                    .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                }
 
                 if canDelete {
                     VStack(alignment: .leading, spacing: 10) {
@@ -220,6 +254,11 @@ struct CategoryDetailView: View {
                     deletion.failLocal(error)
                 }
             }
+    }
+
+    private static func isExcludedSpendCategory(_ category: String) -> Bool {
+        let id = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return id == "income" || id == "credit card payment"
     }
 
     private func save() {

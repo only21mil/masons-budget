@@ -39,7 +39,7 @@ actor ConvexDataReader {
     ) {
         let resolvedClient = client ?? ConvexClient(deploymentURL: ConvexConfig.deploymentURL)
         self.client = resolvedClient
-        rowReader = ConvexRowReader(client: resolvedClient)
+        rowReader = ConvexRowReader(client: resolvedClient, usePagedReads: true)
         self.rowReadsEnabled = rowReadsEnabled
     }
 

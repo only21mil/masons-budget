@@ -76,7 +76,7 @@ final class Transaction {
         set { owner = newValue.rawValue }
     }
 
-    func satsValue(btcPrice: Decimal = BTCPriceService.fallbackPriceUSD) -> Decimal {
+    func satsValue(btcPrice: Decimal = 0) -> Decimal {
         if let amountSats {
             return Decimal(amountSats)
         }
@@ -114,7 +114,7 @@ final class Transaction {
         return spendAmount < 0 ? displaySpendAmount : -displaySpendAmount
     }
 
-    func displaySatsValue(btcPrice: Decimal = BTCPriceService.fallbackPriceUSD) -> Decimal {
+    func displaySatsValue(btcPrice: Decimal = 0) -> Decimal {
         let sats = abs(satsValue(btcPrice: btcPrice))
         return isSpend && !hasOppositeSpendSign ? -sats : sats
     }

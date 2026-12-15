@@ -29,6 +29,39 @@ final class ConvexSubscriptionClientTests: XCTestCase {
         XCTAssertEqual(end, StateVersion(querySet: 1, ts: 1_790_536_043_588_043_066, identity: 0))
     }
 
+    func testReadTokenSubscriptionIncludesViewer() {
+        let args = ConvexSubscriptionClient.ownerRevisionArguments(
+            viewer: "mason",
+            hasBoundDevice: false,
+            deviceID: "",
+            deviceToken: "",
+            readToken: "shared-token",
+        )
+        XCTAssertEqual(args["viewer"] as? String, "mason")
+        XCTAssertEqual(args["token"] as? String, "shared-token")
+    }
+
+    func testOwnerRevisionPushUsesPerOwnerSumsAndBalanceAliases() {
+        let value: [String: Any] = [
+            "owners": [
+                ["owner": "victor", "domains": ["btcBalance": 50]],
+                ["owner": "mason", "domains": ["btcBalance": 1]],
+            ],
+        ]
+        let before = ConvexSubscriptionClient.versions(from: value)
+        let changed: [String: Any] = [
+            "owners": [
+                ["owner": "victor", "domains": ["btcBalance": 50]],
+                ["owner": "mason", "domains": ["btcBalance": 2]],
+            ],
+        ]
+        let after = ConvexSubscriptionClient.versions(from: changed)
+        XCTAssertEqual(before["btc-balance-snapshot"], 51)
+        XCTAssertEqual(after["btc-balance-snapshot"], 52)
+        XCTAssertEqual(before["son-balances"], 51)
+        XCTAssertEqual(after["son-balances"], 52)
+    }
+
     func testStateVersionComparesNumerically() throws {
         let (start, end) = try versions()
         XCTAssertLessThan(start, end)

@@ -6,8 +6,14 @@ import Foundation
 import os
 import Security
 
+enum ConvexReachabilityClass: Equatable, Sendable {
+    case offTailnetOrUnreachable
+    case offline
+}
+
 /// Configuration for the Convex deployment.
 enum ConvexConfig {
+    private static let offTailnetKey = "convex_off_tailnet"
     private static let rowReadsEnabledKey = "convex_row_reads_enabled"
     private static let writesEnabledKey = "convex_writes_enabled"
     private static let readTokenKey = "convex_read_token"
@@ -96,16 +102,18 @@ enum ConvexConfig {
 
     /// Presence-only view for UI status. UI callers must not retain or render the credential.
     static var hasSyncToken: Bool {
+        if let profile = AppWritebackConfig.boundProfile, !profile.isAdult { return false }
         #if MAC_DESIGN_PACKET
             // Render the connected UI using fixture reads; credentials remain empty.
             true
         #else
-            !syncToken.isEmpty
+            return !syncToken.isEmpty
         #endif
     }
 
     @discardableResult
     static func setSyncToken(_ token: String) -> Bool {
+        if let profile = AppWritebackConfig.boundProfile, !profile.isAdult { return false }
         tokenCacheLock.lock()
         cachedSyncToken = nil
         tokenCacheLock.unlock()
@@ -188,6 +196,10 @@ enum ConvexConfig {
     static func setRowReadsEnabled(_ enabled: Bool, in defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: rowReadsEnabledKey)
     }
+
+    static var isOffTailnet: Bool { UserDefaults.standard.bool(forKey: offTailnetKey) }
+    static func markReachable() { UserDefaults.standard.removeObject(forKey: offTailnetKey) }
+    static func markOffTailnet() { UserDefaults.standard.set(true, forKey: offTailnetKey) }
 
     /// Runtime kill switch for every app-originated write.
     ///
@@ -431,6 +443,17 @@ enum AppWritebackConfig {
         return raw.flatMap(FamilyMember.init(rawValue:)) ?? .victor
     }
 
+    /// The server-returned binding is authoritative after a pairing claim.
+    /// A child-bound device must remain on that profile and cannot switch into
+    /// another family member's data.
+    static var profileSwitcherIsLocked: Bool {
+        boundProfile?.isAdult == false
+    }
+
+    static func adoptBoundProfile(_ profile: FamilyMember) {
+        UserDefaults.standard.set(profile.rawValue, forKey: ConvexSyncService.selectedMemberKey)
+    }
+
     static var baseURL: URL? {
         guard let raw = UserDefaults.standard.string(forKey: baseURLKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -443,8 +466,12 @@ enum AppWritebackConfig {
     /// deployment. Resolve its retired origin without rewriting credentials.
     static func resolvedBaseURL(_ raw: String) -> URL? {
         guard let url = URL(string: raw) else { return nil }
-        guard url.host?.lowercased() == "framework-desktop.tail69757d.ts.net" else { return url }
-        return ConvexConfig.isBareHTTPSOrigin(url) ? ConvexConfig.deploymentURL : nil
+        guard ConvexConfig.isBareHTTPSOrigin(url) else { return nil }
+        if url.host?.lowercased() == "framework-desktop.tail69757d.ts.net" {
+            return ConvexConfig.deploymentURL
+        }
+        guard ConvexConfig.isHouseholdDeployment(url) else { return nil }
+        return ConvexConfig.deploymentURL
     }
 
     static var deviceID: String {
@@ -655,6 +682,16 @@ enum AppWritebackRemoteErrorCode: String, Sendable, Equatable {
     case ownerSourceMismatch = "OWNER_SOURCE_MISMATCH"
     case deviceUnauthorized = "DEVICE_UNAUTHORIZED"
     case validationFailed = "VALIDATION_FAILED"
+    case inconsistentBtcTuple = "INCONSISTENT_BTC_TUPLE"
+    case viewerNotAllowed = "VIEWER_NOT_ALLOWED"
+    case readForbidden = "READ_FORBIDDEN"
+    case accountNotFound = "ACCOUNT_NOT_FOUND"
+    case accountImmutable = "ACCOUNT_IMMUTABLE"
+    case categoryNotInBudget = "CATEGORY_NOT_IN_BUDGET"
+    case pairingExpired = "PAIRING_EXPIRED"
+    case pairingProofInvalid = "PAIRING_PROOF_INVALID"
+    case pairingAlreadyClaimed = "PAIRING_ALREADY_CLAIMED"
+    case pairingCancelled = "PAIRING_CANCELLED"
 }
 
 enum TodoDeviceWriteOperation: String, Sendable, Equatable {
@@ -671,6 +708,7 @@ struct TodoDeviceWritePayload: Sendable, Equatable {
     let done: Bool
     let flagged: Bool
     let project: String?
+    let lane: String?
     let area: String?
     let due: String?
     let notes: String?
@@ -689,6 +727,7 @@ struct TodoDeviceWritePayload: Sendable, Equatable {
         done = todo.effectiveDone
         flagged = todo.effectiveFlagged
         project = todo.project
+        lane = todo.lane
         area = todo.area
         due = todo.effectiveDueDate
         notes = todo.text
@@ -707,6 +746,7 @@ struct TodoDeviceWritePayload: Sendable, Equatable {
             "flagged": flagged,
         ]
         if let project { object["project"] = project }
+        if let lane { object["lane"] = lane }
         if let area { object["area"] = area }
         if let due { object["due"] = due }
         if let notes { object["notes"] = notes }
@@ -814,7 +854,7 @@ final class AppWritebackClient: Sendable {
         entityID: String,
         arguments: [String: Any],
         deleting: Bool = false,
-    ) async throws {
+    ) async throws -> Double? {
         let capability: String
         if path.contains("Btc") { capability = "bitcoin:write" }
         else if path.contains("Budget") { capability = "budget:write" }
@@ -829,7 +869,7 @@ final class AppWritebackClient: Sendable {
             deviceID: device.deviceID, deviceToken: device.deviceToken,
         )
         let value = try await convexMutation(baseURL: device.baseURL, path: path, args: args)
-        try Self.validateLedgerResponse(value, entityID: entityID, deleting: deleting)
+        return try Self.validateLedgerResponse(value, entityID: entityID, deleting: deleting)
     }
 
     static func ledgerArguments(
@@ -850,7 +890,7 @@ final class AppWritebackClient: Sendable {
         return args
     }
 
-    static func validateLedgerResponse(_ value: Any, entityID: String, deleting: Bool) throws {
+    static func validateLedgerResponse(_ value: Any, entityID: String, deleting: Bool) throws -> Double? {
         guard let result = value as? [String: Any], result["ok"] as? Bool == true,
               result["entityId"] as? String == entityID else {
             throw AppWritebackError.unexpectedResponse
@@ -863,6 +903,7 @@ final class AppWritebackClient: Sendable {
                 throw AppWritebackError.unexpectedResponse
             }
         }
+        return ConvexClient.acceptedRevision(result["updatedAtMs"])
     }
 
     func claimPairing(
@@ -921,6 +962,7 @@ final class AppWritebackClient: Sendable {
                 return
             } catch {
                 lastError = error
+                guard Self.shouldTryNextBundledPairing(after: error) else { break }
             }
         }
 
@@ -1326,18 +1368,47 @@ final class AppWritebackClient: Sendable {
             "deviceName": deviceName,
             "deviceId": deviceID,
             "deviceToken": deviceToken,
+            "responseVersion": 2,
         ])
         guard let object = value as? [String: Any], object["ok"] as? Bool == true else {
             throw AppWritebackError.unexpectedResponse
         }
 
+        guard let returnedProfile = (object["profile"] as? String).flatMap(FamilyMember.init(rawValue:)) else {
+            throw AppWritebackError.unexpectedResponse
+        }
         guard AppWritebackConfig.save(
             baseURL: baseURL.absoluteString,
             deviceID: deviceID,
             deviceToken: deviceToken,
-            profile: profile,
+            profile: returnedProfile,
             capabilities: object["capabilities"] as? [String],
         ) else { throw AppWritebackError.credentialStorageFailed }
+        // The claim is committed before the response is returned. Persist the
+        // credential first, then adopt the server's profile so a child claim
+        // made while a fresh install still says "victor" never burns a slot.
+        AppWritebackConfig.adoptBoundProfile(returnedProfile)
+    }
+
+    static func shouldTryNextBundledPairing(after error: Error) -> Bool {
+        switch error {
+        case AppWritebackError.invalidPairingURL,
+             AppWritebackError.serverError,
+             AppWritebackError.unexpectedResponse,
+             AppWritebackError.credentialStorageFailed:
+            return false
+        case let AppWritebackError.httpError(status):
+            return status == 408 || status == 429 || status >= 500
+        case let AppWritebackError.remote(code):
+            switch code {
+            case .pairingExpired, .pairingProofInvalid, .pairingAlreadyClaimed, .pairingCancelled:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
     }
 
     private func convexMutation(baseURL: URL, path: String, args: [String: Any], endpointKind: String = "mutation") async throws -> Any {
@@ -1433,6 +1504,9 @@ enum ConvexError: LocalizedError {
     case serverError(path: String)
     case unauthorized(path: String)
     case rowAPIUnavailable(path: String)
+    case structured(path: String, code: String)
+    case offTailnetOrUnreachable
+    case offline
 
     var errorDescription: String? {
         switch self {
@@ -1452,6 +1526,12 @@ enum ConvexError: LocalizedError {
             "Convex query '\(path)' was unauthorized."
         case let .rowAPIUnavailable(path):
             "Convex row query '\(path)' is not deployed."
+        case let .structured(_, code):
+            "Convex request was rejected with \(code)."
+        case .offTailnetOrUnreachable:
+            "Connect Tailscale to sync."
+        case .offline:
+            "You’re offline."
         }
     }
 
@@ -1462,6 +1542,23 @@ enum ConvexError: LocalizedError {
     var isRowAPIUnavailable: Bool {
         if case .rowAPIUnavailable = self { return true }
         return false
+    }
+
+    var structuredCode: String? {
+        guard case let .structured(_, code) = self else { return nil }
+        return code
+    }
+
+    var isReadTokenInvalid: Bool {
+        structuredCode == "READ_TOKEN_INVALID"
+    }
+
+    var reachabilityClass: ConvexReachabilityClass? {
+        switch self {
+        case .offTailnetOrUnreachable: .offTailnetOrUnreachable
+        case .offline: .offline
+        default: nil
+        }
     }
 }
 
@@ -1610,11 +1707,12 @@ final class ConvexClient: Sendable {
 
     private func writeDeviceLedger(
         path: String, owner: FamilyMember, entityID: String, arguments: [String: Any], deleting: Bool = false,
-    ) async throws {
+    ) async throws -> Double? {
         if let ledgerExecutor {
             try await ledgerExecutor(path, owner, entityID, arguments, deleting)
+            return nil
         } else {
-            try await AppWritebackClient(session: session).writeLedger(
+            return try await AppWritebackClient(session: session).writeLedger(
                 path: path, owner: owner, entityID: entityID, arguments: arguments, deleting: deleting,
             )
         }
@@ -1660,16 +1758,89 @@ final class ConvexClient: Sendable {
         }
     }
 
-    /// Fetch current data file versions (lightweight change detection).
+    /// Execute one closed cursor-paged row query. Keeping this overload beside
+    /// the unpaged catalogue makes it impossible for a caller to smuggle an
+    /// arbitrary function path into the paging transport.
+    func fetchRows<T: Decodable>(_ request: ConvexRowPageQuery, as type: T.Type) async throws -> T {
+        let raw = try await query(request.path, args: request.arguments)
+        guard JSONSerialization.isValidJSONObject(raw) else {
+            throw ConvexError.decodeFailed(
+                request.path,
+                NSError(domain: "ConvexRows", code: -1, userInfo: [NSLocalizedDescriptionKey: "Response is not valid JSON."]),
+            )
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw ConvexError.decodeFailed(request.path, error)
+        }
+    }
+
+    /// Authenticated device-only probe used before removing a legacy read
+    /// token. The shared token is deliberately omitted from this request.
+    func probeOwnerRevisions(viewer: FamilyMember) async throws -> ConvexOwnerRevisions {
+        guard AppWritebackConfig.hasStoredCredential,
+              let profile = AppWritebackConfig.boundProfile,
+              profile == viewer || profile.isAdult
+        else { throw ConvexError.structured(path: "tables:getOwnerRevisions", code: "PROFILE_BINDING_REQUIRED") }
+        let raw = try await call(
+            endpoint: "api/query",
+            path: "tables:getOwnerRevisions",
+            args: [
+                "viewer": viewer.rawValue,
+                "deviceId": AppWritebackConfig.deviceID,
+                "deviceToken": AppWritebackConfig.deviceToken,
+            ],
+            includeSharedCredential: false,
+        )
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        return try JSONDecoder().decode(ConvexOwnerRevisions.self, from: data)
+    }
+
+    /// Fetch canonical per-owner domain revisions for change detection.
     func fetchVersions() async throws -> [String: Double] {
-        let raw = try await query("dataFiles:getVersions", args: [:])
-        guard let versions = raw as? [String: Any] else { return [:] }
+        let viewer = AppWritebackConfig.activeProfile
+        if AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil {
+            let revisions = try await probeOwnerRevisions(viewer: viewer)
+            return Self.flattenOwnerRevisions(revisions)
+        } else {
+            let raw = try await query(
+                "tables:getOwnerRevisions",
+                args: ["viewer": viewer.rawValue],
+            )
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            let revisions = try JSONDecoder().decode(ConvexOwnerRevisions.self, from: data)
+            return Self.flattenOwnerRevisions(revisions)
+        }
+
+    }
+
+    static func flattenOwnerRevisions(_ revisions: ConvexOwnerRevisions) -> [String: Double] {
         var result: [String: Double] = [:]
-        for (key, val) in versions {
-            if let v = val as? Double { result[key] = v }
-            else if let v = val as? Int { result[key] = Double(v) }
+        for owner in revisions.owners {
+            for (domain, revision) in owner.domains {
+                result["\(owner.owner.rawValue):\(domain)"] = revision
+                for alias in revisionAliases(for: domain) {
+                    result[alias, default: 0] += revision
+                }
+            }
         }
         return result
+    }
+
+    static func revisionAliases(for domain: String) -> [String] {
+        switch domain {
+        case "todos": ["todos"]
+        case "transactions": ["transactions", "mason-transactions", "maddox-transactions"]
+        case "income": ["budget"]
+        case "budget": ["budget", "mason-budget"]
+        case "btcBuys": ["bitcoin-buys", "mason-bitcoin-buys"]
+        case "btcBillPays": ["bitcoin-bill-pays"]
+        case "btcAccounts", "btcBalance", "btcTransfers", "balances": ["btc-balance-snapshot", "son-balances"]
+        case "finance": ["finances"]
+        default: []
+        }
     }
 
     /// Insert or replace one transaction row. The source file is the ownership
@@ -1762,14 +1933,10 @@ final class ConvexClient: Sendable {
             args["baseUpdatedAtMs"] = updatedAtMs
         }
         if fromDevice {
-            try await writeDeviceLedger(
+            return try await writeDeviceLedger(
                 path: "tables:upsertTransactionFromDevice", owner: canonicalOwner,
                 entityID: transaction.id, arguments: args,
             )
-            // The acknowledgement has no revision. A later query may describe
-            // another device's payload, so it cannot authorize this local draft.
-            // A normal sync must install the full row and its revision together.
-            return nil
         }
         let raw = try await mutation(path, args: args)
         guard let result = raw as? [String: Any],
@@ -1819,7 +1986,7 @@ final class ConvexClient: Sendable {
             }
             args.removeValue(forKey: "txId")
             args["entityId"] = id
-            try await writeDeviceLedger(
+            _ = try await writeDeviceLedger(
                 path: "tables:deleteTransactionFromDevice", owner: canonicalOwner,
                 entityID: id, arguments: args, deleting: true,
             )
@@ -1851,6 +2018,9 @@ final class ConvexClient: Sendable {
         }
         let priceUsdCents = try Self.exactMinorUnits(buy.priceUsd, field: "btcBuy.priceUsd")
         let usdCents = try Self.exactMinorUnits(buy.usd, field: "btcBuy.usd")
+        guard BTCTupleContract.exactBuy(sats: buy.amountSats, priceCents: priceUsdCents, usdCents: usdCents) else {
+            throw AppWritebackError.remote(.inconsistentBtcTuple)
+        }
         var row: [String: Any] = [
             "id": buy.id,
             "date": buy.date,
@@ -1859,6 +2029,11 @@ final class ConvexClient: Sendable {
             "priceUsdCents": ConvexTaggedInt64Encoder.encode(priceUsdCents),
             "usdCents": ConvexTaggedInt64Encoder.encode(usdCents),
         ]
+        if let accountKey = buy.accountKey {
+            let valid = accountKey.range(of: #"^\S(?:.*\S)?$"#, options: .regularExpression) != nil && accountKey.count <= 128
+            guard valid else { throw AppWritebackError.remote(.validationFailed) }
+            row["accountKey"] = accountKey
+        }
         if let note = buy.note { row["note"] = note }
         if let status = buy.status { row["status"] = status }
         if let costBasisStatus = buy.costBasisStatus { row["costBasisStatus"] = costBasisStatus }
@@ -1885,12 +2060,10 @@ final class ConvexClient: Sendable {
         if fromDevice {
             row["owner"] = owner.ledgerOwner.rawValue
             args["buy"] = row
-            try await writeDeviceLedger(
+            return try await writeDeviceLedger(
                 path: "tables:upsertBtcBuyFromDevice", owner: owner,
                 entityID: buy.id, arguments: args,
             )
-            // Only a full row refresh can pair a later revision with its data.
-            return nil
         }
         let raw = try await mutation(path, args: args)
         guard let result = raw as? [String: Any],
@@ -1955,7 +2128,7 @@ final class ConvexClient: Sendable {
                              "budgetCents": ConvexTaggedInt64Encoder.encode(budgetCents)],
             ]
             if let revision = document.updatedAtMs { args["baseUpdatedAtMs"] = revision }
-            try await writeDeviceLedger(
+            _ = try await writeDeviceLedger(
                 path: "tables:upsertBudgetCategoryFromDevice", owner: viewer,
                 entityID: name, arguments: args,
             )
@@ -2008,7 +2181,12 @@ final class ConvexClient: Sendable {
         try await call(endpoint: "api/mutation", path: path, args: args)
     }
 
-    private func call(endpoint: String, path: String, args: [String: Any]) async throws -> Any {
+    private func call(
+        endpoint: String,
+        path: String,
+        args: [String: Any],
+        includeSharedCredential: Bool = true,
+    ) async throws -> Any {
         let url = deploymentURL.appendingPathComponent(endpoint)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -2016,12 +2194,28 @@ final class ConvexClient: Sendable {
 
         // Attached centrally so every read and write path is covered; a new call
         // site cannot forget its token.
-        let finalArgs = Self.authenticatedArguments(
-            endpoint: endpoint,
-            args: args,
-            syncToken: ConvexConfig.syncToken,
-            readToken: ConvexConfig.readToken,
-        )
+        var credentialArgs = args
+        let hasBoundDevice = AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil
+        if endpoint == "api/query", hasBoundDevice {
+            credentialArgs["deviceId"] = AppWritebackConfig.deviceID
+            credentialArgs["deviceToken"] = AppWritebackConfig.deviceToken
+        }
+        let finalArgs = includeSharedCredential
+            ? endpoint == "api/query"
+                ? Self.queryAuthenticationArguments(
+                    args: credentialArgs,
+                    deviceID: AppWritebackConfig.deviceID,
+                    deviceToken: AppWritebackConfig.deviceToken,
+                    boundProfile: AppWritebackConfig.boundProfile,
+                    readToken: ConvexConfig.readToken,
+                )
+                : Self.authenticatedArguments(
+                    endpoint: endpoint,
+                    args: credentialArgs,
+                    syncToken: ConvexConfig.syncToken,
+                    readToken: ConvexConfig.readToken,
+                )
+            : credentialArgs
 
         let body: [String: Any] = [
             "path": path,
@@ -2031,12 +2225,25 @@ final class ConvexClient: Sendable {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let result: (Data, URLResponse)
-        if let requestExecutor {
-            result = try await requestExecutor(request)
-        } else {
-            result = try await session.data(for: request)
+        do {
+            if let requestExecutor {
+                result = try await requestExecutor(request)
+            } else {
+                result = try await session.data(for: request)
+            }
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet:
+                throw ConvexError.offline
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .timedOut, .networkConnectionLost:
+                ConvexConfig.markOffTailnet()
+                throw ConvexError.offTailnetOrUnreachable
+            default:
+                throw ConvexError.networkError(error)
+            }
         }
         let (data, response) = result
+        ConvexConfig.markReachable()
 
         guard let http = response as? HTTPURLResponse else {
             throw ConvexError.httpError(0)
@@ -2054,8 +2261,12 @@ final class ConvexClient: Sendable {
 
         if status == "error" {
             let msg = json?["errorMessage"] as? String ?? "Unknown error"
-            let diagnostic = json?["errorData"] as? String ?? msg
+            let rawErrorData = json?["errorData"]
+            let diagnostic = rawErrorData as? String ?? msg
             log.error("Convex call failed for \(path, privacy: .public)")
+            if let code = Self.structuredErrorCode(rawErrorData) {
+                throw ConvexError.structured(path: path, code: code)
+            }
             if path.hasPrefix("tables:"), Self.isMissingRowAPIDiagnostic(diagnostic) {
                 // `errorData` can contain server-side values. It is used only
                 // for classification and is never stored, logged or surfaced.
@@ -2107,6 +2318,23 @@ final class ConvexClient: Sendable {
         return finalArgs
     }
 
+    static func queryAuthenticationArguments(
+        args: [String: Any],
+        deviceID: String,
+        deviceToken: String,
+        boundProfile: FamilyMember?,
+        readToken: String,
+    ) -> [String: Any] {
+        var result = args
+        if boundProfile != nil {
+            result["deviceId"] = deviceID
+            result["deviceToken"] = deviceToken
+        } else if !readToken.isEmpty {
+            result["token"] = readToken
+        }
+        return result
+    }
+
     static func isMissingRowAPIDiagnostic(_ diagnostic: String) -> Bool {
         let normalized = diagnostic.lowercased()
         let missingFunction =
@@ -2119,5 +2347,19 @@ final class ConvexClient: Sendable {
                     || normalized.contains("not found")
                     || normalized.contains("unknown table"))
         return missingFunction || missingTable
+    }
+
+    static func structuredErrorCode(_ raw: Any?) -> String? {
+        if let dictionary = raw as? [String: Any] {
+            return dictionary["code"] as? String
+        }
+        if let string = raw as? String,
+           string.utf8.count <= 2_048,
+           let data = string.data(using: .utf8),
+           let dictionary = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            return dictionary["code"] as? String
+        }
+        return nil
     }
 }

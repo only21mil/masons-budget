@@ -40,7 +40,7 @@ struct BitcoinOverviewView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var balance: CanonicalBTCBalance? {
@@ -310,7 +310,7 @@ struct BitcoinPriceView: View {
     @State private var glowRadius = LedgerGlowToken.restingRadius
 
     private var displayPrice: Decimal {
-        storedPrice > 0 ? Decimal(storedPrice) : BTCPriceService.fallbackPriceUSD
+        storedPrice > 0 ? Decimal(storedPrice) : 0
     }
 
     private var displayPriceValue: Double {
@@ -324,7 +324,7 @@ struct BitcoinPriceView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(storedPrice > 0 ? "LIVE QUOTE" : "FALLBACK QUOTE")
+                        Text(storedPrice > 0 ? "LIVE QUOTE" : "QUOTE UNAVAILABLE")
                             .ledgerType(.chip)
                             .foregroundStyle(storedPrice > 0 ? theme.success : theme.warn)
                         Spacer()
@@ -335,17 +335,25 @@ struct BitcoinPriceView: View {
 
                     // Whole dollars in the primary ink, cents in the decimals token.
                     // The glow wraps both runs so the pulse stays one bloom.
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        LedgerSettlingNumeral(value: displayPriceValue) {
-                            AppFormatter.priceHeroParts(Decimal($0)).integer
+                    Group {
+                        if storedPrice > 0 {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                LedgerSettlingNumeral(value: displayPriceValue) {
+                                    AppFormatter.priceHeroParts(Decimal($0)).integer
+                                }
+                                .ledgerType(.priceHero)
+                                .foregroundStyle(theme.text)
+                                LedgerSettlingNumeral(value: displayPriceValue) {
+                                    AppFormatter.priceHeroParts(Decimal($0)).decimals
+                                }
+                                .ledgerType(.priceHeroDecimals)
+                                .foregroundStyle(tokens.colors.priceHeroDecimals)
+                            }
+                        } else {
+                            Text("Quote unavailable")
+                                .ledgerType(.priceHero)
+                                .foregroundStyle(theme.warn)
                         }
-                        .ledgerType(.priceHero)
-                        .foregroundStyle(theme.text)
-                        LedgerSettlingNumeral(value: displayPriceValue) {
-                            AppFormatter.priceHeroParts(Decimal($0)).decimals
-                        }
-                        .ledgerType(.priceHeroDecimals)
-                        .foregroundStyle(tokens.colors.priceHeroDecimals)
                     }
                     .minimumScaleFactor(0.7)
                     .ledgerGlow(radius: glowRadius)
@@ -368,7 +376,7 @@ struct BitcoinPriceView: View {
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
 
                 VStack(spacing: 0) {
-                    priceRow("SOURCE", value: source.isEmpty ? "Fallback" : source)
+                    priceRow("SOURCE", value: source.isEmpty ? "Unavailable" : source)
                     Hairline()
                     priceRow("UPDATED", value: updatedLabel)
                 }

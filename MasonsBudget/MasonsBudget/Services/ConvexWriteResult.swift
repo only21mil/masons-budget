@@ -161,6 +161,10 @@ extension ConvexWriteResult {
                 return .unauthorized
             case .rowAPIUnavailable:
                 return .failed(.rowAPIUnavailable)
+            case .structured:
+                return .failed(.serverRejected)
+            case .offTailnetOrUnreachable, .offline:
+                return .failed(.transport)
             }
 
         case let row as ConvexRowMutationError:
@@ -219,6 +223,10 @@ extension ConvexWriteResult {
                 case .ownerMismatch, .ownerSourceMismatch:
                     return .failed(.ownerMismatch(field: "entry"))
                 case .validationFailed:
+                    return .failed(.serverRejected)
+                case .inconsistentBtcTuple, .viewerNotAllowed, .readForbidden, .accountNotFound,
+                     .accountImmutable, .categoryNotInBudget, .pairingExpired, .pairingProofInvalid,
+                     .pairingAlreadyClaimed, .pairingCancelled:
                     return .failed(.serverRejected)
                 }
             }

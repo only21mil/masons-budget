@@ -3,6 +3,193 @@ import SwiftData
 import XCTest
 
 final class ConvexRowsTests: XCTestCase {
+    func testBtcTupleContractUsesBuyAndBillPayTolerances() {
+        XCTAssertTrue(BTCTupleContract.exactBuy(sats: 100_000, priceCents: 6_000_000, usdCents: 6_120))
+        XCTAssertFalse(BTCTupleContract.exactBuy(sats: 100_000, priceCents: 6_000_000, usdCents: 6_124))
+        XCTAssertTrue(BTCTupleContract.exactBillPay(sats: 50_141, priceCents: 6_000_000, amountCents: 2_975, feeCents: 25))
+        XCTAssertFalse(BTCTupleContract.exactBillPay(sats: 49_584, priceCents: 6_000_000, amountCents: 2_975, feeCents: 25))
+    }
+
+    func testSharedBTCTupleFixtureMatchesAppleContract() throws {
+        struct FixtureCase: Decodable {
+            let id: String
+            let kind: String
+            let sats: String
+            let usdCents: String
+            let priceCents: String
+            let bps: String
+            let expect: Bool
+        }
+        let cases: [FixtureCase] = try loadSharedFixture("btc-tuple-cases")
+        for item in cases {
+            let sats = try XCTUnwrap(Int64(item.sats), item.id)
+            let usd = try XCTUnwrap(Int64(item.usdCents), item.id)
+            let price = try XCTUnwrap(Int64(item.priceCents), item.id)
+            let bps = try XCTUnwrap(Int64(item.bps), item.id)
+            let actual = BTCTupleContract.isConsistent(
+                sats: sats,
+                priceCents: price,
+                usdCents: item.kind == "bill_pay" ? usd : usd,
+                toleranceBPS: bps,
+            )
+            XCTAssertEqual(actual, item.expect, item.id)
+        }
+    }
+
+    func testSharedBudgetMoneyOutFixtureMatchesBudgetAndMoneyOutRules() throws {
+        struct Budget: Decodable { let owner: String; let categories: [Category] }
+        struct Category: Decodable { let name: String; let budgetCents: String }
+        struct TransactionFixture: Decodable { let id: String; let owner: String; let date: String; let category: String; let amountCents: String }
+        struct BillPayFixture: Decodable {
+            let id: String
+            let owner: String
+            let date: String
+            let category: String
+            let budgetEffect: BTCBillPayBudgetEffect
+            let amountUsdCents: String
+            let feeUsdCents: String
+        }
+        struct Expected: Decodable { let adultTotalSpendCents: String; let adultUncategorisedCents: String; let masonTotalSpendCents: String }
+        struct Fixture: Decodable {
+            let month: String
+            let budgets: [String: Budget]
+            let transactions: [TransactionFixture]
+            let billPays: [BillPayFixture]
+            let expect: Expected
+        }
+        let fixture: Fixture = try loadSharedFixture("budget-moneyout-parity-cases")
+        let adult = try XCTUnwrap(fixture.budgets["adult"])
+        let transactions = try fixture.transactions.map {
+            BudgetSpendContract.TransactionInput(category: $0.category, amountCents: try XCTUnwrap(Int64($0.amountCents)))
+        }
+        let billPays = try fixture.billPays.map {
+            BudgetSpendContract.BillPayInput(
+                category: $0.category,
+                budgetEffect: $0.budgetEffect,
+                amountUsdCents: try XCTUnwrap(Int64($0.amountUsdCents)),
+                feeUsdCents: try XCTUnwrap(Int64($0.feeUsdCents)),
+            )
+        }
+        let total = BudgetSpendContract.totalSpend(
+            categories: adult.categories.map(\.name),
+            transactions: transactions,
+            billPays: billPays,
+        )
+        XCTAssertEqual(total, try XCTUnwrap(Int64(fixture.expect.adultTotalSpendCents)))
+
+        var moneyOut: Int64 = 0
+        for day in Set(fixture.transactions.map(\.date) + fixture.billPays.map(\.date)) {
+            let dayTransactions = try fixture.transactions.filter { $0.date == day }.map {
+                try MoneyOutTodayTransaction(
+                    owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)),
+                    day: day,
+                    amountCents: XCTUnwrap(Int64($0.amountCents)),
+                    category: $0.category,
+                )
+            }
+            let dayBillPays = try fixture.billPays.filter { $0.date == day }.map {
+                try MoneyOutTodayBillPay(
+                    owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)),
+                    day: day,
+                    principalUsdCents: XCTUnwrap(Int64($0.amountUsdCents)),
+                    feeUsdCents: XCTUnwrap(Int64($0.feeUsdCents)),
+                    budgetEffect: $0.budgetEffect,
+                )
+            }
+            moneyOut += try MoneyOutTodayContract.deriveCents(
+                viewer: .victor,
+                day: day,
+                transactions: dayTransactions,
+                billPays: dayBillPays,
+            )
+        }
+        XCTAssertEqual(moneyOut, total)
+    }
+
+    func testOwnerRevisionAggregationDetectsSmallerOwnerAdvanceAndAliasesBalanceDomains() throws {
+        let ownerA = ConvexOwnerRevisions.Owner(owner: .victor, revision: 50, domains: ["btcBalance": 50, "btcTransfers": 50], updatedAtMs: 1)
+        let ownerB1 = ConvexOwnerRevisions.Owner(owner: .mason, revision: 1, domains: ["btcBalance": 1, "btcTransfers": 1], updatedAtMs: 1)
+        let ownerB2 = ConvexOwnerRevisions.Owner(owner: .mason, revision: 2, domains: ["btcBalance": 2, "btcTransfers": 2], updatedAtMs: 2)
+        let before = ConvexClient.flattenOwnerRevisions(ConvexOwnerRevisions(contractVersion: 1, viewer: .victor, owners: [ownerA, ownerB1]))
+        let after = ConvexClient.flattenOwnerRevisions(ConvexOwnerRevisions(contractVersion: 1, viewer: .victor, owners: [ownerA, ownerB2]))
+        XCTAssertNotEqual(before["btc-balance-snapshot"], after["btc-balance-snapshot"])
+        XCTAssertNotEqual(before["son-balances"], after["son-balances"])
+    }
+
+    func testNaturalIDTieBreakMatchesLinuxAndTodoUsesUpdatedAtMs() {
+        XCTAssertGreaterThan(ConvexRowReader.naturalCompare("todo-10", "todo-2"), 0)
+        XCTAssertLessThan(ConvexRowReader.naturalCompare("todo-2", "todo-10"), 0)
+        XCTAssertEqual(ConvexRowReader.naturalCompare("todo-02", "todo-2"), 0)
+        let rows = [
+            ConvexTodoRow(todoId: "todo-2", owner: .victor, title: "two", done: false, flagged: false, lane: nil, project: nil, area: nil, due: nil, notes: nil, priority: nil, createdAt: nil, updatedAt: "2099-01-01", completedAt: nil, updatedAtMs: 10),
+            ConvexTodoRow(todoId: "todo-10", owner: .victor, title: "ten", done: false, flagged: false, lane: nil, project: nil, area: nil, due: nil, notes: nil, priority: nil, createdAt: nil, updatedAt: "2000-01-01", completedAt: nil, updatedAtMs: 10),
+        ]
+        let sorted = rows.sorted {
+            if $0.updatedAtMs != $1.updatedAtMs { return $0.updatedAtMs > $1.updatedAtMs }
+            return ConvexRowReader.naturalCompare($0.todoId, $1.todoId) > 0
+        }
+        XCTAssertEqual(sorted.map(\.todoId), ["todo-10", "todo-2"])
+    }
+
+    private func loadSharedFixture<Fixture: Decodable>(_ name: String) throws -> Fixture {
+        let bundle = Bundle(for: ConvexRowsTests.self)
+        let url = bundle.url(forResource: name, withExtension: "json")
+            ?? bundle.url(forResource: name, withExtension: "json", subdirectory: "fixtures")
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: try XCTUnwrap(url)))
+    }
+
+    func testPagedReaderAssembles2150RowsAndPreservesFence() async throws {
+        let reader = ConvexPagedRowReader(client: ConvexClient(deploymentURL: URL(string: "https://paged.invalid")!))
+        let synthetic = (0 ..< 2_150).map { SyntheticPagedRow(id: "syn-\(String(format: "%05d", $0))", amount: Int64($0 + 1)) }
+        let rows = try await reader.collect(makePage: { cursor in
+            let offset = cursor.flatMap(Int.init) ?? 0
+            let page = Array(synthetic[offset ..< min(offset + 250, synthetic.count)])
+            let next = offset + page.count < synthetic.count ? String(offset + page.count) : nil
+            return ConvexPagedRows(
+                contractVersion: 1,
+                owner: .victor,
+                rows: page,
+                nextCursor: next,
+                isDone: next == nil,
+                domainRevision: 7,
+            )
+        }, as: SyntheticPagedRow.self, by: { $0.id < $1.id })
+        XCTAssertEqual(rows.count, 2_150)
+        XCTAssertEqual(rows.reduce(0) { $0 + $1.amount }, 2_150 * 2_151 / 2)
+        XCTAssertEqual(rows.first?.id, "syn-00000")
+        XCTAssertEqual(rows.last?.id, "syn-02149")
+    }
+
+    func testPagedReaderRestartsWhenRevisionFenceChanges() async throws {
+        let reader = ConvexPagedRowReader(client: ConvexClient(deploymentURL: URL(string: "https://paged.invalid")!))
+        let state = LockedInt()
+        let rows = try await reader.collect(makePage: { cursor in
+            let call = state.increment()
+            let offset = cursor.flatMap(Int.init) ?? 0
+            let revision = call >= 2 ? 2.0 : 1.0
+            let next = offset == 0 ? "1" : nil
+            return ConvexPagedRows(contractVersion: 1, owner: .victor,
+                                   rows: [SyntheticPagedRow(id: "\(call)", amount: 1)],
+                                   nextCursor: next, isDone: next == nil, domainRevision: revision)
+        }, as: SyntheticPagedRow.self)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertGreaterThanOrEqual(state.value, 4)
+    }
+
+    func testPagedReaderFailsClosedAfter200Pages() async throws {
+        let reader = ConvexPagedRowReader(client: ConvexClient(deploymentURL: URL(string: "https://paged.invalid")!))
+        do {
+            _ = try await reader.collect(makePage: { cursor in
+                let index = Int(cursor ?? "0") ?? 0
+                return ConvexPagedRows(contractVersion: 1, owner: .victor, rows: [],
+                                       nextCursor: String(index + 1), isDone: false, domainRevision: 1)
+            }, as: SyntheticPagedRow.self)
+            XCTFail("expected page ceiling")
+        } catch let error as ConvexRowDecodeError {
+            XCTAssertEqual(error, .pagedPageLimitExceeded)
+        }
+    }
+
     func testProductionWireGoldensUseRequestSelectedFormatAndDecodeExactly() async throws {
         let deploymentURL = try XCTUnwrap(URL(string: "https://golden.invalid"))
         let client = ConvexClient(
@@ -78,17 +265,6 @@ final class ConvexRowsTests: XCTestCase {
         XCTAssertEqual(budgetDocument.monthlyHistory.first?.month, "January 2099")
         XCTAssertEqual(budgetDocument.monthlyHistory.first?.savingsBps, 2_500)
 
-        let counts = try await client.fetchRows(.rowCounts, as: ConvexRowCounts.self)
-        XCTAssertEqual(
-            counts,
-            ConvexRowCounts(
-                transactions: 10,
-                todos: 3,
-                btcBuys: 5,
-                btcBillPays: 5,
-                btcAccounts: 3,
-            ),
-        )
     }
 
     func testBudgetEnvelopeRetainsSyntheticNullDocumentHandling() throws {
@@ -745,6 +921,17 @@ final class ConvexRowsTests: XCTestCase {
     }
 }
 
+private struct SyntheticPagedRow: Decodable {
+    let id: String
+    let amount: Int64
+}
+
+private final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var value = 0
+    func increment() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+}
+
 /// Credential-free transport replay for the shipped request and decode boundary.
 ///
 /// The response filename is chosen from the request's actual `format` value. A
@@ -752,7 +939,6 @@ final class ConvexRowsTests: XCTestCase {
 /// real decimal-string capture and fails typed `Int64` decoding.
 private enum ConvexWireGoldenReplay {
     private static let queryNames = [
-        "tables:rowCounts": "rowCounts",
         "tables:listTransactions": "listTransactions",
         "tables:listTodos": "listTodos",
         "tables:listBtcBuys": "listBtcBuys",

@@ -52,8 +52,8 @@ enum AppWriteSyncService {
     }
 
     private static let log = Logger(subsystem: "com.sats21m.masonsbudget", category: "AppWriteSync")
-    private static let maxRetries = 2
-    private static let retryDelay: UInt64 = 2_000_000_000
+    private nonisolated static let maxRetries = 2
+    private nonisolated static let retryDelay: UInt64 = 2_000_000_000
 
     private static func makeClient() -> ConvexClient {
         ConvexClient(deploymentURL: ConvexConfig.deploymentURL)
@@ -339,6 +339,7 @@ enum AppWriteSyncService {
         let canonicalOwner = owner.ledgerOwner
         let fileName = canonicalOwner.btcBuysDataFileName
         let label = "Save BTC buy"
+        let acceptedRevision = AcceptedRevisionBox()
         let payload: LegacyBTCBuyDTO
         do {
             payload = try LegacyBTCBuyDTO(appBuy: buy, owner: canonicalOwner)
@@ -359,10 +360,12 @@ enum AppWriteSyncService {
             owner: canonicalOwner,
             to: fileName,
             onOperationStart: onOperationStart,
+            onAcceptedRevision: { accepted in
+                acceptedRevision.value = accepted
+                buy.updatedAtMs = accepted
+            },
             onResult: { result in
-                // Device buy acknowledgements carry no revision. Do not leave
-                // the pre-edit revision attached to the accepted new payload.
-                if result.isOk { buy.updatedAtMs = nil }
+                if result.isOk { buy.updatedAtMs = acceptedRevision.value }
                 onResult?(result)
             },
         )
@@ -732,12 +735,11 @@ enum AppWriteSyncService {
                 "amountCents": ConvexTaggedInt64Encoder.encode(cents), "source": source,
             ]
             if let note, !note.isEmpty { row["note"] = note }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertIncomeFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "income", "income": row],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -752,23 +754,27 @@ enum AppWriteSyncService {
             guard member.isAdult else { throw AppWritebackError.remote(.ownerMismatch) }
             guard sats > 0 else { throw ConvexRowMutationError.fractionalMinorUnit(field: "billPay.sats") }
             let feeCents = try ExactMoney.manualFeeCents(from: fee, field: "billPay.fee")
+            let amountCents = try positiveCents(amount, field: "billPay.amount")
+            let priceCents = try positiveCents(price, field: "billPay.price")
+            guard BTCTupleContract.exactBillPay(
+                sats: sats, priceCents: priceCents, amountCents: amountCents, feeCents: feeCents,
+            ) else { throw AppWritebackError.remote(.inconsistentBtcTuple) }
             var row: [String: Any] = [
                 "id": id, "owner": member.ledgerOwner.rawValue, "date": ledgerDate(date),
                 "merchant": merchant, "category": effect == .creditCardPayment ? "Credit Card Payment" : category,
                 "budgetEffect": effect.rawValue, "platform": "river_bitcoin_bill_pay",
-                "amountUsdCents": ConvexTaggedInt64Encoder.encode(try positiveCents(amount, field: "billPay.amount")),
+                "amountUsdCents": ConvexTaggedInt64Encoder.encode(amountCents),
                 "btcSpentSats": ConvexTaggedInt64Encoder.encode(sats),
-                "btcPriceCents": ConvexTaggedInt64Encoder.encode(try positiveCents(price, field: "billPay.price")),
+                "btcPriceCents": ConvexTaggedInt64Encoder.encode(priceCents),
                 "feeUsdCents": ConvexTaggedInt64Encoder.encode(feeCents),
             ]
             if let note, !note.isEmpty { row["note"] = note }
             if let reference, !reference.isEmpty { row["reference"] = reference }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertBtcBillPayFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "bitcoin-bill-pays", "billPay": row],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -783,7 +789,7 @@ enum AppWriteSyncService {
             guard !from.isEmpty, !to.isEmpty, from != to, sats > 0, feeSats >= 0 else {
                 throw AppWritebackError.remote(.validationFailed)
             }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertBtcTransferFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "btc-transfers", "transfer": [
                     "id": id, "owner": member.ledgerOwner.rawValue, "date": ledgerDate(date),
@@ -792,7 +798,6 @@ enum AppWriteSyncService {
                 ]],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -811,9 +816,8 @@ enum AppWriteSyncService {
                 "custody": custody.rawValue, "sats": ConvexTaggedInt64Encoder.encode(sats), "asOf": asOf,
             ]]
             if let baseUpdatedAtMs { args["baseUpdatedAtMs"] = baseUpdatedAtMs }
-            try await performLedgerWrite(path: "tables:upsertBtcAccountFromDevice", owner: member,
+            return try await performLedgerWrite(path: "tables:upsertBtcAccountFromDevice", owner: member,
                                          entityID: key, arguments: args, writer: writer)
-            return nil
         }, onResult: onResult)
     }
 
@@ -852,11 +856,12 @@ enum AppWriteSyncService {
     private static func performLedgerWrite(
         path: String, owner: FamilyMember, entityID: String, arguments: [String: Any],
         deleting: Bool = false, writer: LedgerWriter?,
-    ) async throws {
+    ) async throws -> Double? {
         if let writer {
             try await writer(path, owner, entityID, arguments, deleting)
+            return nil
         } else {
-            try await AppWritebackClient().writeLedger(
+            return try await AppWritebackClient().writeLedger(
                 path: path, owner: owner, entityID: entityID, arguments: arguments, deleting: deleting,
             )
         }
@@ -878,6 +883,7 @@ enum AppWriteSyncService {
     /// device. The true branch remains for administrator compatibility checks.
     static func writeBlocker(requiresSyncToken: Bool) -> ConvexWriteResult? {
         if !ConvexConfig.writesEnabled { return .disabled }
+        if ConvexConfig.isOffTailnet { return .failed(.transport) }
         if requiresSyncToken, !ConvexConfig.hasSyncToken { return .unauthorized }
         return nil
     }

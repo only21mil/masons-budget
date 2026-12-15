@@ -345,7 +345,7 @@ enum HomeDashboardData {
         transactions.filter {
             viewer.canSee(dataOwnedBy: $0.ownerMember) &&
                 calendar.isDate($0.date, inSameDayAs: now) &&
-                $0.category.caseInsensitiveCompare(BTCBillPayBudgetEffect.creditCardPaymentCategory) != .orderedSame
+                !["income", "credit card payment"].contains($0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         }
         .reduce(Decimal(0)) { $0 + $1.spendAmount }
     }

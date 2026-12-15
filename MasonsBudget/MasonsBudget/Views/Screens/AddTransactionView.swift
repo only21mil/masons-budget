@@ -89,6 +89,7 @@ struct AddTransactionView: View {
     private enum EntryField: Hashable { case merchant, price, note }
     @FocusState private var focusedField: EntryField?
     @State private var btcBuyPrice = ""
+    @State private var btcBuyFee = ""
     @State private var amountValidationMessage: String?
     @State private var commitHaptic = LedgerHapticTrigger()
     /// Holds the in-flight write and its cause-specific rejection message. The
@@ -108,7 +109,7 @@ struct AddTransactionView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     init(initialType: TransactionActivityType = .spend) {
@@ -379,6 +380,10 @@ struct AddTransactionView: View {
                         .focused($focusedField, equals: .price)
                         .submitLabel(.done).onSubmit { focusedField = nil }
                 }
+                fieldRow(label: "Fee") {
+                    TextField("USD", text: $btcBuyFee)
+                        .focused($focusedField, equals: .price)
+                }
             }
             fieldRow(label: txType == .income ? "Source" : txType == .btcBuy ? "Account" : "Merchant") {
                 TextField(txType == .income ? "Employer or source" : txType == .btcBuy ? "Strike, River…" : "Where?", text: $merchant)
@@ -387,7 +392,10 @@ struct AddTransactionView: View {
                     .submitLabel(.done).onSubmit { focusedField = nil }
                     .accessibilityIdentifier("entry.merchant")
             }
-            if txType == .spend {
+            if txType == .btcBuy {
+                accountField
+                noteField
+            } else if txType == .spend {
                 Hairline()
                 fieldRow(label: "Category") {
                     Menu {
@@ -446,7 +454,7 @@ struct AddTransactionView: View {
     private var accountField: some View {
         fieldRow(label: "Account") {
             Menu {
-                ForEach(adultBtcAccounts, id: \.key) { account in
+                ForEach(adultBtcAccounts, id: \.identity) { account in
                     Button(account.label) { bitcoinAccountKey = account.key }
                 }
             } label: {
@@ -471,6 +479,9 @@ struct AddTransactionView: View {
         let defaults = EntryFormDefaults.load(owner: member.ledgerOwner, method: method)
         selectedCategory = scopedCategories.contains { $0.name == defaults.category || $0.displayName == defaults.category } ? defaults.category : ""
         merchant = defaults.merchant
+        if txType == .btcBuy, bitcoinAccountKey == nil {
+            bitcoinAccountKey = adultBtcAccounts.first(where: { $0.key == "river" })?.key ?? adultBtcAccounts.first?.key
+        }
     }
     private func fieldRow(label: String, @ViewBuilder content: () -> some View) -> some View {
         HStack {
@@ -774,18 +785,33 @@ struct AddTransactionView: View {
         let btc = Decimal(sats) / 100_000_000
         let price = effectiveBTCBuyPrice
         let usd = inputUnit == .usd ? abs(numericAmount) : btc * price
+        let fee = decimal(from: btcBuyFee)
+        let satsExact = sats
+        let priceCents = (price * 100).clampedInt64
+        let usdCents = (usd * 100).clampedInt64
+        guard BTCTupleContract.exactBuy(sats: satsExact, priceCents: priceCents, usdCents: usdCents) else {
+            rejectSave("Sats, price and dollars don't agree. Check for a missing or extra digit.")
+            return
+        }
+        guard let accountKey = bitcoinAccountKey, !accountKey.isEmpty else {
+            rejectSave("Choose the Bitcoin account this buy posts to.")
+            return
+        }
         let source = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        let account = source.isEmpty ? "Bitcoin Buy" : source
+        let account = adultBtcAccounts.first(where: { $0.key == bitcoinAccountKey })?.label
+            ?? (source.isEmpty ? "Bitcoin Buy" : source)
         let date = incomeDate
 
         let buy = BTCBuy(
             id: createIDs.bitcoinBuyID,
             date: date,
             source: account,
+            accountKey: accountKey,
             amountBTC: btc,
             amountSats: sats,
             priceUSD: price,
             usd: usd,
+            feeUsdCents: (fee * 100).clampedInt64,
             note: note.isEmpty ? "Logged in app" : note,
             loggedBy: "app",
             owner: ledgerOwner,

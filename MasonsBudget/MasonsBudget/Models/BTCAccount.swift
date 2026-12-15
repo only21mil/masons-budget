@@ -7,7 +7,10 @@ import SwiftData
 
 @Model
 final class BTCAccount {
-    @Attribute(.unique) var key: String
+    /// SwiftData identity is the same composite used by the server. Keeping
+    /// `key` bare preserves the wire contract and the picker display.
+    var identity: String = ""
+    var key: String
     var label: String
     var custody: BTCCustody
     var btc: Decimal
@@ -19,7 +22,7 @@ final class BTCAccount {
         if let liveBTCPrice, liveBTCPrice > 0 {
             return btc * liveBTCPrice
         }
-        return fiat > 0 ? fiat : btc * BTCPriceService.fallbackPriceUSD
+        return fiat > 0 ? fiat : 0
     }
 
     init(
@@ -31,6 +34,7 @@ final class BTCAccount {
         owner: FamilyMember,
         lastUpdated: Date = .now,
     ) {
+        identity = Self.identity(owner: owner, key: key)
         self.key = key
         self.label = label
         self.custody = custody
@@ -40,8 +44,15 @@ final class BTCAccount {
         self.lastUpdated = lastUpdated
     }
 
+    static func identity(owner: FamilyMember, key: String) -> String {
+        "\(owner.rawValue):\(key)"
+    }
+
     var ownerMember: FamilyMember {
         get { FamilyMember(rawValue: owner) ?? .victor }
-        set { owner = newValue.rawValue }
+        set {
+            owner = newValue.rawValue
+            identity = Self.identity(owner: newValue, key: key)
+        }
     }
 }

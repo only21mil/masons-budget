@@ -24,7 +24,7 @@ struct BTCBillPayView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var visibleBillPays: [BTCBillPay] {

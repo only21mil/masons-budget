@@ -11,7 +11,7 @@
 //        "lastCloseReason":…,"clientTs":…}
 //   →   {"type":"ModifyQuerySet","baseVersion":0,"newVersion":1,
 //        "modifications":[{"type":"Add","queryId":0,
-//        "udfPath":"dataFiles:getVersions","args":[{…convex JSON…}]}]}
+//        "udfPath":"tables:getOwnerRevisions","args":[{…convex JSON…}]}]}
 //   ←   {"type":"Transition","startVersion":…,"endVersion":…,
 //        "modifications":[{"type":"QueryUpdated","queryId":0,
 //        "value":{…convex-encoded JSON…},"logLines":[],"journal":null}]}
@@ -76,7 +76,7 @@ enum ConvexSubscriptionError: LocalizedError {
 /// backoff; callers iterate the stream until their task is cancelled or
 /// a terminal error (auth or fatal) finishes it. A failed query run
 /// keeps the subscription open and yields again on the next success.
-final class ConvexSubscriptionClient: Sendable {
+final class ConvexSubscriptionClient: @unchecked Sendable {
     private let deploymentURL: URL
     private let protocolVersion: String
     private let urlSession: URLSession
@@ -97,7 +97,7 @@ final class ConvexSubscriptionClient: Sendable {
         self.urlSession = urlSession
     }
 
-    /// Subscribes to `dataFiles:getVersions` with the given auth args.
+    /// Subscribes to `tables:getOwnerRevisions` with the given device auth args.
     /// Yields the decoded versions immediately on subscribe and again on
     /// every server push. The stream ends when the consuming task is
     /// cancelled or the server reports a terminal error.
@@ -114,6 +114,25 @@ final class ConvexSubscriptionClient: Sendable {
                 self?.clearDriver(task)
             }
         }
+    }
+
+    static func ownerRevisionArguments(
+        viewer: String,
+        hasBoundDevice: Bool,
+        deviceID: String,
+        deviceToken: String,
+        readToken: String,
+    ) -> [String: Any] {
+        if hasBoundDevice {
+            return [
+                "viewer": viewer,
+                "deviceId": deviceID,
+                "deviceToken": deviceToken,
+            ]
+        }
+        var args: [String: Any] = ["viewer": viewer]
+        if !readToken.isEmpty { args["token"] = readToken }
+        return args
     }
 
     /// Stops the active subscription, if any. The stream finishes, which
@@ -235,7 +254,7 @@ final class ConvexSubscriptionClient: Sendable {
                 [
                     "type": "Add",
                     "queryId": 0,
-                    "udfPath": "dataFiles:getVersions",
+                    "udfPath": "tables:getOwnerRevisions",
                     "args": [Self.convexJSON(authArgs)],
                 ] as [String: Any],
             ],
@@ -404,11 +423,11 @@ final class ConvexSubscriptionClient: Sendable {
                 // emit nothing for it, and keep the socket open.
                 let message = modification["errorMessage"] as? String ?? "unknown"
                 log.warning(
-                    "Convex query dataFiles:getVersions failed; keeping subscription open: \(message, privacy: .public)"
+                    "Convex query tables:getOwnerRevisions failed; keeping subscription open: \(message, privacy: .public)"
                 )
             case "QueryRemoved":
                 throw ConvexSubscriptionError.queryFailed(
-                    path: "dataFiles:getVersions",
+                    path: "tables:getOwnerRevisions",
                     message: "server removed the subscription"
                 )
             default:
@@ -469,11 +488,34 @@ final class ConvexSubscriptionClient: Sendable {
         }
     }
 
-    /// Decodes a pushed `QueryUpdated` value into the versions map, the
-    /// same shape `ConvexClient.fetchVersions()` produces.
+    /// Decodes a pushed owner-revision document into a flat domain map for the
+    /// existing sync coordinator. The owner-revision document is authoritative.
     static func versions(from decoded: Any) -> [String: Double] {
         guard let dict = decoded as? [String: Any] else { return [:] }
         var result: [String: Double] = [:]
+        if let owners = dict["owners"] as? [[String: Any]] {
+            for owner in owners {
+                guard let name = owner["owner"] as? String,
+                      let domains = owner["domains"] as? [String: Any] else { continue }
+                for (domain, value) in domains {
+                    if let number = value as? NSNumber {
+                        result["\(name):\(domain)"] = number.doubleValue
+                        let aliases: [String: [String]] = [
+                            "todos": ["todos"], "transactions": ["transactions", "mason-transactions", "maddox-transactions"],
+                            "income": ["budget"], "budget": ["budget", "mason-budget"],
+                            "btcBuys": ["bitcoin-buys", "mason-bitcoin-buys"],
+                            "btcBillPays": ["bitcoin-bill-pays"],
+                            "btcAccounts": ["btc-balance-snapshot", "son-balances"],
+                            "btcBalance": ["btc-balance-snapshot", "son-balances"],
+                            "btcTransfers": ["btc-balance-snapshot", "son-balances"],
+                            "balances": ["btc-balance-snapshot", "son-balances"], "finance": ["finances"],
+                        ]
+                        for alias in aliases[domain] ?? [] { result[alias, default: 0] += number.doubleValue }
+                    }
+                }
+            }
+            return result
+        }
         for (key, value) in dict {
             // Int64 decodes (from the $integer tag) bridge to NSNumber;
             // doubleValue is exact for the small version counters here.

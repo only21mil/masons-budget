@@ -10,6 +10,7 @@ struct BudgetView: View {
 
     @Query(sort: \BudgetCategory.sortOrder) private var categories: [BudgetCategory]
     @Query(sort: \Transaction.date, order: .reverse) private var allTransactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var allBillPays: [BTCBillPay]
 
     @Query private var snapshots: [MonthlyBudgetSnapshot]
 
@@ -25,7 +26,7 @@ struct BudgetView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var myCategories: [BudgetCategory] {
@@ -44,8 +45,18 @@ struct BudgetView: View {
         }
     }
 
+    private var monthBillPays: [BTCBillPay] {
+        allBillPays.filter { bill in
+            activeMember.isSpendingScope(of: bill.ownerMember) &&
+                Calendar.current.isDate(bill.date, equalTo: selectedMonth, toGranularity: .month) &&
+                (try? bill.validatedBudgetEffect()) == .budgetCategory
+        }
+    }
+
     private var monthSpent: Decimal {
-        monthTransactions.reduce(Decimal(0)) { $0 + $1.spendAmount }
+        monthTransactions.reduce(Decimal(0)) { total, tx in
+            total + (tx.isSpend && !isExcludedSpendCategory(tx.category) ? tx.amount : 0)
+        } + monthBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
     }
 
     private var monthLimit: Decimal {
@@ -59,11 +70,17 @@ struct BudgetView: View {
     private func spentForOffset(_ offset: Int) -> Decimal {
         let cal = Calendar.current
         let date = cal.date(byAdding: .month, value: -offset, to: LedgerClock.now) ?? LedgerClock.now
-        return allTransactions.filter { tx in
+        let transactions = allTransactions.filter { tx in
             activeMember.sharesNetWorth(with: tx.ownerMember) &&
                 cal.isDate(tx.date, equalTo: date, toGranularity: .month) &&
-                tx.isSpend
-        }.reduce(Decimal(0)) { $0 + $1.spendAmount }
+                tx.isSpend && !isExcludedSpendCategory(tx.category)
+        }.reduce(Decimal(0)) { $0 + $1.amount }
+        let billPays = allBillPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                cal.isDate($0.date, equalTo: date, toGranularity: .month) &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
+        return transactions + billPays
     }
 
     private var incomeSummary: CanonicalIncomeSummary? {
@@ -380,9 +397,27 @@ struct BudgetView: View {
     }
 
     private func spentInCategory(_ category: BudgetCategory) -> Decimal {
-        monthTransactions
-            .filter { category.matches($0) && $0.isSpend }
-            .reduce(Decimal(0)) { $0 + $1.spendAmount }
+        let categoryID = category.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let txSpend = monthTransactions
+            .filter {
+                $0.isSpend && !isExcludedSpendCategory($0.category) &&
+                    $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID
+            }
+            .reduce(Decimal(0)) { $0 + $1.amount }
+        let billSpend = monthBillPays
+            .filter {
+                guard $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID,
+                      let effect = try? $0.validatedBudgetEffect()
+                else { return false }
+                return effect == .budgetCategory
+            }
+            .reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
+        return txSpend + billSpend
+    }
+
+    private func isExcludedSpendCategory(_ category: String) -> Bool {
+        let id = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return id == "income" || id == "credit card payment"
     }
 }
 
