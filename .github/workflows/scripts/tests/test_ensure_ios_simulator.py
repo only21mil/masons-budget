@@ -79,6 +79,94 @@ class SimulatorSelectionTests(unittest.TestCase):
             MODULE.select_device_type(device_types, runtime)["identifier"], "phone-17e"
         )
 
+    def test_filters_device_types_by_runtime_supported_device_types(self) -> None:
+        runtime = {
+            "name": "iOS 27.2",
+            "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+            "version": "27.2",
+            "supportedDeviceTypes": [
+                {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"},
+                {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"},
+            ],
+        }
+        device_types = [
+            {
+                "name": "iPhone Duo",
+                "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+                "productFamily": "iPhone",
+                "minRuntimeVersion": MODULE.encoded_version("27.1"),
+                "maxRuntimeVersion": 0xFFFFFFFF,
+            },
+            {
+                "name": "iPhone 18 Pro Max",
+                "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+                "productFamily": "iPhone",
+                "minRuntimeVersion": MODULE.encoded_version("27.0"),
+                "maxRuntimeVersion": 0xFFFFFFFF,
+            },
+        ]
+
+        self.assertEqual(
+            MODULE.select_device_type(device_types, runtime)["identifier"],
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+        )
+
+    def test_refuses_when_runtime_supported_device_types_excludes_all_iphones(
+        self,
+    ) -> None:
+        runtime = {
+            "name": "iOS 27.2",
+            "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+            "version": "27.2",
+            "supportedDeviceTypes": [],
+        }
+        device_types = [
+            {
+                "name": "iPhone 18 Pro Max",
+                "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+                "productFamily": "iPhone",
+                "minRuntimeVersion": MODULE.encoded_version("27.0"),
+                "maxRuntimeVersion": 0xFFFFFFFF,
+            },
+        ]
+
+        with self.assertRaisesRegex(
+            MODULE.SimulatorSetupError,
+            "no compatible iPhone simulator device type is installed for iOS 27.2",
+        ):
+            MODULE.select_device_type(device_types, runtime)
+
+    def test_refuses_malformed_supported_device_types(self) -> None:
+        runtime = {
+            "name": "iOS 27.2",
+            "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+            "version": "27.2",
+            "supportedDeviceTypes": "not-a-list",
+        }
+
+        with self.assertRaisesRegex(
+            MODULE.SimulatorSetupError,
+            "invalid supportedDeviceTypes list for iOS 27.2",
+        ):
+            MODULE.select_device_type([], runtime)
+
+    def test_refuses_malformed_supported_device_type_entry(self) -> None:
+        for bad_entry in ["not-a-dict", {}, {"identifier": ""}, {"identifier": 42}]:
+            runtime = {
+                "name": "iOS 27.2",
+                "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+                "version": "27.2",
+                "supportedDeviceTypes": [
+                    {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"},
+                    bad_entry,
+                ],
+            }
+            with self.assertRaisesRegex(
+                MODULE.SimulatorSetupError,
+                "invalid supportedDeviceTypes entry for iOS 27.2",
+            ):
+                MODULE.select_device_type([], runtime)
+
     def test_names_missing_compatible_iphone_type(self) -> None:
         runtime = {
             "name": "iOS 26.5",

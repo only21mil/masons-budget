@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-readonly DEFAULT_URL="https://keen-elephant-452.convex.cloud"
+readonly DEFAULT_URL="https://victors-macbook-pro.tail69757d.ts.net"
 readonly PROBE_PATH="dataFiles:list"
 
 url="${CONVEX_URL:-$DEFAULT_URL}"
@@ -33,8 +33,8 @@ generated wrong credential, and, when CONVEX_READ_TOKEN is non-empty, the same
 query with that known-good credential.
 
 Options:
-  --url URL          Deployment URL (default: committed app deployment;
-                     env CONVEX_URL takes precedence)
+  --url URL          Deployment URL (must be exactly the committed MBP deployment;
+                     env CONVEX_URL may only restate it)
   --expect STATE     Assert "open" or "enforced". Exit 0 only on an exact,
                      fully verified match.
   --timeout SECONDS  Per-request timeout (default 20; env
@@ -43,7 +43,7 @@ Options:
   -h, --help         This text.
 
 Environment:
-  CONVEX_URL         Deployment URL override.
+  CONVEX_URL         Must be exactly the committed MBP deployment URL.
   CONVEX_READ_TOKEN  Known-good credential. It is copied into a mode-0600
                      temporary file, removed from child-process environments,
                      and never printed or passed in argv.
@@ -148,14 +148,19 @@ else
   }
 fi
 
-url="${url%/}"
-case "$url" in
-  https://*) ;;
-  *)
-    printf 'verify-read-auth: refusing a non-https deployment URL: %s\n' "$url" >&2
+if [ -n "${CONVEX_URL:-}" ]; then
+  env_url="${CONVEX_URL%/}"
+  if [ "$env_url" != "$DEFAULT_URL" ]; then
+    printf '%s\n' "verify-read-auth: CONVEX_URL must be exactly $DEFAULT_URL" >&2
     exit 2
-    ;;
-esac
+  fi
+fi
+
+url="${url%/}"
+if [ "$url" != "$DEFAULT_URL" ]; then
+  printf '%s\n' "verify-read-auth: deployment URL must be exactly $DEFAULT_URL" >&2
+  exit 2
+fi
 
 umask 077
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/verify-read-auth.XXXXXX")"

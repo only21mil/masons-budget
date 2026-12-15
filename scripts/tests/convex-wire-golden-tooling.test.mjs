@@ -6,6 +6,8 @@ import path from "node:path"
 import test from "node:test"
 
 import {
+  CAPTURE_DEPLOYMENT,
+  CAPTURE_ENDPOINT,
   CAPTURE_FORMATS,
   CAPTURE_QUERIES,
   QUERY_SHAPE_ALGORITHM,
@@ -79,6 +81,17 @@ test("capture requests every query in both formats and writes no credential", as
   const provenance = JSON.parse(provenanceText)
   assert.equal(provenance.version, 2)
   assert.equal(provenance.capturedDate, "2026-07-28")
+  assert.equal(provenance.deployment, CAPTURE_DEPLOYMENT)
+  assert.equal(provenance.deployment, "self-hosted:vogel-vault")
+  assert.equal(provenance.endpoint, CAPTURE_ENDPOINT)
+  assert.equal(
+    provenance.endpoint,
+    "https://victors-macbook-pro.tail69757d.ts.net/api/query",
+  )
+  assert.equal(
+    requests.every(({ endpoint }) => endpoint === CAPTURE_ENDPOINT),
+    true,
+  )
   assert.equal(provenance.contract, undefined)
   assert.equal(provenance.queryShapes.algorithm, QUERY_SHAPE_ALGORITHM)
   assert.equal(Object.keys(provenance.queryShapes.sha256).length, 8)
