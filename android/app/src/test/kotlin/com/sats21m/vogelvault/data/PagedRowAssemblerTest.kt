@@ -1,0 +1,54 @@
+package com.sats21m.vogelvault.data
+
+import com.sats21m.vogelvault.domain.FamilyMember
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlinx.coroutines.runBlocking
+
+class PagedRowAssemblerTest {
+    @Test
+    fun `assembles deterministic 2150 row fixture`() = runBlocking {
+        val rows = (0 until 2_150).map { "tx-%04d".format(it) }
+        val result = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, cursor ->
+                val start = cursor?.toInt() ?: 0
+                val end = minOf(start + 250, rows.size)
+                PagedRows(1, owner, rows.subList(start, end), end.takeUnless { it == rows.size }?.toString(), end == rows.size, 7.0)
+            },
+            comparator = compareByDescending<String> { it },
+        ).getOrThrow()
+        assertEquals(2_150, result.size)
+        assertEquals("tx-2149", result.first())
+        assertEquals("tx-0000", result.last())
+    }
+
+    @Test
+    fun `revision change restarts and eventually fails closed`() = runBlocking {
+        var calls = 0
+        val failure = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, cursor ->
+                calls++
+                val first = cursor == null
+                PagedRows(1, owner, listOf(calls), if (first) "next" else null, !first, if (first) 1.0 else 2.0)
+            },
+            comparator = compareBy<Int> { it },
+        ).exceptionOrNull()
+        assertEquals(PagedRowsFailure.REVISION_CHANGED.name, failure?.message)
+    }
+
+    @Test
+    fun `two hundred page ceiling fails closed`() = runBlocking {
+        val failure = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, cursor ->
+                val next = (cursor?.toInt() ?: 0) + 1
+                PagedRows(1, owner, listOf(next), next.toString(), false, 1.0)
+            },
+            comparator = compareBy<Int> { it },
+        ).exceptionOrNull()
+        assertEquals(PagedRowsFailure.PAGE_CEILING.name, failure?.message)
+    }
+}

@@ -11,6 +11,35 @@ import org.junit.Test
 
 class ConvexMutationWireTest {
     @Test
+    fun `bitcoin buy uses accountKey and bill pay never sends legacy bitcoinAccountKey`() {
+        val buy = BtcBuyInput(
+            id = "buy-account",
+            date = "2026-08-25",
+            source = "River",
+            sats = 100_000L,
+            priceUsdCents = 6_000_000L,
+            usdCents = 6_000L,
+            accountKey = "cold-storage",
+        ).toJson()
+        assertEquals("cold-storage", buy["accountKey"]?.jsonPrimitive?.content)
+        assertEquals(null, buy["bitcoinAccountKey"])
+
+        val billPay = BtcBillPayInput(
+            id = "bill-account",
+            owner = FamilyMember.VICTOR,
+            date = "2026-08-25",
+            merchant = "Utility",
+            category = "Utilities",
+            budgetEffect = com.sats21m.vogelvault.domain.BillPayBudgetEffect.BUDGET_CATEGORY,
+            amountUsdCents = 100L,
+            btcSpentSats = 1_000L,
+            btcPriceCents = 6_000_000L,
+            feeUsdCents = 1L,
+        ).toJson()
+        assertEquals(null, billPay["accountKey"])
+        assertEquals(null, billPay["bitcoinAccountKey"])
+    }
+    @Test
     fun `Bitcoin buy fee is exact explicit and nonnegative on the wire`() {
         val input = BtcBuyInput(
             id = "buy-fee",

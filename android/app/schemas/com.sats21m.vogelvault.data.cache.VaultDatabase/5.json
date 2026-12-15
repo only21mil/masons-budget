@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "6acbbf9ca247c1b6365d33741177db74",
+    "identityHash": "86baed706ec77f524ab3aab5b05d458e",
     "entities": [
       {
         "tableName": "query_snapshots",
@@ -117,6 +117,55 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_query_snapshots_query_key_is_complete_activated_at_ms` ON `${TABLE_NAME}` (`query_key`, `is_complete`, `activated_at_ms`)"
+          }
+        ]
+      },
+      {
+        "tableName": "cache_generations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `viewer_key` TEXT NOT NULL, `credential_epoch` INTEGER NOT NULL, `committed_at_ms` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "viewerKey",
+            "columnName": "viewer_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "credentialEpoch",
+            "columnName": "credential_epoch",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "committedAtMs",
+            "columnName": "committed_at_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_cache_generations_viewer_key_credential_epoch_committed_at_ms",
+            "unique": false,
+            "columnNames": [
+              "viewer_key",
+              "credential_epoch",
+              "committed_at_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_cache_generations_viewer_key_credential_epoch_committed_at_ms` ON `${TABLE_NAME}` (`viewer_key`, `credential_epoch`, `committed_at_ms`)"
           }
         ]
       },
@@ -676,7 +725,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6acbbf9ca247c1b6365d33741177db74')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '86baed706ec77f524ab3aab5b05d458e')"
     ]
   }
 }

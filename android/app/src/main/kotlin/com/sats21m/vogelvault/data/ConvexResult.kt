@@ -20,7 +20,19 @@ sealed interface ConvexFailure {
     /** Convex accepted the HTTP request but rejected the server/query operation. */
     data class ServerRejected(
         val kind: ConvexServerRejection = ConvexServerRejection.GENERIC_ERROR,
+        /** Structured server code, when the backend supplied one. */
+        val code: String? = null,
     ) : ConvexFailure
+
+    data object ProfileBindingRequired : ConvexFailure
+    data object ViewerNotAllowed : ConvexFailure
+    data object Forbidden : ConvexFailure
+    data object ReadTokenInvalid : ConvexFailure
+
+    data object InconsistentBtcTuple : ConvexFailure
+    data object CategoryNotInBudget : ConvexFailure
+    data object AccountNotFound : ConvexFailure
+    data object AccountImmutable : ConvexFailure
 
     /** The response was not a JSON object with a readable Convex envelope. */
     data object MalformedResponse : ConvexFailure
@@ -38,6 +50,14 @@ sealed interface ConvexFailure {
             is Http -> "http $statusCode"
             DeploymentMisconfigured -> "convex deployment misconfigured"
             is ServerRejected -> kind.safeReason
+            ProfileBindingRequired -> "profile binding required"
+            ViewerNotAllowed -> "viewer is not allowed"
+            Forbidden -> "read forbidden"
+            ReadTokenInvalid -> "read token invalid"
+            InconsistentBtcTuple -> "Bitcoin amounts do not agree."
+            CategoryNotInBudget -> "Choose a category from the current budget."
+            AccountNotFound -> "The selected Bitcoin account was not found."
+            AccountImmutable -> "The selected Bitcoin account cannot be changed."
             MalformedResponse -> "malformed response envelope"
             InvalidResponse -> "unrecognised response envelope"
         }
@@ -59,7 +79,7 @@ sealed interface ConvexFailure {
                     reason.contains("unexpected payload", ignoreCase = true) ||
                     reason.contains("invalid write response", ignoreCase = true) ||
                     reason.contains("decode", ignoreCase = true) -> InvalidResponse
-                else -> ServerRejected(ConvexServerRejection.fromLegacyReason(reason))
+        else -> ServerRejected(ConvexServerRejection.fromLegacyReason(reason))
             }
         }
 

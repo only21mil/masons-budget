@@ -1,5 +1,7 @@
 package com.sats21m.vogelvault.domain
 
+import java.util.Locale
+
 /**
  * The Vogel Vault — Convex row read model, Kotlin mirror.
  *
@@ -439,7 +441,7 @@ fun List<BtcBillPay>.budgetCategoryBillPaysFor(
     budgetBillPaysFor(viewer).filter {
         it.budgetEffect == BillPayBudgetEffect.BUDGET_CATEGORY &&
             monthOf(it.date) == month &&
-            it.category == category
+            categoryIdentity(it.category) == categoryIdentity(category)
     }
 
 /** Resolve a persisted selection against the months still valid for this budget. */
@@ -490,7 +492,32 @@ data class BudgetSpend(
     val remainingCents: Long,
 ) {
     val overBudgetCount: Int get() = categories.count { it.isOverBudget }
+    val totalSpend: Long get() = Math.addExact(actualCents, uncategorisedCents)
 }
+
+/** Canonical category identity shared with the TypeScript spend rule. */
+fun categoryIdentity(name: String): String = name.trim().lowercase(Locale.US)
+
+fun isExcludedFromSpend(category: String): Boolean =
+    categoryIdentity(category) == "income" || categoryIdentity(category) == "credit card payment"
+
+/** Transaction contribution, or null when the row is excluded from budget spend. */
+fun spendContribution(category: String, amountCents: Long): Long? =
+    amountCents.takeUnless { isExcludedFromSpend(category) }
+
+/** Bitcoin bill-pay contribution, or null when its budget effect excludes it. */
+fun spendContribution(
+    budgetEffect: BillPayBudgetEffect?,
+    amountUsdCents: Long,
+    feeUsdCents: Long,
+): Long? = if (budgetEffect == BillPayBudgetEffect.BUDGET_CATEGORY) {
+    Math.addExact(amountUsdCents, feeUsdCents)
+} else {
+    null
+}
+
+fun totalSpend(actualCents: Long, uncategorisedCents: Long): Long =
+    Math.addExact(actualCents, uncategorisedCents)
 
 /**
  * Derive a month's spend for [budget] from [transactions].
@@ -507,26 +534,30 @@ fun deriveBudgetSpend(
 ): BudgetSpend? {
     val spentByCategory = mutableMapOf<String, Long>()
     for (transaction in transactions.inMonth(budget.month)) {
-        val contribution = transaction.spendAmount
-        if (contribution == 0L) continue
-        spentByCategory[transaction.category] =
-            addExactOrNull(spentByCategory[transaction.category] ?: 0L, contribution)
+        val contribution = spendContribution(transaction.category, transaction.spendAmount)
+        if (contribution == null || contribution == 0L) continue
+        val key = categoryIdentity(transaction.category)
+        spentByCategory[key] =
+            addExactOrNull(spentByCategory[key] ?: 0L, contribution)
                 ?: return null
     }
     for (billPay in billPays) {
-        if (
-            billPay.budgetEffect != BillPayBudgetEffect.BUDGET_CATEGORY ||
-            monthOf(billPay.date) != budget.month
-        ) {
+        if (monthOf(billPay.date) != budget.month) {
             continue
         }
-        spentByCategory[billPay.category] =
-            addExactOrNull(spentByCategory[billPay.category] ?: 0L, billPay.amountUsdCents)
+        val key = categoryIdentity(billPay.category)
+        val total = try {
+            spendContribution(billPay.budgetEffect, billPay.amountUsdCents, billPay.feeUsdCents)
+        } catch (_: ArithmeticException) {
+            return null
+        } ?: continue
+        spentByCategory[key] =
+            addExactOrNull(spentByCategory[key] ?: 0L, total)
                 ?: return null
     }
 
     val categories = budget.categories.map { category ->
-        val spent = spentByCategory.remove(category.name) ?: 0L
+        val spent = spentByCategory.remove(categoryIdentity(category.name)) ?: 0L
         subtractExactOrNull(category.budgetCents, spent) ?: return null
         CategorySpend(
             name = category.name,

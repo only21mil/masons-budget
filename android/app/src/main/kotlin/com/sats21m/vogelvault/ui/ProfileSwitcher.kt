@@ -62,11 +62,16 @@ fun ProfileSwitcher(
     onAuthorizedSwitch: (FamilyMember) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    locked: Boolean = false,
 ) {
     val colors = LocalLedgerTheme.current.colors
     var expanded by remember(activeProfile) { mutableStateOf(false) }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { expanded = true }, modifier = Modifier.weight(1f, fill = false).height(48.dp)) {
+        TextButton(
+            onClick = { expanded = true },
+            enabled = !locked,
+            modifier = Modifier.weight(1f, fill = false).height(48.dp),
+        ) {
             Text(
                 activeProfile.displayName,
                 color = colors.foreground,
@@ -92,7 +97,7 @@ fun ProfileSwitcher(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
-            activeProfile.gatedSwitchTargets.forEach { target ->
+            (if (locked) listOf(activeProfile) else activeProfile.gatedSwitchTargets).forEach { target ->
                 LedgerMenuItem(
                     label = target.displayName,
                     enabled = target != activeProfile,

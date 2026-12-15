@@ -67,6 +67,58 @@ class RedesignFixtureParityTest {
     }
 
     @Test
+    fun `budget spend matches every shared budget money-out parity value`() {
+        val root = JsonParser.parseString(requireFixture("budget-moneyout-parity-cases.json").readText()).asJsonObject
+        val transactions = root.array("transactions").map { element ->
+            val row = element.asJsonObject
+            Transaction(
+                id = row.string("id"),
+                date = row.string("date"),
+                merchant = row.string("id"),
+                amount = row.string("amountCents").toLong(),
+                category = row.string("category"),
+                owner = row.owner("owner"),
+            )
+        }
+        val billPays = root.array("billPays").map { element ->
+            val row = element.asJsonObject
+            BtcBillPay(
+                id = row.string("id"),
+                date = row.string("date"),
+                merchant = row.string("id"),
+                category = row.string("category"),
+                budgetEffect = BillPayBudgetEffect.fromWireOrDefault(row.optionalString("budgetEffect")),
+                amountUsdCents = row.string("amountUsdCents").toLong(),
+                btcSpentSats = 1L,
+                feeUsdCents = row.string("feeUsdCents").toLong(),
+                platform = null,
+                note = null,
+                owner = row.owner("owner"),
+            )
+        }
+        val budgets = root.getAsJsonObject("budgets")
+        val adult = budgetFrom(budgets.getAsJsonObject("adult"))
+        val mason = budgetFrom(budgets.getAsJsonObject("mason"))
+        val expected = root.getAsJsonObject("expect")
+        val adultSpend = requireNotNull(deriveBudgetSpend(adult, transactions, billPays))
+        val masonSpend = requireNotNull(
+            deriveBudgetSpend(mason, transactions.filter { it.owner == FamilyMember.MASON }, emptyList()),
+        )
+        assertEquals(expected.string("adultTotalSpendCents").toLong(), adultSpend.totalSpend)
+        assertEquals(expected.string("adultUncategorisedCents").toLong(), adultSpend.uncategorisedCents)
+        assertEquals(expected.string("masonTotalSpendCents").toLong(), masonSpend.totalSpend)
+    }
+
+    private fun budgetFrom(value: JsonObject): Budget = Budget(
+        month = "2027-01",
+        categories = value.array("categories").map { element ->
+            val category = element.asJsonObject
+            BudgetCategory(category.string("name"), category.string("budgetCents").toLong(), 0L)
+        },
+        owner = value.owner("owner"),
+    )
+
+    @Test
     fun `category deletion matches the shared fixture after sibling integration`() {
         val fixture = requireFixture("budget-category-deletion-cases.json")
         val root = JsonParser.parseString(fixture.readText()).asJsonObject

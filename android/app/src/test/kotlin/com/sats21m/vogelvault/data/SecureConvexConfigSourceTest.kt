@@ -96,9 +96,9 @@ class SecureConvexConfigSourceTest {
         val restarted = reconstructedSource()
         val restored = restarted.currentBootstrap()
 
-        assertEquals(readToken, committed.readConfig.readTokenOrNull())
+        assertNull(committed.readConfig.readTokenOrNull())
         assertEquals(device, committed.deviceCredential)
-        assertEquals(readToken, restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertEquals(ReadReadiness.READY, restored.readConfig.readiness)
         assertEquals(device, restored.deviceCredential)
         assertFalse(committed.toString().contains(readToken))
@@ -139,14 +139,14 @@ class SecureConvexConfigSourceTest {
 
         source.clearDeviceCredential()
         var restored = reconstructedSource().currentBootstrap()
-        assertEquals(readToken, restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertNull(restored.deviceCredential)
 
         source.updateDeviceCredential(device)
         source.clear()
         restored = reconstructedSource().currentBootstrap()
         assertEquals(ReadReadiness.DISABLED, restored.readConfig.readiness)
-        assertEquals(device, restored.deviceCredential)
+        assertNull(restored.deviceCredential)
     }
 
     @Test
@@ -233,7 +233,7 @@ class SecureConvexConfigSourceTest {
         }
 
         val restored = reconstructedSource().currentBootstrap()
-        assertEquals(oldRead.readTokenOrNull(), restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertEquals(oldRead.deploymentUrl, restored.readConfig.deploymentUrl)
         assertEquals(oldDevice, restored.deviceCredential)
     }
@@ -260,8 +260,8 @@ class SecureConvexConfigSourceTest {
             ),
         )
 
-        assertEquals(ReadReadiness.DISABLED, source.current().readiness)
-        assertEquals(ReadReadiness.DISABLED, effective.current().readiness)
+        assertEquals(ReadReadiness.READY, source.current().readiness)
+        assertEquals(ReadReadiness.READY, effective.current().readiness)
         assertEquals(device, SecureConvexDeviceCredentialSource(source).currentDeviceCredential())
     }
 

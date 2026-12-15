@@ -51,8 +51,7 @@ fun deriveMoneyOutToday(
         if (
             activeProfile.ledgerOwner == transaction.owner.ledgerOwner &&
             transaction.date == day &&
-            !transaction.category.equals("Income", ignoreCase = true) &&
-            !transaction.category.equals("Credit Card Payment", ignoreCase = true)
+            !isExcludedFromSpend(transaction.category)
         ) {
             total = Math.addExact(total, transaction.spendAmount)
             sourceIds += transaction.id
@@ -65,8 +64,14 @@ fun deriveMoneyOutToday(
             billPay.date == day &&
             billPay.budgetEffect != BillPayBudgetEffect.CREDIT_CARD_PAYMENT
         ) {
-            total = Math.addExact(total, billPay.amountUsdCents)
-            total = Math.addExact(total, billPay.feeUsdCents)
+            total = Math.addExact(
+                total,
+                spendContribution(
+                    billPay.budgetEffect,
+                    billPay.amountUsdCents,
+                    billPay.feeUsdCents,
+                ) ?: 0L,
+            )
             sourceIds += billPay.id
         }
     }

@@ -1,6 +1,7 @@
 package com.sats21m.vogelvault.ui
 
 import com.sats21m.vogelvault.data.ConvexConfig
+import com.sats21m.vogelvault.data.ConvexFailure
 import com.sats21m.vogelvault.data.ConvexDeviceCredential
 import com.sats21m.vogelvault.data.ConvexDeviceCredentialSource
 import com.sats21m.vogelvault.data.ConvexDeviceMutationClient
@@ -119,6 +120,10 @@ class TodoDeviceMutationGatewayTest {
             "ENTITY_NOT_FOUND" to ConvexResult.Failed("task no longer exists"),
             "OWNER_MISMATCH" to ConvexResult.Failed("task owner was rejected"),
             "VALIDATION_FAILED" to ConvexResult.Failed("task was rejected as invalid"),
+            "INCONSISTENT_BTC_TUPLE" to ConvexResult.Failed(ConvexFailure.InconsistentBtcTuple),
+            "CATEGORY_NOT_IN_BUDGET" to ConvexResult.Failed(ConvexFailure.CategoryNotInBudget),
+            "ACCOUNT_NOT_FOUND" to ConvexResult.Failed(ConvexFailure.AccountNotFound),
+            "ACCOUNT_IMMUTABLE" to ConvexResult.Failed(ConvexFailure.AccountImmutable),
         )
         expected.forEach { (code, outcome) ->
             val secretServerText = "server detail for $code"

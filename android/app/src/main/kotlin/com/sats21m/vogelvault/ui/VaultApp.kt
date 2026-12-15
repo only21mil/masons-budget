@@ -225,7 +225,12 @@ fun VaultApp(
                                 state = state,
                                 refusal = refusal,
                                 profileSwitcher = {
-                                    ProfileSwitcher(state.activeProfile, requestProfileSwitchAuthentication, onSwitchProfile)
+                                    ProfileSwitcher(
+                                        activeProfile = state.activeProfile,
+                                        onAuthenticationRequired = requestProfileSwitchAuthentication,
+                                        onAuthorizedSwitch = onSwitchProfile,
+                                        locked = state.boundProfile?.isAdult == false,
+                                    )
                                 },
                                 current = current,
                                 onNavigate = navigateWithin,
@@ -521,6 +526,7 @@ internal fun VaultTopBar(
                 onAuthorizedSwitch = onAuthorizedSwitch,
                 modifier = Modifier.weight(1f),
                 compact = compact,
+                    locked = state.boundProfile?.isAdult == false,
             )
             com.sats21m.vogelvault.ui.components.SyncControl(
                 status = state.worstStatus,

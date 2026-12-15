@@ -59,6 +59,17 @@ class ConvexQueryFailureTest {
     }
 
     @Test
+    fun `read token invalid is structured and never becomes device unauthorized`() {
+        val result = queryWith(
+            response(
+                200,
+                """{"status":"error","errorData":{"code":"READ_TOKEN_INVALID","message":"re-enter"}}""",
+            ),
+        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.ReadTokenInvalid), result)
+    }
+
+    @Test
     fun `legacy failure input is classified and discarded`() {
         val secret = "caller accidentally supplied a private response body"
         val result = ConvexResult.Failed(secret)

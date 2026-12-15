@@ -35,6 +35,7 @@ val sharedDomainFixtureNames =
         "budget-plan-carry-cases.json",
         "todo-cases.json",
         "visibility-cases.json",
+        "budget-moneyout-parity-cases.json",
     )
 val repositoryRoot = rootProject.layout.projectDirectory.dir("..")
 val sharedDomainFixtures =

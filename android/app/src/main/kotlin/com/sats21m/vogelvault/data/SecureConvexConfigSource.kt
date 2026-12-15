@@ -72,10 +72,12 @@ internal class SecureConvexConfigSource internal constructor(
     /** Encrypt and atomically persist a complete configuration replacement. */
     fun update(next: ConvexConfig) =
         synchronized(lock) {
+            val preservedDeviceCredential = next.deviceCredential ?: readDeviceCredentialLocked()
             val editor = preferences.edit()
             putOrRemove(editor, KEY_DEPLOYMENT_URL, next.deploymentUrl)
             putOrRemove(editor, KEY_READ_TOKEN, next.readTokenOrNull())
             putOrRemove(editor, KEY_REMOTE_READ_ENABLED, next.remoteReadEnabled.toString())
+            writeDeviceCredential(editor, preservedDeviceCredential)
             if (!editor.commit()) throw IOException("encrypted Convex configuration was not persisted")
         }
 
@@ -87,7 +89,17 @@ internal class SecureConvexConfigSource internal constructor(
             val preservedDeviceCredential = deviceCredential ?: readDeviceCredentialLocked()
             val editor = preferences.edit()
             putOrRemove(editor, KEY_DEPLOYMENT_URL, readConfig.deploymentUrl)
-            putOrRemove(editor, KEY_READ_TOKEN, readConfig.readTokenOrNull())
+            // Wave 0 device enrollments are all-or-nothing. A legacy token is
+            // scrubbed in this same commit once the server returned a bound device.
+            putOrRemove(
+                editor,
+                KEY_READ_TOKEN,
+                if (deviceCredential != null || readConfig.deviceCredential != null) {
+                    null
+                } else {
+                    readConfig.readTokenOrNull()
+                },
+            )
             putOrRemove(editor, KEY_REMOTE_READ_ENABLED, readConfig.remoteReadEnabled.toString())
             if (deviceCredential != null) {
                 val profile = requireNotNull(deviceCredential.profile) {
@@ -108,7 +120,15 @@ internal class SecureConvexConfigSource internal constructor(
 
             val durable = readBootstrapLocked()
             if (
-                !durable.readConfig.hasSameCredentialAs(readConfig) ||
+                (!durable.readConfig.hasSameCredentialAs(readConfig) &&
+                    !(deviceCredential != null && durable.readConfig.deviceCredential == deviceCredential &&
+                        durable.readConfig.readTokenOrNull() == null &&
+                        durable.readConfig.deploymentUrl == readConfig.deploymentUrl &&
+                        durable.readConfig.remoteReadEnabled == readConfig.remoteReadEnabled) &&
+                    !(deviceCredential == null && durable.readConfig.deviceCredential == preservedDeviceCredential &&
+                        durable.readConfig.deploymentUrl == readConfig.deploymentUrl &&
+                        durable.readConfig.readTokenOrNull() == readConfig.readTokenOrNull() &&
+                        durable.readConfig.remoteReadEnabled == readConfig.remoteReadEnabled)) ||
                 durable.deviceCredential != preservedDeviceCredential
             ) {
                 throw IOException("encrypted Convex bootstrap failed durable readback")
@@ -155,6 +175,12 @@ internal class SecureConvexConfigSource internal constructor(
             clearReadConfigurationLocked()
         }
 
+    /** Removes only the legacy read token after a successful device-auth probe. */
+    internal fun removeReadToken() = synchronized(lock) {
+        val editor = preferences.edit().remove(KEY_READ_TOKEN)
+        if (!editor.commit()) throw IOException("encrypted read token could not be scrubbed")
+    }
+
     /**
      * Clears only the complete credential that produced a rejected request.
      *
@@ -180,6 +206,7 @@ internal class SecureConvexConfigSource internal constructor(
             ConvexConfig(
                 deploymentUrl = read(KEY_DEPLOYMENT_URL),
                 readToken = read(KEY_READ_TOKEN),
+                deviceCredential = readDeviceCredentialLocked(),
                 remoteReadEnabled =
                     read(KEY_REMOTE_READ_ENABLED)?.toBooleanStrictOrNull()
                         ?: throw GeneralSecurityException("invalid encrypted boolean"),
@@ -218,6 +245,10 @@ internal class SecureConvexConfigSource internal constructor(
         editor.remove(KEY_DEPLOYMENT_URL)
         editor.remove(KEY_READ_TOKEN)
         editor.remove(KEY_REMOTE_READ_ENABLED)
+        editor.remove(KEY_DEVICE_ID)
+        editor.remove(KEY_DEVICE_TOKEN)
+        editor.remove(KEY_DEVICE_PROFILE)
+        editor.remove(KEY_DEVICE_CAPABILITIES)
         if (!editor.commit()) {
             throw IOException("encrypted Convex configuration was not cleared")
         }
@@ -226,6 +257,7 @@ internal class SecureConvexConfigSource internal constructor(
     private fun ConvexConfig.hasSameCredentialAs(other: ConvexConfig): Boolean =
         deploymentUrl == other.deploymentUrl &&
             readTokenOrNull() == other.readTokenOrNull() &&
+            deviceCredential == other.deviceCredential &&
             remoteReadEnabled == other.remoteReadEnabled
 
     private fun putOrRemove(
@@ -238,6 +270,26 @@ internal class SecureConvexConfigSource internal constructor(
         } else {
             editor.putString(key, cipher.encrypt(key, value))
         }
+    }
+
+    private fun writeDeviceCredential(
+        editor: SharedPreferences.Editor,
+        credential: ConvexDeviceCredential?,
+    ) {
+        if (credential == null) {
+            editor.remove(KEY_DEVICE_ID)
+            editor.remove(KEY_DEVICE_TOKEN)
+            editor.remove(KEY_DEVICE_PROFILE)
+            editor.remove(KEY_DEVICE_CAPABILITIES)
+            return
+        }
+        val profile = requireNotNull(credential.profile) {
+            "device credential must include its server-bound profile"
+        }
+        putOrRemove(editor, KEY_DEVICE_ID, credential.deviceId)
+        putOrRemove(editor, KEY_DEVICE_TOKEN, credential.deviceToken)
+        putOrRemove(editor, KEY_DEVICE_PROFILE, profile.key)
+        putOrRemove(editor, KEY_DEVICE_CAPABILITIES, credential.capabilities.sorted().joinToString(","))
     }
 
     private companion object {

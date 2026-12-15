@@ -45,7 +45,7 @@ import com.sats21m.vogelvault.ui.VaultViewModel
 import com.sats21m.vogelvault.ui.deviceAuthenticationPromptInfo
 import com.sats21m.vogelvault.ui.purgeExportedCsvFiles
 import com.sats21m.vogelvault.ui.requiresOnboarding
-import com.sats21m.vogelvault.ui.refreshMarketQuotesPeriodically
+import com.sats21m.vogelvault.ui.pollOwnerRevisionsPeriodically
 import com.sats21m.vogelvault.ui.theme.LedgerPalettes
 import com.sats21m.vogelvault.ui.theme.LedgerTheme
 import com.sats21m.vogelvault.ui.theme.LedgerTreatment
@@ -124,7 +124,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
         model = ViewModelProvider(this, app.viewModelFactory)[VaultViewModel::class.java]
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                refreshMarketQuotesPeriodically(refresh = model::refreshActiveProfile)
+                pollOwnerRevisionsPeriodically(poll = { model.pollOwnerRevisionsAndRefresh() })
             }
         }
         authenticationCoordinator = VaultAuthenticationCoordinator(

@@ -133,7 +133,7 @@ internal class ConvexDeviceMutationClient(
             }
             else -> null
         } ?: return ConvexResult.Failed("convex rejection")
-        return when (data.string("code")) {
+        return when (data.string("code")?.uppercase()) {
             "DEVICE_UNAUTHORIZED" -> ConvexResult.Unauthorized
             "PROFILE_BINDING_REQUIRED" -> ConvexResult.Failed(DEVICE_PROFILE_BINDING_REQUIRED_REASON)
             "REVISION_REQUIRED" -> ConvexResult.Failed(DEVICE_REVISION_REQUIRED_REASON)
@@ -143,6 +143,10 @@ internal class ConvexDeviceMutationClient(
             "PLAN_EXISTS" -> ConvexResult.Failed(DEVICE_PLAN_EXISTS_REASON)
             "OWNER_MISMATCH", "OWNER_SOURCE_MISMATCH" -> ConvexResult.Failed("task owner was rejected")
             "VALIDATION_FAILED" -> ConvexResult.Failed("task was rejected as invalid")
+            "INCONSISTENT_BTC_TUPLE" -> ConvexResult.Failed(ConvexFailure.InconsistentBtcTuple)
+            "CATEGORY_NOT_IN_BUDGET" -> ConvexResult.Failed(ConvexFailure.CategoryNotInBudget)
+            "ACCOUNT_NOT_FOUND" -> ConvexResult.Failed(ConvexFailure.AccountNotFound)
+            "ACCOUNT_IMMUTABLE" -> ConvexResult.Failed(ConvexFailure.AccountImmutable)
             else -> ConvexResult.Failed("convex rejection")
         }
     }

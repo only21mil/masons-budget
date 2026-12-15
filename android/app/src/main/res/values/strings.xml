@@ -11,6 +11,8 @@
     <string name="convex_row_failure_not_configured_detail">%1$s could not refresh. Connect this phone in Settings before trying again.</string>
     <string name="convex_row_failure_transport_title">Could not reach household sync</string>
     <string name="convex_row_failure_transport_detail">%1$s could not refresh. Check the network connection and retry. Other available data remains visible.</string>
+    <string name="convex_row_failure_off_tailnet_title">Connect Tailscale to sync</string>
+    <string name="convex_row_failure_off_tailnet_detail">Connect Tailscale to sync — viewing last saved snapshot (saved %1$s). Open Tailscale.</string>
     <string name="convex_row_failure_http_title">Household sync failed</string>
     <string name="convex_row_failure_http_detail">%1$s could not refresh because the service returned an error. Other available data remains visible. Retry or report the problem.</string>
     <string name="convex_row_failure_deployment_misconfigured_title">Household sync needs attention</string>

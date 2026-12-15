@@ -38,13 +38,20 @@ class BootstrapQueryCompositionTest {
             "bootstrap-query-${UUID.randomUUID()}",
             Context.MODE_PRIVATE,
         )
-        val claimPoster = SingleUseClaimPoster(READ_TOKEN)
+        val claimedDevice = ConvexDeviceCredential(
+            Base64.encodeToString(ByteArray(16) { (it + 1).toByte() }, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+            Base64.encodeToString(ByteArray(32) { (it + 17).toByte() }, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+        )
+        val claimPoster = SingleUseClaimPoster(claimedDevice)
         val storedDuringClaim = SecureConvexConfigSource(preferences, SyntheticConfigCipher)
         val effectiveDuringClaim = MutableConvexConfigSource(ConvexConfig())
         val bootstrap = ConvexReadBootstrapRepository(
             stored = storedDuringClaim,
             effective = effectiveDuringClaim,
-            client = ConvexReadBootstrapClient(claimPoster),
+            client = ConvexReadBootstrapClient(
+                claimPoster,
+                ReadBootstrapDeviceCredentialGenerator { claimedDevice },
+            ),
         )
 
         assertEquals(ReadBootstrapStatus.CONNECTED, bootstrap.connect(BOOTSTRAP_BUNDLE))
@@ -61,7 +68,6 @@ class BootstrapQueryCompositionTest {
         val rows = RowQueryRepositories.convex(applicationConfig, queryPoster)
         val finance = FinanceQueryRepositories.convex(applicationConfig, queryPoster)
 
-        val counts = assertIs<ConvexResult.Ok<RowCounts>>(rows.rowCounts()).value
         val bitcoin = assertIs<ConvexResult.Ok<RowSnapshot<BtcBalanceDocumentRow>>>(
             rows.listBtcBalanceDocuments(FamilyMember.VICTOR, RowVisibilityScope.NET_WORTH),
         ).value
@@ -72,7 +78,6 @@ class BootstrapQueryCompositionTest {
             finance.getMarketQuoteSnapshot(),
         ).value
 
-        assertEquals(12, counts.transactions)
         assertEquals(100_000_000L, bitcoin.rows.single().totals.sats)
         assertEquals(25_000_000L, retirement.document?.retirementTotalCents)
         assertEquals(
@@ -82,7 +87,6 @@ class BootstrapQueryCompositionTest {
 
         assertEquals(
             listOf(
-                "tables:rowCounts",
                 "tables:listBtcBalanceDocuments",
                 "tables:getFinanceDocument",
                 "marketQuotes:getSnapshot",
@@ -91,19 +95,16 @@ class BootstrapQueryCompositionTest {
         )
         queryPoster.bodies.forEach { body ->
             val request = Json.parseToJsonElement(body).jsonObject
-            assertEquals(
-                READ_TOKEN,
-                request["args"]!!.jsonObject["token"]!!.jsonPrimitive.content,
-            )
+            assertEquals(claimedDevice.deviceId, request["args"]!!.jsonObject["deviceId"]!!.jsonPrimitive.content)
+            assertEquals(claimedDevice.deviceToken, request["args"]!!.jsonObject["deviceToken"]!!.jsonPrimitive.content)
             assertEquals("convex_encoded_json", request["format"]!!.jsonPrimitive.content)
         }
         assertEquals(1, claimPoster.calls, "application reconstruction must not claim again")
         assertTrue(queryPoster.paths.none { it == "dataFiles:claimAndroidReadBootstrap" })
-        assertFalse(preferences.all.values.any { it.toString().contains(READ_TOKEN) })
+        assertTrue(preferences.all.values.none { it.toString().contains(claimedDevice.deviceToken) })
     }
 
     private companion object {
-        const val READ_TOKEN = "test_read_token_xxxxxxxxxxxxxxxxxxxxxxxxxxx"
         const val PAIR_ID = "android-read-bootstrapquerytest"
         const val PROOF = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         const val BOOTSTRAP_BUNDLE = "$PAIR_ID.$PROOF"
@@ -111,7 +112,7 @@ class BootstrapQueryCompositionTest {
 }
 
 private class SingleUseClaimPoster(
-    private val token: String,
+    private val device: ConvexDeviceCredential,
 ) : ReadBootstrapPoster {
     var calls: Int = 0
         private set
@@ -122,7 +123,7 @@ private class SingleUseClaimPoster(
         check(path == "dataFiles:claimAndroidReadBootstrap")
         return ReadBootstrapHttpResponse(
             200,
-            """{"status":"success","value":{"ok":true,"readToken":"$token","pairedAt":1800000000000,"capabilities":[]}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1800000000000,"deviceId":"${device.deviceId}","capabilities":[],"profile":"victor"}}""",
         )
     }
 }

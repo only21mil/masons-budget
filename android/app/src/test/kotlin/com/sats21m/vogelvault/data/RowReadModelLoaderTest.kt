@@ -417,7 +417,7 @@ class RowReadModelLoaderTest {
             ConvexResult.Disabled to RowReadFailure.DISABLED,
             ConvexResult.NotConfigured to RowReadFailure.NOT_CONFIGURED,
             ConvexResult.Failed(ConvexFailure.Transport) to
-                RowReadFailure.TRANSPORT,
+                RowReadFailure.OFF_TAILNET,
             ConvexResult.Failed(ConvexFailure.Http(503)) to RowReadFailure.HTTP,
             ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured) to
                 RowReadFailure.DEPLOYMENT_MISCONFIGURED,
@@ -498,7 +498,7 @@ class RowReadModelLoaderTest {
 
         assertTrue(
             messages.any {
-                "projection=transactions" in it && "cause=TRANSPORT" in it
+                "projection=transactions" in it && "cause=OFF_TAILNET" in it
             },
         )
         assertTrue(messages.none { "IOException" in it })
@@ -526,8 +526,8 @@ class RowReadModelLoaderTest {
                 ),
             ConvexResult.Failed(ConvexFailure.Transport) to
                 Pair(
-                    R.string.convex_row_failure_transport_title,
-                    R.string.convex_row_failure_transport_detail,
+                    R.string.convex_row_failure_off_tailnet_title,
+                    R.string.convex_row_failure_off_tailnet_detail,
                 ),
             ConvexResult.Failed(ConvexFailure.Http(503)) to
                 Pair(

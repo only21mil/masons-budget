@@ -61,13 +61,13 @@ class VaultWriteEditorsTest {
                 source = "Strike",
                 sats = "123456",
                 priceUsd = "117000.25",
-                purchaseUsd = "121.99",
+                purchaseUsd = "144.44",
             ),
         )
 
         assertEquals(123_456L, result.request.sats)
         assertEquals(11_700_025L, result.request.priceUsdCents)
-        assertEquals(12_199L, result.request.usdCents)
+        assertEquals(14_444L, result.request.usdCents)
         assertEquals(0L, result.request.feeUsdCents)
     }
 

@@ -447,6 +447,7 @@ internal data class BtcBuyInput(
     val loggedBy: String? = null,
     val archimedesRequestId: String? = null,
     val owner: FamilyMember? = null,
+    val accountKey: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "bitcoin buy id must not be blank" }
@@ -469,6 +470,7 @@ internal data class BtcBuyInput(
         loggedBy?.let { put("loggedBy", JsonPrimitive(it)) }
         archimedesRequestId?.let { put("archimedesRequestId", JsonPrimitive(it)) }
         owner?.let { put("owner", JsonPrimitive(it.key)) }
+        accountKey?.let { put("accountKey", JsonPrimitive(it)) }
     }.let(::JsonObject)
 }
 

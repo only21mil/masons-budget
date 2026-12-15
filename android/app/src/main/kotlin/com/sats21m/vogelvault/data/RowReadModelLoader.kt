@@ -29,9 +29,12 @@ enum class RowReadFailure(
     DISABLED("disabled"),
     NOT_CONFIGURED("not_configured"),
     TRANSPORT("transport"),
+    OFF_TAILNET("off_tailnet"),
     HTTP("http"),
     DEPLOYMENT_MISCONFIGURED("deployment_misconfigured"),
+    READ_TOKEN_INVALID("read_token_invalid"),
     SERVER_REJECTED("server_rejected"),
+    VIEWER_NOT_ALLOWED("viewer_not_allowed"),
     MALFORMED_PAYLOAD("malformed_payload"),
     ;
 
@@ -409,13 +412,22 @@ internal fun ConvexResult<*>.toRowReadFailure(): RowReadFailure =
         ConvexResult.Disabled -> RowReadFailure.DISABLED
         ConvexResult.NotConfigured -> RowReadFailure.NOT_CONFIGURED
         is ConvexResult.Failed -> when (failure) {
-            ConvexFailure.Transport -> RowReadFailure.TRANSPORT
+            ConvexFailure.Transport -> RowReadFailure.OFF_TAILNET
             is ConvexFailure.Http -> RowReadFailure.HTTP
             ConvexFailure.DeploymentMisconfigured -> RowReadFailure.DEPLOYMENT_MISCONFIGURED
+            ConvexFailure.ReadTokenInvalid -> RowReadFailure.READ_TOKEN_INVALID
             is ConvexFailure.ServerRejected -> RowReadFailure.SERVER_REJECTED
             ConvexFailure.MalformedResponse,
             ConvexFailure.InvalidResponse,
             -> RowReadFailure.MALFORMED_PAYLOAD
+            ConvexFailure.ProfileBindingRequired -> RowReadFailure.SERVER_REJECTED
+            ConvexFailure.ViewerNotAllowed -> RowReadFailure.VIEWER_NOT_ALLOWED
+            ConvexFailure.Forbidden -> RowReadFailure.SERVER_REJECTED
+            ConvexFailure.AccountImmutable,
+            ConvexFailure.AccountNotFound,
+            ConvexFailure.CategoryNotInBudget,
+            ConvexFailure.InconsistentBtcTuple,
+            -> RowReadFailure.SERVER_REJECTED
         }
         is ConvexResult.Ok,
         ConvexResult.Missing,

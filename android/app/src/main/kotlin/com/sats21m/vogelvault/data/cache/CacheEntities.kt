@@ -46,6 +46,19 @@ class CacheTypeConverters {
         }
 }
 
+/** Atomic read-model commit marker. Rows are visible only after this record exists. */
+@Entity(
+    tableName = "cache_generations",
+    primaryKeys = ["id"],
+    indices = [Index(value = ["viewer_key", "credential_epoch", "committed_at_ms"])],
+)
+data class CacheGeneration(
+    val id: Long,
+    @ColumnInfo(name = "viewer_key") val viewerKey: String,
+    @ColumnInfo(name = "credential_epoch") val credentialEpoch: Long,
+    @ColumnInfo(name = "committed_at_ms") val committedAtMs: Long,
+)
+
 /**
  * One fetch of one logical Convex query.
  *

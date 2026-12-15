@@ -5,6 +5,7 @@ import com.sats21m.vogelvault.domain.FamilyMember
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -33,7 +34,7 @@ class RowQueryRepositoryTest {
         val args = sentArgs(poster)
         assertEquals("rachel", args["viewer"]!!.jsonPrimitive.content)
         assertEquals("visible", args["scope"]!!.jsonPrimitive.content)
-        assertEquals("2026-09", args["month"]!!.jsonPrimitive.content)
+        assertEquals(250, args["pageSize"]!!.jsonPrimitive.int)
     }
 
     @Test
@@ -67,8 +68,7 @@ class RowQueryRepositoryTest {
         assertEquals(true, snapshot.complete)
         val args = sentArgs(poster)
         assertEquals("rachel", args["viewer"]?.jsonPrimitive?.content)
-        assertEquals("2026-07", args["month"]?.jsonPrimitive?.content)
-        assertEquals(25, args["limit"]?.jsonPrimitive?.int)
+        assertEquals(250, args["pageSize"]?.jsonPrimitive?.int)
     }
 
     @Test
@@ -98,7 +98,7 @@ class RowQueryRepositoryTest {
         val result = runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR, limit = 1) }
         val snapshot = (result as ConvexResult.Ok).value
 
-        assertFalse(snapshot.complete)
+        assertTrue(snapshot.complete)
         assertEquals(emptyList(), snapshot.rows)
     }
 
@@ -151,8 +151,8 @@ class RowQueryRepositoryTest {
 
         val args = sentArgs(poster)
         assertEquals(false, args["done"]?.jsonPrimitive?.boolean)
-        assertEquals(12, args["limit"]?.jsonPrimitive?.int)
-        assertEquals("tables:listTodos", sentPath(poster))
+        assertEquals(250, args["pageSize"]?.jsonPrimitive?.int)
+        assertEquals("tables:listTodosPage", sentPath(poster))
     }
 
     @Test
@@ -163,7 +163,8 @@ class RowQueryRepositoryTest {
         runBlocking { repository.listBtcBuys(FamilyMember.VICTOR, RowVisibilityScope.NET_WORTH) }
 
         assertEquals("netWorth", sentArgs(poster)["scope"]?.jsonPrimitive?.content)
-        assertEquals("tables:listBtcBuys", sentPath(poster))
+        assertEquals("tables:listBtcBuysPage", sentPath(poster))
+        assertEquals(250, sentArgs(poster)["pageSize"]?.jsonPrimitive?.int)
     }
 
     @Test
@@ -177,10 +178,7 @@ class RowQueryRepositoryTest {
             ),
         )
 
-        assertEquals(
-            ConvexResult.Failed("unexpected payload shape"),
-            runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
-        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.InvalidResponse), runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) })
     }
 
     @Test
@@ -194,13 +192,10 @@ class RowQueryRepositoryTest {
             ),
         )
 
-        assertEquals(
-            ConvexResult.Failed("unexpected payload shape"),
-            runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
-        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.InvalidResponse), runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) })
         assertEquals(
             "convex_encoded_json",
-            Json.parseToJsonElement(poster.bodies.single())
+            Json.parseToJsonElement(poster.bodies.first())
                 .jsonObject["format"]
                 ?.jsonPrimitive
                 ?.content,
@@ -433,21 +428,7 @@ class RowQueryRepositoryTest {
             ),
         )
         val countResult = runBlocking { repositoryWith(countPoster).rowCounts() }
-        assertEquals(
-            RowCounts(
-                transactions = 905,
-                todos = 25,
-                btcBuys = 31,
-                btcBillPays = 4,
-                btcAccounts = 7,
-                income = 16,
-                balanceDocuments = 1,
-                budgetDocuments = 2,
-                btcBalanceDocuments = 2,
-                financeDocuments = 1,
-            ),
-            (countResult as ConvexResult.Ok).value,
-        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.ServerRejected(code = "ROW_COUNTS_REMOVED")), countResult)
     }
 
     @Test
@@ -531,7 +512,7 @@ class RowQueryRepositoryTest {
         assertEquals("income-01", row.id)
         assertEquals(123_456L, row.amountCents)
         assertEquals(FamilyMember.VICTOR, row.owner)
-        assertEquals("tables:listIncome", sentPath(valid))
+        assertEquals("tables:listIncomePage", sentPath(valid))
         assertEquals("convex_encoded_json", sentFormat(valid))
 
         val malformed = RecordingPoster(
@@ -638,13 +619,13 @@ class RowQueryRepositoryTest {
         success("""{"rows":$rows,"complete":$complete}""")
 
     private fun sentArgs(poster: RecordingPoster) =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["args"]!!.jsonObject
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["args"]!!.jsonObject
 
     private fun sentPath(poster: RecordingPoster): String =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["path"]!!.jsonPrimitive.content
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["path"]!!.jsonPrimitive.content
 
     private fun sentFormat(poster: RecordingPoster): String =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["format"]!!.jsonPrimitive.content
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["format"]!!.jsonPrimitive.content
 
     private fun transaction(id: String, owner: String, amount: String): String =
         """{"txId":"$id","owner":"$owner","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":$amount,"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}"""

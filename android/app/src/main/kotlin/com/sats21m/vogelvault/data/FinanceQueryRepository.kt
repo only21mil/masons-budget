@@ -32,6 +32,7 @@ class RecoveringFinanceReadSource(
     private val remoteForConfig: (ConvexConfig) -> FinanceQueryRepository,
     private val configSource: ConvexConfigSource,
     private val onUnauthorized: (ConvexConfig) -> Boolean = { false },
+    private val onReadTokenInvalid: (ConvexConfig) -> Boolean = { false },
 ) : FinanceReadSource {
     constructor(
         remote: FinanceQueryRepository,
@@ -53,8 +54,11 @@ class RecoveringFinanceReadSource(
         val remote = remoteForConfig(requestConfig)
         val finance = remote.getFinanceDocument(viewer, RowVisibilityScope.NET_WORTH)
         val quotes = remote.getMarketQuoteSnapshot()
-        val unauthorized = finance === ConvexResult.Unauthorized || quotes === ConvexResult.Unauthorized
-        val recoveredHere = unauthorized && onUnauthorized(requestConfig)
+        val readTokenInvalid = listOf(finance, quotes).any {
+            it is ConvexResult.Failed && it.failure == ConvexFailure.ReadTokenInvalid
+        }
+        val unauthorized = finance === ConvexResult.Unauthorized || quotes === ConvexResult.Unauthorized || readTokenInvalid
+        val recoveredHere = if (readTokenInvalid) onReadTokenInvalid(requestConfig) else if (unauthorized) onUnauthorized(requestConfig) else false
         val currentConfig = configSource.current()
         val recoveredConcurrently =
             unauthorized &&

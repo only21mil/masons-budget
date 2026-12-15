@@ -43,6 +43,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Application-owned identity leases for drafts awaiting a definitive server
@@ -216,6 +219,20 @@ open class VaultApplication : Application() {
         btcBillPayDraftIds
         btcTransferDraftIds
         todoDraftIds
+        applicationScope.launch(Dispatchers.IO) { scrubLegacyReadTokenIfPaired() }
+    }
+
+    private suspend fun scrubLegacyReadTokenIfPaired() {
+        val stored = storedConvexConfigSource.current()
+        val credential = stored.deviceCredential ?: return
+        if (!stored.hasReadToken || credential.profile == null) return
+        val probe = RowQueryRepositories.convex(convexConfigSource).probeOwnerRevisions(credential.profile)
+        if (probe is ConvexResult.Ok) {
+            synchronized(convexConfigLock) {
+                storedConvexConfigSource.removeReadToken()
+                convexConfigSource.update(storedConvexConfigSource.current())
+            }
+        }
     }
 
     /**
@@ -295,6 +312,10 @@ open class VaultApplication : Application() {
         VaultDatabase.create(this)
     }
 
+    private val ledgerMutex = Mutex()
+    private val credentialEpochCounter = AtomicLong(0L)
+    internal val credentialEpoch: Long get() = credentialEpochCounter.get()
+
     /**
      * Destroys the plaintext Room mirror of the household ledger.
      *
@@ -309,14 +330,19 @@ open class VaultApplication : Application() {
      * exactly the state this purge exists to prevent.
      */
     internal open suspend fun purgeLedgerCache() {
-        withContext(Dispatchers.IO) {
-            database.clearAllTables()
+        ledgerMutex.withLock {
+            withContext(Dispatchers.IO) {
+                database.clearAllTables()
+            }
         }
     }
 
     /** Process-owned, fire-and-forget entry point for [purgeLedgerCache]. */
     internal open fun launchLedgerCachePurge() {
-        applicationScope.launch { purgeLedgerCache() }
+        credentialEpochCounter.incrementAndGet()
+        applicationScope.launch {
+            purgeLedgerCache()
+        }
     }
 
     private val convexConfigLock = Any()
@@ -359,7 +385,10 @@ open class VaultApplication : Application() {
         readBootstrapRepository.connect(
             bundledPair = bundledReadBootstrapPair(),
             requestTodoWrite = bundledReadBootstrapRequestsTodoWrite(),
-        )
+        ).also { status -> if (status == ReadBootstrapStatus.CONNECTED) credentialEpochCounter.incrementAndGet() }
+
+    internal open fun boundProfile(): FamilyMember? =
+        synchronized(convexConfigLock) { storedConvexConfigSource.currentDeviceCredential()?.profile }
 
     private val rowDataSource: CachedRowDataSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         CachedRowDataSource(
@@ -367,6 +396,8 @@ open class VaultApplication : Application() {
             dao = database.cacheDao(),
             configSource = convexConfigSource,
             onUnauthorized = ::recoverRejectedConvexConfig,
+            onReadTokenInvalid = ::recoverRejectedReadToken,
+            credentialEpoch = { credentialEpoch },
         )
     }
 
@@ -495,9 +526,11 @@ open class VaultApplication : Application() {
                         remoteForConfig = { config -> FinanceQueryRepositories.convex(config) },
                         configSource = convexConfigSource,
                         onUnauthorized = ::recoverRejectedConvexConfig,
+                        onReadTokenInvalid = ::recoverRejectedReadToken,
                     ),
                     effectiveReadReady = effectiveReadReady,
                     enableRemote = ::enableRemoteRows,
+                    boundProfileProvider = ::boundProfile,
                 ) as T
             }
         }
@@ -507,11 +540,13 @@ open class VaultApplication : Application() {
             ConvexConfig(
                 deploymentUrl = PRODUCTION_DEPLOYMENT,
                 readToken = readToken,
+                deviceCredential = storedConvexConfigSource.currentDeviceCredential(),
                 remoteReadEnabled = true,
             )
         synchronized(convexConfigLock) {
             storedConvexConfigSource.update(next)
             convexConfigSource.update(next)
+            credentialEpochCounter.incrementAndGet()
         }
     }
 
@@ -551,6 +586,21 @@ open class VaultApplication : Application() {
             // a credential the server rejects must not keep rendering its data.
             launchLedgerCachePurge()
         }
+
+    private fun recoverRejectedReadToken(rejected: ConvexConfig): Boolean =
+        synchronized(convexConfigLock) {
+            if (!rejected.hasReadToken) return@synchronized false
+            try {
+                val current = storedConvexConfigSource.current()
+                if (!current.hasSameReadConfigurationAs(rejected)) return@synchronized false
+                storedConvexConfigSource.removeReadToken()
+                convexConfigSource.update(storedConvexConfigSource.current())
+                launchLedgerCachePurge()
+                true
+            } catch (_: IOException) {
+                false
+            }
+        }
 }
 
 // Public routing configuration, not a credential.
@@ -578,6 +628,16 @@ internal fun recoverRejectedStoredConvexConfig(
     stored: SecureConvexConfigSource,
     effective: MutableConvexConfigSource,
 ): Boolean {
+    if (rejected.usesDeviceRead) {
+        return try {
+            if (!stored.current().hasSameCredentialAs(rejected)) return false
+            stored.clearDeviceCredential()
+            effective.update(stored.current())
+            false
+        } catch (_: IOException) {
+            false
+        }
+    }
     val cleared =
         try {
             stored.clearIfCurrent(rejected)
@@ -647,6 +707,7 @@ internal fun resetStoredConvexBootstrap(
 internal fun ConvexConfig.hasSameCredentialAs(other: ConvexConfig): Boolean =
     deploymentUrl == other.deploymentUrl &&
         readTokenOrNull() == other.readTokenOrNull() &&
+        deviceCredential == other.deviceCredential &&
         remoteReadEnabled == other.remoteReadEnabled
 
 internal fun writeConvexConfig(): ConvexConfig =

@@ -271,6 +271,7 @@ dependencies {
     val roomVersion = "2.7.2"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+    implementation("net.zetetic:sqlcipher-android:4.6.1")
     ksp("androidx.room:room-compiler:$roomVersion")
 
     // B3's strict Convex row decoder uses JsonElement so tagged int64 values can
@@ -311,6 +312,7 @@ val sharedAppTestFixtures =
     objects.fileCollection().from(
         repositoryRoot.file("shared/domain/fixtures/finance-market-cases.json"),
         repositoryRoot.file("shared/domain/fixtures/payment-source-cases.json"),
+        repositoryRoot.file("shared/domain/fixtures/btc-tuple-cases.json"),
         repositoryRoot.dir("shared/domain/fixtures/convex-wire-golden"),
     )
 

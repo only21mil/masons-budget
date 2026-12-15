@@ -175,6 +175,10 @@ internal sealed class ConvexQuery(val path: String) {
         override fun arguments(): JsonObject = JsonObject(emptyMap())
     }
 
+    data class GetOwnerRevisions(val viewer: FamilyMember) : ConvexQuery("tables:getOwnerRevisions") {
+        override fun arguments(): JsonObject = jsonArguments("viewer" to JsonPrimitive(viewer.key))
+    }
+
     private companion object {
         val MONTH = Regex("\\d{4}-(0[1-9]|1[0-2])")
         const val PUBLIC_SNAPSHOT_HARD_MAX = 2_000
@@ -210,6 +214,69 @@ internal sealed class ConvexQuery(val path: String) {
 
         fun jsonArguments(vararg entries: Pair<String, JsonElement>): JsonObject =
             JsonObject(linkedMapOf(*entries))
+    }
+}
+
+/** Cursor-paged public row query. The server validates pageSize and cursor. */
+internal sealed class ConvexPagedQuery(
+    path: String,
+    val viewer: FamilyMember,
+    val owner: FamilyMember,
+    val cursor: String?,
+    val pageSize: Int,
+) : ConvexQuery(path) {
+    init {
+        require(pageSize in 1..500) { "pageSize must be between 1 and 500" }
+    }
+
+    protected fun pagedArguments(vararg extra: Pair<String, JsonElement>): JsonObject =
+        JsonObject(buildMap {
+            put("viewer", JsonPrimitive(viewer.key))
+            put("owner", JsonPrimitive(owner.key))
+            put("cursor", cursor?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+            put("pageSize", JsonPrimitive(pageSize))
+            extra.forEach { (key, value) -> put(key, value) }
+        })
+
+    data class Transactions(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listTransactionsPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments()
+    }
+    data class Income(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listIncomePage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments()
+    }
+    data class Todos(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val doneValue: Boolean,
+        val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listTodosPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments("done" to JsonPrimitive(doneValue))
+    }
+    data class BtcBuys(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val scope: RowVisibilityScope,
+        val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listBtcBuysPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments("scope" to JsonPrimitive(scope.wireValue))
+    }
+    data class BtcBillPays(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val scope: RowVisibilityScope,
+        val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listBtcBillPaysPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments("scope" to JsonPrimitive(scope.wireValue))
+    }
+    data class BtcTransfers(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val scope: RowVisibilityScope,
+        val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listBtcTransfersPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments("scope" to JsonPrimitive(scope.wireValue))
+    }
+    data class BtcAccounts(
+        val forViewer: FamilyMember, val forOwner: FamilyMember, val scope: RowVisibilityScope,
+        val pageCursor: String?, val size: Int,
+    ) : ConvexPagedQuery("tables:listBtcAccountsPage", forViewer, forOwner, pageCursor, size) {
+        override fun arguments(): JsonObject = pagedArguments("scope" to JsonPrimitive(scope.wireValue))
     }
 }
 

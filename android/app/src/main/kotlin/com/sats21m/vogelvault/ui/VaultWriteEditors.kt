@@ -56,6 +56,8 @@ import com.sats21m.vogelvault.data.ConvexResult
 import com.sats21m.vogelvault.data.convexWriteFailureMessage
 import com.sats21m.vogelvault.data.ConvexValue
 import com.sats21m.vogelvault.data.LinkedIncomeInput
+import com.sats21m.vogelvault.data.btcTupleConsistent
+import com.sats21m.vogelvault.data.BTC_BUY_TUPLE_TOLERANCE_BPS
 import com.sats21m.vogelvault.domain.BudgetHealth
 import com.sats21m.vogelvault.domain.Budget
 import com.sats21m.vogelvault.domain.BudgetHealthStatus
@@ -115,6 +117,7 @@ data class BtcBuyWriteRequest(
     val priceUsdCents: Long,
     val usdCents: Long,
     val feeUsdCents: Long = 0L,
+    val bitcoinAccountKey: String? = null,
 ) {
     init {
         require(id.isNotBlank())
@@ -124,6 +127,9 @@ data class BtcBuyWriteRequest(
         require(priceUsdCents > 0L)
         require(usdCents > 0L)
         require(feeUsdCents >= 0L)
+        require(btcTupleConsistent(sats, priceUsdCents, usdCents, BTC_BUY_TUPLE_TOLERANCE_BPS)) {
+            "Sats, price and dollars don't agree."
+        }
     }
 }
 
@@ -369,6 +375,7 @@ internal fun btcBuyWriteRequest(
     sats: String,
     priceUsd: String,
     purchaseUsd: String,
+    feeUsd: String = "0",
 ): WriteDraftResult<BtcBuyWriteRequest> {
     val normalizedDate =
         try {
@@ -384,6 +391,8 @@ internal fun btcBuyWriteRequest(
         ?: return WriteDraftResult.Invalid("Price must be positive with at most two decimal places.")
     val purchaseCents = Money.exactPositiveMinorUnitsOrNull(purchaseUsd, 2, allowZero = false)
         ?: return WriteDraftResult.Invalid("Purchase amount must be positive with at most two decimal places.")
+    val feeCents = Money.exactPositiveMinorUnitsOrNull(feeUsd, 2, allowZero = true)
+        ?: return WriteDraftResult.Invalid("Fee must be zero or a nonnegative amount with at most two decimal places.")
     return WriteDraftResult.Valid(
         BtcBuyWriteRequest(
             id = id,
@@ -393,6 +402,7 @@ internal fun btcBuyWriteRequest(
             sats = exactSats,
             priceUsdCents = priceCents,
             usdCents = purchaseCents,
+            feeUsdCents = feeCents,
         ),
     )
 }
@@ -689,6 +699,7 @@ internal fun launchBtcBuySave(
                 usdCents = request.usdCents,
                 feeUsdCents = request.feeUsdCents,
                 owner = request.owner.ledgerOwner,
+                    accountKey = request.bitcoinAccountKey,
             ),
             sourceFile = sourceFile,
         ),

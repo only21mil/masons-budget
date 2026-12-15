@@ -29,6 +29,38 @@ data class SnapshotWriteResult(
 @Dao
 abstract class VaultCacheDao {
     @Query(
+        "SELECT * FROM cache_generations WHERE viewer_key = :viewerKey AND credential_epoch = :credentialEpoch " +
+            "ORDER BY committed_at_ms DESC, id DESC LIMIT 1",
+    )
+    abstract fun observeLatestGeneration(
+        viewerKey: String,
+        credentialEpoch: Long,
+    ): Flow<CacheGeneration?>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    abstract suspend fun insertCacheGeneration(generation: CacheGeneration)
+
+    @Query("SELECT COALESCE(MAX(id), 0) + 1 FROM cache_generations")
+    abstract suspend fun nextCacheGeneration(): Long
+
+    @Query("DELETE FROM cache_generations WHERE viewer_key = :viewerKey AND credential_epoch <> :credentialEpoch")
+    abstract suspend fun deleteOtherCredentialGenerations(viewerKey: String, credentialEpoch: Long): Int
+
+    /** Publish one complete read-model marker only after every projection has committed. */
+    @Transaction
+    open suspend fun commitCacheGeneration(
+        viewerKey: String,
+        credentialEpoch: Long,
+        committedAtMs: Long,
+    ): CacheGeneration {
+        require(viewerKey.isNotBlank()) { "viewerKey must not be blank" }
+        require(credentialEpoch >= 0L) { "credentialEpoch must be non-negative" }
+        val generation = CacheGeneration(nextCacheGeneration(), viewerKey, credentialEpoch, committedAtMs)
+        insertCacheGeneration(generation)
+        deleteOtherCredentialGenerations(viewerKey, credentialEpoch)
+        return generation
+    }
+    @Query(
         """
         SELECT cached.* FROM cached_transactions AS cached
         INNER JOIN query_snapshots AS snapshots
