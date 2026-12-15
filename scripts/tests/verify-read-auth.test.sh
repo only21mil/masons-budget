@@ -25,6 +25,7 @@ stub="$test_dir/curl-stub"
 cat >"$stub" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+: > "${VERIFY_READ_AUTH_CURL_CALLED:-/dev/null}"
 
 # The subject must remove the known-good credential from child environments.
 if [ -n "${CONVEX_READ_TOKEN:-}" ]; then
@@ -136,7 +137,7 @@ run_case() {
   local name="$1" scenario="$2" token_mode="$3" expected_rc="$4" expected_state="$5"
   local extra_arg="${6:-}"
   local output rc
-  local -a args=(--url https://stub.invalid --expect enforced)
+  local -a args=(--url https://victors-macbook-pro.tail69757d.ts.net --expect enforced)
   if [ -n "$extra_arg" ]; then args+=("$extra_arg"); fi
   set +e
   if [ "$token_mode" = "present" ]; then
@@ -172,6 +173,22 @@ run_case() {
   assert_not_contains "$output" "SERVER-AUTHORED-OUTAGE-DETAIL"
   printf 'ok - %s\n' "$name"
 }
+
+run_rejected_url_case() {
+  local label="$1" url="$2" output rc
+  local marker="$test_dir/curl-called-$RANDOM"
+  set +e
+  output=$(env -u CONVEX_READ_TOKEN VERIFY_READ_AUTH_CURL="$stub" VERIFY_READ_AUTH_CURL_CALLED="$marker" VERIFY_READ_AUTH_TEST_SCENARIO=enforced PATH="$test_dir/bin:$PATH" "$subject" --url "$url" --expect enforced 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || { printf 'FAIL: %s returned %s, expected 2\n%s\n' "$label" "$rc" "$output" >&2; exit 1; }
+  [ ! -e "$marker" ] || { printf 'FAIL: %s invoked curl\n' "$label" >&2; exit 1; }
+  printf 'ok - %s\n' "$label"
+}
+
+run_rejected_url_case "legacy cloud URL rejected" "https://keen-elephant-452.convex.cloud"
+run_rejected_url_case "retired Framework Desktop URL rejected" "https://framework-desktop.tail69757d.ts.net"
+run_rejected_url_case "non-HTTPS URL rejected" "http://victors-macbook-pro.tail69757d.ts.net"
 
 run_case "verified enforcement" enforced present 0 ENFORCED --verbose
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED

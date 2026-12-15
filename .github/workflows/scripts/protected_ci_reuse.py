@@ -264,7 +264,7 @@ def context(job):
     if job == "swift":
         # Retain compile inputs. The provider's successful job separately proves
         # that its iOS tests ran; no claim about later simulator state is made.
-        need(env["RUNNER_OS"] == "macOS" and os.environ.get("XCODE_VERSION") == "26.6", "unqualified Apple context")
+        need(env["RUNNER_OS"] == "macOS" and os.environ.get("XCODE_VERSION") == "27.2", "unqualified Apple context")
         versions.update({"os": command(["sw_vers"]), "xcode": command(["xcodebuild", "-version"]),
                          "swift": command(["swift", "--version"]),
                          "sdk": command(["xcrun", "--sdk", "macosx", "--show-sdk-build-version"]),

@@ -295,7 +295,8 @@ test("HTTP requests keep the token out of argv and child env in mode-0600 bodies
       spawn: (command, argv, options) => {
         assert.equal(command, "curl");
         assert.doesNotMatch(JSON.stringify(argv), /READ-TOKEN-SENTINEL/);
-        assert.equal(options.env.CONVEX_READ_TOKEN, "");
+        assert.equal(Object.hasOwn(options.env, "CONVEX_READ_TOKEN"), false);
+        assert.equal(Object.hasOwn(options.env, "CONVEX_SELF_HOSTED_ADMIN_KEY"), false);
 
         const requestArgument = argv[argv.indexOf("--data-binary") + 1];
         const requestPath = requestArgument.slice(1);
@@ -316,41 +317,69 @@ test("HTTP requests keep the token out of argv and child env in mode-0600 bodies
 
 test("administrative runners allow only read surfaces", async () => {
   const calls = [];
-  const spawn = (command, argv, options) => {
-    calls.push({ command, argv, options });
-    return { status: 0, stdout: "[]", stderr: "" };
+  const ambient = {
+    CONVEX_DEPLOY_KEY: "AMBIENT-DEPLOY-KEY",
+    CONVEX_DEPLOYMENT_TOKEN: "AMBIENT-DEPLOYMENT-TOKEN",
+    CONVEX_DEPLOYMENT: "AMBIENT-DEPLOYMENT",
   };
-  const adminTable = createAdminTableRead({
-    deployment: "prod:keen-elephant-452",
-    repoRoot: "/fixture",
-    spawn,
-  });
-  assert.deepEqual(await adminTable("dataFiles"), []);
-  assert.deepEqual(calls[0].argv.slice(0, 4), [
-    "--no-install",
-    "convex",
-    "data",
-    "dataFiles",
-  ]);
-  assert.equal(calls[0].options.env.CONVEX_READ_TOKEN, "");
-  await assert.rejects(() => adminTable("transactions"));
+  const previousAmbient = Object.fromEntries(
+    Object.keys(ambient).map((name) => [name, process.env[name]]),
+  );
+  Object.assign(process.env, ambient);
+  try {
+    const spawn = (command, argv, options) => {
+      calls.push({ command, argv, options });
+      return { status: 0, stdout: "[]", stderr: "" };
+    };
+    const adminTable = createAdminTableRead({
+      adminKey: "MBP-ADMIN-KEY-SENTINEL",
+      repoRoot: "/fixture",
+      spawn,
+    });
+    assert.deepEqual(await adminTable("dataFiles"), []);
+    assert.deepEqual(calls[0].argv.slice(0, 4), [
+      "--no-install",
+      "convex",
+      "data",
+      "dataFiles",
+    ]);
+    assert.equal(Object.hasOwn(calls[0].options.env, "CONVEX_READ_TOKEN"), false);
+    assert.equal(calls[0].options.env.CONVEX_SELF_HOSTED_URL, DEFAULT_URL);
+    assert.equal(calls[0].options.env.CONVEX_SELF_HOSTED_ADMIN_KEY, "MBP-ADMIN-KEY-SENTINEL");
+    for (const name of ["CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN", "CONVEX_DEPLOYMENT", "CONVEX_READ_TOKEN"]) {
+      assert.equal(Object.hasOwn(calls[0].options.env, name), false);
+    }
+    await assert.rejects(() => adminTable("transactions"));
 
-  const internalQuery = createInternalQuery({
-    deployment: "prod:keen-elephant-452",
-    repoRoot: "/fixture",
-    spawn: (command, argv) => {
-      calls.push({ command, argv });
-      return { status: 0, stdout: "{}", stderr: "" };
-    },
-  });
-  assert.deepEqual(await internalQuery("migrate:status", {}), {});
-  await assert.rejects(() =>
-    internalQuery("migrate:migrateFile", { apply: false }),
-  );
-  assert.equal(
-    calls.filter((entry) => entry.argv.includes("migrate:migrateFile")).length,
-    0,
-  );
+    const internalQuery = createInternalQuery({
+      adminKey: "MBP-ADMIN-KEY-SENTINEL",
+      repoRoot: "/fixture",
+      spawn: (command, argv, options) => {
+        calls.push({ command, argv, options });
+        return { status: 0, stdout: "{}", stderr: "" };
+      },
+    });
+    assert.deepEqual(await internalQuery("migrate:status", {}), {});
+    const internalCall = calls.at(-1);
+    assert.equal(internalCall.options.env.CONVEX_SELF_HOSTED_URL, DEFAULT_URL);
+    assert.equal(internalCall.options.env.CONVEX_SELF_HOSTED_ADMIN_KEY, "MBP-ADMIN-KEY-SENTINEL");
+    for (const name of ["CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN", "CONVEX_DEPLOYMENT", "CONVEX_READ_TOKEN"]) {
+      assert.equal(Object.hasOwn(internalCall.options.env, name), false);
+    }
+    assert.equal(internalCall.argv.includes("--prod"), false);
+    await assert.rejects(() =>
+      internalQuery("migrate:migrateFile", { apply: false }),
+    );
+    assert.equal(
+      calls.filter((entry) => entry.argv.includes("migrate:migrateFile")).length,
+      0,
+    );
+  } finally {
+    for (const name of Object.keys(ambient)) {
+      if (previousAmbient[name] === undefined) delete process.env[name];
+      else process.env[name] = previousAmbient[name];
+    }
+  }
 });
 
 test("legacy snapshot covers data, dataFile versions, sync versions, and tombstones", async () => {
@@ -773,6 +802,73 @@ test("full verifier uses only query functions and never relays sensitive evidenc
   assert.match(output, /^VERDICT: VERIFIED/m);
 });
 
+test("rejects wrong URL and missing admin key before any query or child process", async () => {
+  for (const env of [
+    {
+      CONVEX_SELF_HOSTED_URL: "https://framework-desktop.tail69757d.ts.net",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: "https://framework-desktop.tail69757d.ts.net",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: "https://keen-elephant-452.convex.cloud",
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+    {
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_READ_TOKEN: PRIVATE.token,
+    },
+  ]) {
+    let errors = "";
+    let queried = false;
+    const code = await run([], env, {
+      query: async () => { queried = true; },
+      err: (text) => { errors += text; },
+    });
+    assert.equal(code, EXIT.INVALID);
+    assert.equal(errors, "STATE: INVALID\n");
+    assert.equal(queried, false);
+  }
+
+  for (const adminKey of ["", undefined]) {
+    assert.throws(
+      () => createInternalQuery({ adminKey, repoRoot: "/fixture" }),
+      (error) => error.state === "INVALID" && error.exitCode === EXIT.INVALID,
+    );
+    assert.throws(
+      () => createAdminTableRead({ adminKey, repoRoot: "/fixture" }),
+      (error) => error.state === "INVALID" && error.exitCode === EXIT.INVALID,
+    );
+  }
+});
+
+test("rejects every ambient Convex override before any child process", async () => {
+  for (const name of ["CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN", "CONVEX_DEPLOYMENT"]) {
+    let errors = "";
+    let queried = false;
+    const code = await run(
+      [],
+      {
+        CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+        CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
+        CONVEX_READ_TOKEN: PRIVATE.token,
+        [name]: "AMBIENT-SHOULD-REJECT",
+      },
+      {
+        query: async () => { queried = true; },
+        err: (text) => { errors += text; },
+      },
+    );
+    assert.equal(code, EXIT.INVALID);
+    assert.equal(errors, "STATE: INVALID\n");
+    assert.equal(queried, false);
+  }
+});
+
 test("CLI maps successful and failed evidence to explicit exit codes", async () => {
   const fixture = productionFixture({
     data: Object.fromEntries(
@@ -795,8 +891,8 @@ test("CLI maps successful and failed evidence to explicit exit codes", async () 
   const code = await run(
     [],
     {
-      CONVEX_URL: DEFAULT_URL,
-      CONVEX_DEPLOYMENT: "prod:keen-elephant-452",
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
       CONVEX_READ_TOKEN: PRIVATE.token,
     },
     {
@@ -819,8 +915,8 @@ test("CLI maps successful and failed evidence to explicit exit codes", async () 
   const noToken = await run(
     [],
     {
-      CONVEX_URL: DEFAULT_URL,
-      CONVEX_DEPLOYMENT: "prod:keen-elephant-452",
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: "MBP-ADMIN-KEY-SENTINEL",
     },
     {
       out: () => assert.fail("no-token case must not write stdout"),

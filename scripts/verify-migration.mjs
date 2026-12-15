@@ -4,7 +4,8 @@
  * Post-deploy, post-migration proof for the production Vogel Vault.
  *
  * Exact invocation (from the repository root):
- *   CONVEX_DEPLOYMENT=prod:keen-elephant-452 \
+ *   CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" \
+ *   CONVEX_SELF_HOSTED_ADMIN_KEY="$THE_ADMIN_KEY" \
  *   CONVEX_READ_TOKEN="$THE_TOKEN" \
  *   node scripts/verify-migration.mjs
  *
@@ -36,7 +37,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-export const DEFAULT_URL = "https://keen-elephant-452.convex.cloud";
+export const DEFAULT_URL = "https://victors-macbook-pro.tail69757d.ts.net";
 export const EXPECTED_DATA_FILE_COUNT = 13;
 
 export const EXIT = Object.freeze({
@@ -218,8 +219,11 @@ const USAGE = `Usage: node scripts/verify-migration.mjs
 
 Environment:
   CONVEX_READ_TOKEN   required; never accepted in argv
-  CONVEX_DEPLOYMENT   must be prod:keen-elephant-452
-  CONVEX_URL          optional; defaults to ${DEFAULT_URL}
+  CONVEX_SELF_HOSTED_URL
+                      must be ${DEFAULT_URL}
+  CONVEX_SELF_HOSTED_ADMIN_KEY
+                      required for self-hosted administrative queries
+  No other CONVEX_* environment variables are accepted.
   VERIFY_MIGRATION_TIMEOUT
                       per public query timeout in seconds (default 30)
 
@@ -750,6 +754,13 @@ function classifyQueryFailure(httpCode, document) {
   throw new VerificationError("OUTAGE", EXIT.OUTAGE);
 }
 
+function childEnvWithoutConvex(overrides = {}) {
+  const childEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("CONVEX_")),
+  );
+  return Object.assign(childEnv, overrides);
+}
+
 export function createHttpQuery({
   url,
   token,
@@ -772,7 +783,7 @@ export function createHttpQuery({
     chmodSync(requestPath, 0o600);
     chmodSync(responsePath, 0o600);
 
-    const childEnv = { ...process.env, CONVEX_READ_TOKEN: "" };
+    const childEnv = childEnvWithoutConvex();
     const result = spawn(
       curlBin,
       [
@@ -811,10 +822,13 @@ export function createHttpQuery({
 }
 
 export function createInternalQuery({
-  deployment,
+  adminKey,
   repoRoot,
   spawn = spawnSync,
 }) {
+  if (typeof adminKey !== "string" || adminKey === "") {
+    throw invalid();
+  }
   return async (functionName, args) => {
     if (
       functionName !== "migrate:status" &&
@@ -822,11 +836,10 @@ export function createInternalQuery({
     ) {
       throw invalid();
     }
-    const childEnv = {
-      ...process.env,
-      CONVEX_DEPLOYMENT: deployment,
-      CONVEX_READ_TOKEN: "",
-    };
+    const childEnv = childEnvWithoutConvex({
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: adminKey,
+    });
     const result = spawn(
       "npx",
       [
@@ -836,7 +849,6 @@ export function createInternalQuery({
         "--no-push",
         functionName,
         JSON.stringify(args),
-        "--prod",
       ],
       {
         cwd: repoRoot,
@@ -862,10 +874,13 @@ export function createInternalQuery({
 }
 
 export function createAdminTableRead({
-  deployment,
+  adminKey,
   repoRoot,
   spawn = spawnSync,
 }) {
+  if (typeof adminKey !== "string" || adminKey === "") {
+    throw invalid();
+  }
   return async (table) => {
     if (
       table !== "dataFiles" &&
@@ -874,11 +889,10 @@ export function createAdminTableRead({
     ) {
       throw invalid();
     }
-    const childEnv = {
-      ...process.env,
-      CONVEX_DEPLOYMENT: deployment,
-      CONVEX_READ_TOKEN: "",
-    };
+    const childEnv = childEnvWithoutConvex({
+      CONVEX_SELF_HOSTED_URL: DEFAULT_URL,
+      CONVEX_SELF_HOSTED_ADMIN_KEY: adminKey,
+    });
     const result = spawn(
       "npx",
       [
@@ -892,7 +906,6 @@ export function createAdminTableRead({
         "asc",
         "--format",
         "json",
-        "--prod",
       ],
       {
         cwd: repoRoot,
@@ -955,23 +968,24 @@ export async function verifyMigration({ query, internalQuery, adminTable }) {
   });
 }
 
-function deploymentFromUrl(url) {
-  const host = new URL(url).hostname;
-  const suffix = ".convex.cloud";
-  if (!host.endsWith(suffix)) throw invalid();
-  const name = host.slice(0, -suffix.length);
-  if (!name) throw invalid();
-  return `prod:${name}`;
-}
-
 function parseRuntime(argv, env) {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     return { help: true };
   }
   if (argv.length !== 0) throw invalid();
 
-  const url = (env.CONVEX_URL || DEFAULT_URL).replace(/\/$/, "");
-  if (url !== DEFAULT_URL) throw invalid();
+  const allowedConvex = new Set([
+    "CONVEX_SELF_HOSTED_URL",
+    "CONVEX_SELF_HOSTED_ADMIN_KEY",
+    "CONVEX_READ_TOKEN",
+  ]);
+  if (Object.keys(env).some((name) =>
+    name.startsWith("CONVEX_") && !allowedConvex.has(name)
+  )) throw invalid();
+
+  const url = (env.CONVEX_SELF_HOSTED_URL || DEFAULT_URL).replace(/\/$/, "");
+  const adminKey = env.CONVEX_SELF_HOSTED_ADMIN_KEY ?? "";
+  if (url !== DEFAULT_URL || !adminKey) throw invalid();
   const token = env.CONVEX_READ_TOKEN ?? "";
   if (!token) {
     throw new VerificationError("AUTH-REJECTED", EXIT.AUTH_REJECTED);
@@ -979,10 +993,7 @@ function parseRuntime(argv, env) {
   const timeout = Number(env.VERIFY_MIGRATION_TIMEOUT ?? "30");
   if (!Number.isInteger(timeout) || timeout < 1) throw invalid();
 
-  const expectedDeployment = deploymentFromUrl(url);
-  const deployment = env.CONVEX_DEPLOYMENT || expectedDeployment;
-  if (deployment !== expectedDeployment) throw invalid();
-  return { help: false, url, token, timeout, deployment };
+  return { help: false, url, token, timeout, adminKey };
 }
 
 export async function run(argv, env = process.env, io = {}) {
@@ -1018,13 +1029,13 @@ export async function run(argv, env = process.env, io = {}) {
     const internalQuery =
       io.internalQuery ??
       createInternalQuery({
-        deployment: runtime.deployment,
+        adminKey: runtime.adminKey,
         repoRoot,
       });
     const adminTable =
       io.adminTable ??
       createAdminTableRead({
-        deployment: runtime.deployment,
+        adminKey: runtime.adminKey,
         repoRoot,
       });
     const evidence = await verifyMigration({

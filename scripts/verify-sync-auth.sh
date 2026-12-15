@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-readonly DEFAULT_URL="https://keen-elephant-452.convex.cloud"
+readonly DEFAULT_URL="https://victors-macbook-pro.tail69757d.ts.net"
 readonly PROBE_PATH="dataFiles:remove"
 
 url="${CONVEX_URL:-$DEFAULT_URL}"
@@ -41,8 +41,8 @@ CONVEX_SYNC_TOKEN is non-empty, the same mutation with that known-good
 credential.
 
 Options:
-  --url URL          Deployment URL (default: committed app deployment;
-                     env CONVEX_URL takes precedence)
+  --url URL          Deployment URL (must be exactly the committed MBP deployment;
+                     env CONVEX_URL may only restate it)
   --expect STATE     Assert "open" or "enforced". Exit 0 only on an exact,
                      fully verified match.
   --timeout SECONDS  Per-request timeout (default 20; env
@@ -50,7 +50,7 @@ Options:
   -h, --help         This text.
 
 Environment:
-  CONVEX_URL          Deployment URL override.
+  CONVEX_URL          Must be exactly the committed MBP deployment URL.
   CONVEX_SYNC_TOKEN   Known-good write credential. It is copied into a mode-0600
                       temporary file, removed from child-process environments,
                       and never printed or passed in argv.
@@ -154,13 +154,10 @@ else
 fi
 
 url="${url%/}"
-case "$url" in
-  https://*) ;;
-  *)
-    printf 'verify-sync-auth: refusing a non-https deployment URL: %s\n' "$url" >&2
-    exit 2
-    ;;
-esac
+if [ "$url" != "$DEFAULT_URL" ]; then
+  printf '%s\n' "verify-sync-auth: deployment URL must be exactly $DEFAULT_URL" >&2
+  exit 2
+fi
 
 umask 077
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/verify-sync-auth.XXXXXX")"
@@ -180,6 +177,7 @@ fi
 # One-shot probe target name. Random per run, so the probe can never match a
 # real data file; deleting a nonexistent dataFiles document is a no-op.
 probe_name_file="$workdir/probe-name"
+# shellcheck disable=SC2016  # JavaScript template literal, not shell expansion
 node -e '
   import("node:crypto").then((crypto) => {
     process.stdout.write(
@@ -190,6 +188,7 @@ node -e '
 probe_name="$(cat "$probe_name_file")"
 
 control_file="$workdir/control-token"
+# shellcheck disable=SC2016  # JavaScript template literal, not shell expansion
 node -e '
   import("node:crypto").then((crypto) => {
     process.stdout.write(

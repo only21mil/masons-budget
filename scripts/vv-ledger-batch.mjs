@@ -26,7 +26,8 @@ export const MANIFEST_SCHEMA = "vogel-vault.ledger-batch/v1";
 export const PLAN_SCHEMA = "vogel-vault.ledger-batch-plan/v1";
 export const CAPABILITY_SCHEMA = "vogel-vault.ledger-batch-capability/v1";
 export const EVIDENCE_SCHEMA = "vogel-vault.ledger-batch-evidence";
-export const PRODUCTION_DEPLOYMENT = "keen-elephant-452";
+export const PRODUCTION_INSTANCE = "vogel-vault";
+export const PRODUCTION_URL = "https://victors-macbook-pro.tail69757d.ts.net";
 
 const FUNCTION_REFS = Object.freeze({
   preflight: "operatorImport:preflightBatch",
@@ -440,21 +441,19 @@ function evidence(command, outcome, counts, checks, writes = "none") {
   };
 }
 
-function deploymentFromAdminKey(key) {
+export function validateProductionAdminKey(key) {
   if (typeof key !== "string") fail("ADMIN_KEY_MISSING");
   const separator = key.indexOf("|");
   if (separator < 1 || separator === key.length - 1) fail("ADMIN_KEY_INVALID");
-  const match = /^prod:([a-z0-9-]+)$/.exec(key.slice(0, separator));
-  if (!match || match[1] !== PRODUCTION_DEPLOYMENT) {
+  if (key.slice(0, separator) !== PRODUCTION_INSTANCE) {
     fail("ADMIN_KEY_WRONG_TARGET");
   }
-  return match[1];
 }
 
 /** ConvexHttpClient.setAdminAuth explicitly supports internal functions. */
 export async function createAdminTransport(env = process.env) {
   const key = env.CONVEX_DEPLOY_KEY;
-  const deployment = deploymentFromAdminKey(key);
+  validateProductionAdminKey(key);
   let ConvexHttpClient;
   let makeFunctionReference;
   try {
@@ -463,7 +462,7 @@ export async function createAdminTransport(env = process.env) {
   } catch {
     fail("CONVEX_SDK_UNAVAILABLE");
   }
-  const client = new ConvexHttpClient(`https://${deployment}.convex.cloud`, {
+  const client = new ConvexHttpClient(PRODUCTION_URL, {
     logger: false,
   });
   client.setAdminAuth(key);

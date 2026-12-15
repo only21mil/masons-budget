@@ -39,6 +39,9 @@ Options:
   --approval-note <text>   Required for any xcodebuild action.
   --help                   Show this help.
 
+Environment:
+  VV_REMOTE_BUILD_LOG_DIR  Remote log directory for xcodebuild logs (default: /tmp).
+
 This script does not handle signing secrets, archives, exports, uploads, or
 TestFlight. Those remain governed by the release-flow approval process.
 EOF
@@ -125,6 +128,7 @@ remote_quote() {
 }
 
 REMOTE_REPO_Q="$(remote_quote "$REMOTE_REPO")"
+REMOTE_LOG_DIR_Q="$(remote_quote "${VV_REMOTE_BUILD_LOG_DIR:-/tmp}")"
 
 status_script="
 set -euo pipefail
@@ -152,34 +156,43 @@ git diff --check
 ios_build_script="
 set -euo pipefail
 cd $REMOTE_REPO_Q
-echo 'Approval: $APPROVAL_NOTE'
+IFS= read -r approval_note
+printf 'Approval: %s\\n' \"\$approval_note\"
 xcodebuild build -scheme MasonsBudget -destination 'platform=iOS Simulator,name=iPhone 17' 2>&1 |
-  tee /tmp/vv-ios-build.log |
+  tee $REMOTE_LOG_DIR_Q/vv-ios-build.log |
   grep -E '(error:|warning:|BUILD|FAILED|SUCCEEDED|\\*\\* [A-Z])'
 "
 
 ios_test_script="
 set -euo pipefail
 cd $REMOTE_REPO_Q
-echo 'Approval: $APPROVAL_NOTE'
+IFS= read -r approval_note
+printf 'Approval: %s\\n' \"\$approval_note\"
 xcodebuild test -scheme MasonsBudget -destination 'platform=iOS Simulator,name=iPhone 17' 2>&1 |
-  tee /tmp/vv-ios-test.log |
+  tee $REMOTE_LOG_DIR_Q/vv-ios-test.log |
   grep -E '(Test Case|passed|failed|error:|Executed|TEST|FAILED|SUCCEEDED)'
 "
 
 mac_build_script="
 set -euo pipefail
 cd $REMOTE_REPO_Q
-echo 'Approval: $APPROVAL_NOTE'
+IFS= read -r approval_note
+printf 'Approval: %s\\n' \"\$approval_note\"
 xcodebuild build -scheme MasonsBudgetMac -destination 'platform=macOS' 2>&1 |
-  tee /tmp/vv-mac-build.log |
+  tee $REMOTE_LOG_DIR_Q/vv-mac-build.log |
   grep -E '(error:|warning:|BUILD|FAILED|SUCCEEDED|\\*\\* [A-Z])'
 "
+
+run_approved_remote() {
+  local script="$1"
+  # Approval text travels as stdin data and never enters remote shell source.
+  printf '%s\n' "$APPROVAL_NOTE" | ssh "$REMOTE_HOST" "$script"
+}
 
 case "$ACTION" in
   status) ssh "$REMOTE_HOST" "$status_script" ;;
   preflight) ssh "$REMOTE_HOST" "$preflight_script" ;;
-  ios-build) ssh "$REMOTE_HOST" "$ios_build_script" ;;
-  ios-test) ssh "$REMOTE_HOST" "$ios_test_script" ;;
-  mac-build) ssh "$REMOTE_HOST" "$mac_build_script" ;;
+  ios-build) run_approved_remote "$ios_build_script" ;;
+  ios-test) run_approved_remote "$ios_test_script" ;;
+  mac-build) run_approved_remote "$mac_build_script" ;;
 esac

@@ -25,6 +25,7 @@ stub="$test_dir/curl-stub"
 cat >"$stub" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+: > "${VERIFY_SYNC_AUTH_CURL_CALLED:-/dev/null}"
 
 # The subject must remove the known-good credential from child environments.
 if [ -n "${CONVEX_SYNC_TOKEN:-}" ]; then
@@ -145,7 +146,7 @@ run_case() {
       VERIFY_SYNC_AUTH_CURL="$stub" \
       VERIFY_SYNC_AUTH_TEST_SCENARIO="$scenario" \
       PATH="$test_dir/bin:$PATH" \
-      "$subject" --url https://stub.invalid --expect enforced 2>&1
+      "$subject" --url https://victors-macbook-pro.tail69757d.ts.net --expect enforced 2>&1
     )"
     rc=$?
   else
@@ -154,7 +155,7 @@ run_case() {
         VERIFY_SYNC_AUTH_CURL="$stub" \
         VERIFY_SYNC_AUTH_TEST_SCENARIO="$scenario" \
         PATH="$test_dir/bin:$PATH" \
-        "$subject" --url https://stub.invalid --expect enforced 2>&1
+        "$subject" --url https://victors-macbook-pro.tail69757d.ts.net --expect enforced 2>&1
     )"
     rc=$?
   fi
@@ -173,6 +174,22 @@ run_case() {
   assert_not_contains "$output" "__sync_auth_probe_"
   printf 'ok - %s\n' "$name"
 }
+
+run_rejected_url_case() {
+  local label="$1" url="$2" output rc
+  local marker="$test_dir/curl-called-$RANDOM"
+  set +e
+  output=$(env -u CONVEX_SYNC_TOKEN VERIFY_SYNC_AUTH_CURL="$stub" VERIFY_SYNC_AUTH_CURL_CALLED="$marker" VERIFY_SYNC_AUTH_TEST_SCENARIO=enforced PATH="$test_dir/bin:$PATH" "$subject" --url "$url" --expect enforced 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || { printf 'FAIL: %s returned %s, expected 2\n%s\n' "$label" "$rc" "$output" >&2; exit 1; }
+  [ ! -e "$marker" ] || { printf 'FAIL: %s invoked curl\n' "$label" >&2; exit 1; }
+  printf 'ok - %s\n' "$label"
+}
+
+run_rejected_url_case "legacy cloud URL rejected" "https://keen-elephant-452.convex.cloud"
+run_rejected_url_case "retired Framework Desktop URL rejected" "https://framework-desktop.tail69757d.ts.net"
+run_rejected_url_case "non-HTTPS URL rejected" "http://victors-macbook-pro.tail69757d.ts.net"
 
 run_case "verified write enforcement" enforced present 0 ENFORCED
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED

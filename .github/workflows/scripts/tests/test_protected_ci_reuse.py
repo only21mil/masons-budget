@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -22,6 +23,29 @@ BASE, SOURCE, LANDED, TREE = (letter * 40 for letter in "abcd")
 
 def ago(minutes):
     return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).isoformat()
+
+
+class SwiftContextTests(unittest.TestCase):
+    def test_swift_context_requires_workflow_xcode_pin(self):
+        workflow = Path(__file__).parents[2] / "swift.yml"
+        self.assertIn("XCODE_VERSION: '27.2'", workflow.read_text())
+        command_outputs = iter([
+            "Python 3.13.0", "macOS 15.0", "Xcode 27.2\nBuild version 17C",
+            "Swift 6.0", "15.0", "/Applications/Xcode.app", "", "/usr/bin/swiftc",
+        ])
+        with patch.dict(os.environ, {
+                 "RUNNER_OS": "macOS", "RUNNER_ARCH": "arm64",
+                 "LANG": "C", "LC_ALL": "C", "TZ": "UTC",
+                 "XCODE_VERSION": "27.2",
+             }, clear=False), \
+             patch.object(reuse, "command", side_effect=lambda args: next(command_outputs)), \
+             patch.object(reuse.Path, "read_text", return_value=""), \
+             patch.object(reuse.Path, "read_bytes", return_value=b"swiftc"):
+            self.assertEqual(reuse.context("swift")["versions"]["xcode"], "Xcode 27.2\nBuild version 17C")
+        with patch.dict(os.environ, {"RUNNER_OS": "macOS", "RUNNER_ARCH": "arm64", "XCODE_VERSION": "26.6"}, clear=False), \
+             patch.object(reuse, "command", return_value="Python 3.13.0"):
+            with self.assertRaisesRegex(reuse.Refusal, "unqualified Apple context"):
+                reuse.context("swift")
 
 
 class InputAndAuthorityTests(unittest.TestCase):

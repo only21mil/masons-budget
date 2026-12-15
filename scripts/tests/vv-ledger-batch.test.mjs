@@ -29,6 +29,8 @@ import {
   assertPrivateStat,
   canonicalJson,
   createAdminTransport,
+  PRODUCTION_URL,
+  validateProductionAdminKey,
   openPrivateNoFollow,
   parseArgs,
   parseCanonicalPrivate,
@@ -37,7 +39,7 @@ import {
 } from "../vv-ledger-batch.mjs";
 
 const PRIVATE = Object.freeze({
-  deployKey: "prod:keen-elephant-452|TOKEN-SENTINEL",
+  deployKey: "vogel-vault|TOKEN-SENTINEL",
   merchant: "MERCHANT-SENTINEL",
   category: "CATEGORY-SENTINEL",
   amount: "987654321",
@@ -272,11 +274,26 @@ test("argv accepts only commands and numeric non-stdio fd flags", () => {
   }
 });
 
+test("MBP self-hosted admin target validates the production key identity", async () => {
+  assert.equal(PRODUCTION_URL, "https://victors-macbook-pro.tail69757d.ts.net");
+  assert.doesNotThrow(() => validateProductionAdminKey(PRIVATE.deployKey));
+  for (const key of [
+    "prod:keen-elephant-452|secret",
+    "dev:vogel-vault|secret",
+    "preview:vogel-vault|secret",
+    "project:team:project|secret",
+    "other-instance|secret",
+  ]) {
+    expectCode(() => validateProductionAdminKey(key), "ADMIN_KEY_WRONG_TARGET");
+  }
+});
+
 test("admin transport rejects missing, non-production, and wrong deployment keys before SDK use", async () => {
   for (const env of [
     {},
-    { CONVEX_DEPLOY_KEY: "dev:keen-elephant-452|secret" },
-    { CONVEX_DEPLOY_KEY: "prod:wrong-deployment|secret" },
+    { CONVEX_DEPLOY_KEY: "prod:keen-elephant-452|secret" },
+    { CONVEX_DEPLOY_KEY: "dev:vogel-vault|secret" },
+    { CONVEX_DEPLOY_KEY: "preview:vogel-vault|secret" },
     { CONVEX_DEPLOY_KEY: "project:team:project|secret" },
   ]) {
     await assert.rejects(createAdminTransport(env), OperatorFailure);

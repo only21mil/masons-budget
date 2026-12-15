@@ -331,6 +331,7 @@ jobs:
           node --test scripts/tests/verify-migration.test.mjs
           bash scripts/tests/verify-read-auth.test.sh
           bash scripts/tests/verify-sync-auth.test.sh
+          bash scripts/tests/vv-remote-build.test.sh
 
       - name: Read/mutation auth and todo LWW tests
         run: npm run convex:test
