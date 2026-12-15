@@ -50,11 +50,30 @@ def select_device_type(
     device_types: list[dict[str, Any]], runtime: dict[str, Any]
 ) -> dict[str, Any]:
     runtime_version = encoded_version(runtime["version"])
+    supported_ids: set[str] | None = None
+    if "supportedDeviceTypes" in runtime:
+        raw_supported = runtime["supportedDeviceTypes"]
+        if not isinstance(raw_supported, list):
+            raise SimulatorSetupError(
+                f"invalid supportedDeviceTypes list for {runtime['name']} ({runtime['identifier']})"
+            )
+        supported_ids = set()
+        for entry in raw_supported:
+            identifier = entry.get("identifier") if isinstance(entry, dict) else None
+            if not isinstance(identifier, str) or not identifier:
+                raise SimulatorSetupError(
+                    f"invalid supportedDeviceTypes entry for {runtime['name']} ({runtime['identifier']})"
+                )
+            supported_ids.add(identifier)
     compatible = [
         device_type
         for device_type in device_types
         if device_type.get("productFamily") == "iPhone"
         and device_type.get("identifier")
+        and (
+            supported_ids is None
+            or str(device_type["identifier"]) in supported_ids
+        )
         and int(device_type.get("minRuntimeVersion", 0)) <= runtime_version
         <= int(device_type.get("maxRuntimeVersion", 0))
     ]
