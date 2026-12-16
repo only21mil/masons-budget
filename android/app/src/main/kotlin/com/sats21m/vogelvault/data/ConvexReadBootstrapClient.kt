@@ -387,6 +387,7 @@ internal class ConvexReadBootstrapRepository(
     private val effective: MutableConvexConfigSource,
     private val client: ConvexReadBootstrapClient = ConvexReadBootstrapClient(),
     private val storageLock: Any = Any(),
+    private val onBeforePublish: () -> Unit = {},
 ) {
     suspend fun connect(
         bundledPair: String,
@@ -418,6 +419,7 @@ internal class ConvexReadBootstrapRepository(
                 if (durable.deviceCredential != deviceCredential || durable.readConfig.hasBoundDevice.not()) {
                     return@synchronized ReadBootstrapStatus.STORAGE_ERROR
                 }
+                onBeforePublish()
                 effective.update(durable.readConfig)
                 ReadBootstrapStatus.CONNECTED
             } catch (_: Exception) {

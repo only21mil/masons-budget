@@ -799,7 +799,9 @@ struct ContentView: View {
                 : "Connect Tailscale to sync — viewing last saved snapshot\(savedTime)."
         }
         if lastError.localizedCaseInsensitiveContains("OFFLINE") {
-            return "You're offline — viewing last saved snapshot\(savedTime)."
+            return lastReadSuccess == 0
+                ? "You're offline — connect to load your household data."
+                : "You're offline — viewing last saved snapshot\(savedTime)."
         }
         if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
         if !lastError.isEmpty { return "Some household data could not refresh. Your last downloaded data is still available." }

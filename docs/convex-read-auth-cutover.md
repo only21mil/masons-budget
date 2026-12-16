@@ -64,9 +64,9 @@ That sequence is complete; it remains useful only for rollback and rotation.
 ## Auth posture and rollout
 
 The function code still honors `ALLOW_TOKENLESS_READ` and
-`ALLOW_TOKENLESS_SYNC`; neither env var is set on the production deployment, and
-neither may be set. Check posture with `npx convex env list` or the preflight,
-not by reading the function code.
+`ALLOW_TOKENLESS_SYNC`; neither env var may be set on the deployment, and
+`scripts/vv-deploy-preflight.mjs` fails hard if either is present. Check posture
+with `npx convex env list` or the preflight, not by reading the function code.
 
 Precedence warning: a set hatch outranks the token, so while either env var is
 set, a configured `CONVEX_READ_TOKEN` or `CONVEX_SYNC_TOKEN` proves nothing.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -325,6 +325,132 @@ test("rejects malformed batch results before writing either private output", asy
     await assert.rejects(access(output.replace(/\.json$/, "-slots.json")), /ENOENT/);
   } finally {
     server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// Starts a local Convex stand-in. `onRequest(payload, requestNumberForPath)`
+// returns the JSON body; every child fetch is routed here, so nothing leaves
+// the machine. The optional race preload creates `VV_RACE_FILE` (exclusively)
+// the moment the create mutation is sent, i.e. after the script's preflight.
+async function startMintHarness(directory, onRequest) {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const payload = JSON.parse(body);
+      seen.push(payload.path);
+      const count = seen.filter((p) => p === payload.path).length;
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(onRequest(payload, count)));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const preload = path.join(directory, "route-fetch.mjs");
+  await writeFile(
+    preload,
+    'import fs from "node:fs";\n' +
+      "const realFetch = globalThis.fetch;\n" +
+      "globalThis.fetch = (_url, init) => {\n" +
+      "  if (process.env.VV_RACE_FILE && JSON.parse(init.body).path === 'dataFiles:createMobilePairings') {\n" +
+      "    try { fs.writeFileSync(process.env.VV_RACE_FILE, 'raced-in\\n', { flag: 'wx' }); } catch {}\n" +
+      "  }\n" +
+      "  return realFetch(process.env.VV_TEST_ROUTE, init);\n" +
+      "};\n",
+  );
+  async function mint(out, raceFile) {
+    const child = spawn(
+      process.execPath,
+      ["--import", preload, script, "--build", "999", "--count", "1", "--profile", "victor", "--out", out],
+      {
+        cwd: repoRoot,
+        env: {
+          PATH: process.env.PATH,
+          HOME: directory,
+          CONVEX_SYNC_TOKEN: "synthetic-sync-token",
+          VV_TEST_ROUTE: `http://127.0.0.1:${server.address().port}/api/mutation`,
+          ...(raceFile ? { VV_RACE_FILE: raceFile } : {}),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    const [status] = await once(child, "close");
+    return { status, output };
+  }
+  return { seen, server, mint };
+}
+
+const createdSlots = (payload) => ({
+  status: "success",
+  value: { pairIds: payload.args.slots.map((slot) => slot.pairId), expiresAt: payload.args.expiresAt },
+});
+const cancelledAll = { status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } };
+
+test("a destination raced in after preflight is never overwritten or removed", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-race-"));
+  const harness = await startMintHarness(directory, (payload) =>
+    payload.path === "dataFiles:cancelMobilePairings" ? cancelledAll : createdSlots(payload));
+  try {
+    // The private URL file is raced in: it is foreign, so it survives and the
+    // manifest is never written.
+    const outA = path.join(directory, "a", "pairing-urls.json");
+    const manifestA = outA.replace(/\.json$/, "-slots.json");
+    await mkdir(path.dirname(outA), { recursive: true });
+    const raceA = await harness.mint(outA, outA);
+    assert.equal(raceA.status, 1);
+    assert.equal(await readFile(outA, "utf8"), "raced-in\n");
+    await assert.rejects(access(manifestA), /ENOENT/);
+
+    // The manifest is raced in after this run wrote the URL file: the URL file
+    // (ours, a partial result) is removed, the foreign manifest is untouched.
+    const outB = path.join(directory, "b", "pairing-urls.json");
+    const manifestB = outB.replace(/\.json$/, "-slots.json");
+    await mkdir(path.dirname(outB), { recursive: true });
+    const raceB = await harness.mint(outB, manifestB);
+    assert.equal(raceB.status, 1);
+    assert.equal(await readFile(manifestB, "utf8"), "raced-in\n");
+    await assert.rejects(access(outB), /ENOENT/);
+
+    // Both failures cancelled the minted slot instead of leaving it live.
+    assert.deepEqual(harness.seen, [
+      "dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings",
+      "dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings",
+    ]);
+  } finally {
+    harness.server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cancellation retries until every slot lands in exactly one bucket", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-cancel-"));
+  const cancelResponses = [
+    { status: "success", value: { cancelled: 1, notFound: 0 } }, // alreadyClaimed missing
+    { status: "success", value: { cancelled: 0, alreadyClaimed: [], notFound: 0 } }, // sums to 0, not 1
+    cancelledAll,
+  ];
+  const harness = await startMintHarness(directory, (payload, count) =>
+    payload.path === "dataFiles:cancelMobilePairings"
+      ? cancelResponses[count - 1]
+      // Wrong pairIds make the script fail after minting, forcing a cancel.
+      : { status: "success", value: { pairIds: ["wrong-pair-id"], expiresAt: payload.args.expiresAt } });
+  try {
+    const result = await harness.mint(path.join(directory, "pairing-urls.json"));
+    assert.equal(result.status, 1);
+    assert.deepEqual(harness.seen, [
+      "dataFiles:createMobilePairings",
+      "dataFiles:cancelMobilePairings",
+      "dataFiles:cancelMobilePairings",
+      "dataFiles:cancelMobilePairings",
+    ]);
+    assert.match(result.output, /cancelled=1 alreadyCancelled=0 alreadyClaimed=0 notFound=0/);
+  } finally {
+    harness.server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -542,16 +542,6 @@ final class ConvexRowsTests: XCTestCase {
         )
     }
 
-    func testIncomeQueryUsesDedicatedCanonicalLedgerPath() {
-        let allIncome = ConvexRowQuery.income(viewer: .rachel, month: nil)
-        XCTAssertEqual(allIncome.path, "tables:listIncome")
-        XCTAssertEqual(allIncome.arguments["viewer"] as? String, "rachel")
-        XCTAssertNil(allIncome.arguments["month"])
-
-        let july = ConvexRowQuery.income(viewer: .rachel, month: "2026-07")
-        XCTAssertEqual(july.arguments["month"] as? String, "2026-07")
-    }
-
     func testSignedTransactionMoneyAndOwnersArePreservedWithoutDouble() throws {
         let envelope: ConvexRowEnvelope<ConvexTransactionRow> = try decodeTaggedJSON([
             "complete": true,

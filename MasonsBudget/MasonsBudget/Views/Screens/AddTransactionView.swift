@@ -27,6 +27,46 @@ struct AddTransactionAmountIntent: Equatable {
     }
 }
 
+/// The small state transition owned by the type and method controls. Keeping
+/// it separate from SwiftUI makes the distinction between a type switch and an
+/// explicit method choice testable without rendering the form.
+struct AddTransactionFormState: Equatable {
+    var txType: AddTransactionView.TxType
+    var method: String
+    var merchant: String
+    var selectedCategory: String
+
+    /// Returns true when the type switch changed the method programmatically.
+    /// BTC Buy has no method picker, so switching to it leaves the current
+    /// method untouched.
+    @discardableResult
+    mutating func switchType(to newType: AddTransactionView.TxType) -> Bool {
+        guard txType != newType else { return false }
+        txType = newType
+        guard newType != .btcBuy else { return false }
+        let nextMethod = TransactionSourceCatalog.defaultSource(for: activityType(for: newType))
+        guard method != nextMethod else { return false }
+        method = nextMethod
+        return true
+    }
+
+    /// Applies defaults only for an explicit user method selection.
+    mutating func applyUserMethodChange(to newMethod: String, defaults: EntryFormDefaults) {
+        method = newMethod
+        selectedCategory = defaults.category
+        merchant = defaults.merchant
+    }
+
+    private func activityType(for type: AddTransactionView.TxType) -> TransactionActivityType {
+        switch type {
+        case .spend: .spend
+        case .income: .income
+        case .transfer: .transfer
+        case .btcBuy: .spend
+        }
+    }
+}
+
 @MainActor
 final class AddTransactionCreateIDStore: ObservableObject {
     enum Entry {
@@ -78,6 +118,7 @@ struct AddTransactionView: View {
     @State private var selectedCategory = ""
     /// Selected payment-source wire (TransactionSourceCatalog), never a display label.
     @State private var method: String
+    @State private var suppressNextMethodDefaults = false
     /// Bitcoin account for a Bitcoin-native method. Synced BTCAccounts are
     /// queried; a Bitcoin-native save requires a selection.
     @State private var bitcoinAccountKey: String?
@@ -137,7 +178,7 @@ struct AddTransactionView: View {
         }
     }
 
-    enum TxType: String, CaseIterable {
+    enum TxType: String, CaseIterable, Equatable {
         case spend = "Spend"
         case income = "Income"
         case transfer = "Transfer"
@@ -239,7 +280,13 @@ struct AddTransactionView: View {
         }
         .interactiveDismissDisabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
         .onAppear { restoreDefaults() }
-        .onChange(of: method) { _, _ in restoreDefaults() }
+        .onChange(of: method) { _, _ in
+            guard !suppressNextMethodDefaults else {
+                suppressNextMethodDefaults = false
+                return
+            }
+            restoreDefaults()
+        }
         .onChange(of: selectedMemberRaw) { _, _ in restoreDefaults() }
         // Only the BTC buy account needs a default on a type switch; the
         // merchant and category the user already typed stay put.
@@ -269,12 +316,18 @@ struct AddTransactionView: View {
             ForEach(TxType.selectableCases, id: \.self) { t in
                 Button {
                     if txType != t {
-                        txType = t
-                        selectedCategory = ""
-                        // Each activity has its own default payment source; a
-                        // selection carried across a type switch could be
-                        // unsupported (e.g. a fiat card on income).
-                        method = TransactionSourceCatalog.defaultSource(for: activityTypeFor(t))
+                        var form = AddTransactionFormState(
+                            txType: txType,
+                            method: method,
+                            merchant: merchant,
+                            selectedCategory: selectedCategory,
+                        )
+                        let changedMethod = form.switchType(to: t)
+                        txType = form.txType
+                        method = form.method
+                        merchant = form.merchant
+                        selectedCategory = form.selectedCategory
+                        if changedMethod { suppressNextMethodDefaults = true }
                     }
                 } label: {
                     Text(t.rawValue)

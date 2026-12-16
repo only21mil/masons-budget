@@ -104,7 +104,7 @@ class CachedRowDataSource(
     private val ledgerMutex: Mutex = Mutex(),
 ) : RowDataSource {
     /** False when Room could not be opened and reads are served uncached. */
-    val cacheAvailable: Boolean
+    internal val cacheAvailable: Boolean
         get() = dao != null
 
     override suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
@@ -341,7 +341,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao?.markUnauthorized(key, clock())
+                markUnauthorizedSafely(key)
             }
             else -> Unit
         }
@@ -382,7 +382,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao?.markUnauthorized(key, clock())
+                markUnauthorizedSafely(key)
             }
             else -> Unit
         }
@@ -430,7 +430,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao?.markUnauthorized(key, clock())
+                markUnauthorizedSafely(key)
             }
             else -> Unit
         }
@@ -470,7 +470,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao?.markUnauthorized(key, clock())
+                markUnauthorizedSafely(key)
             }
             else -> Unit
         }
@@ -510,7 +510,19 @@ private class CachingRowQueryRepository(
 
     private suspend fun markUnauthorized(queryKey: String) {
         onUnauthorized()
-        dao?.markUnauthorized(queryKey, clock())
+        markUnauthorizedSafely(queryKey)
+    }
+
+    private suspend fun markUnauthorizedSafely(queryKey: String) {
+        try {
+            dao?.markUnauthorized(queryKey, clock())
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            cacheLog.warning(
+                "Ledger cache authorization marker skipped: ${error.javaClass.simpleName}",
+            )
+        }
     }
 
     private fun <T> reportUnauthorized(result: ConvexResult<T>): ConvexResult<T> {

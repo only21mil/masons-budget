@@ -53,11 +53,26 @@ describe("owner revision coverage", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("annotates every direct patch, replace, or delete in ledger-writing modules", () => {
-    for (const file of ["btcLedger.ts", "migrate.ts", "operatorImport.ts", "tables.ts"]) {
+  it("annotates every direct patch, replace, or delete outside the choke point in every Convex module", () => {
+    // Modules that write only device, pairing, bootstrap, or cache tables carry
+    // no per-line annotations. Each is audited here: the direct-write count is
+    // pinned (a new write fails this test until re-audited) and the module must
+    // never name a tracked table, so none of its writes can touch one.
+    const untrackedOnlyModules: Record<string, number> = {
+      "dataFiles.ts": 7, "deviceAdmin.ts": 2, "deviceAuth.ts": 3, "marketQuotes.ts": 4, "pairingMigration.ts": 1,
+    };
+    const trackedLiteral = new RegExp(String.raw`["'](?:${trackedTables.join("|")})["']`, "u");
+    const directWrite = /ctx\.db\.(?:patch|replace|delete)\(/u;
+    for (const file of mutationFiles) {
       const lines = readSource(file).split("\n");
+      const auditedCount = untrackedOnlyModules[file];
+      if (auditedCount !== undefined) {
+        expect(lines.filter((line) => directWrite.test(line)).length, `${file} direct-write count changed; re-audit as untracked-only`).toBe(auditedCount);
+        expect(lines.filter((line) => trackedLiteral.test(line)), `${file} must not name a tracked table`).toEqual([]);
+        continue;
+      }
       lines.forEach((line, index) => {
-        if (!/ctx\.db\.(?:patch|replace|delete)\(/u.test(line)) return;
+        if (!directWrite.test(line)) return;
         const annotation = lines[index - 1] ?? "";
         expect(annotation, `${file}:${index + 1} needs revision-exempt annotation`).toMatch(
           /\/\/\s*revision-exempt:\s*\S+/u,

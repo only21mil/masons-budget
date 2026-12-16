@@ -378,6 +378,45 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         XCTAssertEqual(try persistedIDs(in: container), ["deleted-mid-fetch"])
     }
 
+    func testDismissedUndoBannerDoesNotResurrectDeleteStillInFlight() throws {
+        let (container, context, service) = try makeSyncFixture()
+        let id = "delete-in-flight"
+        let fetchFence = TodoLocalWriteFence.generation
+        TaskUndoStore.shared.markDeleteInFlight(id)
+        defer { TaskUndoStore.shared.clearDeleteInFlight(id) }
+
+        try service.replaceTodos(
+            visibleTo: .mason,
+            with: [serverCopy(id: id, title: "Stale pre-delete row", revision: 1)],
+            replacementOwners: [.mason],
+            fetchFence: fetchFence,
+        )
+        try context.save()
+
+        XCTAssertEqual(try persistedIDs(in: container), [])
+    }
+
+    func testMc2UndoRestoreAndPostFetchEditSurviveStaleSnapshot() throws {
+        let (_, context, service) = try makeSyncFixture()
+        let restored = TodoItem(
+            id: "mc2-restored", title: "Restored locally", owner: .mason, createdBy: "mc2",
+            updatedAtMs: 10, hasServerAuthority: false,
+        )
+        context.insert(restored)
+        try context.save()
+
+        let fetchFence = TodoLocalWriteFence.generation
+        restored.title = "Edited after fetch"
+        TodoLocalWriteFence.recordCompletedWrite(id: restored.id)
+        try service.replaceTodos(
+            visibleTo: .mason,
+            with: [serverCopy(id: restored.id, title: "Stale server title", revision: 99)],
+            replacementOwners: [.mason],
+            fetchFence: fetchFence,
+        )
+        XCTAssertEqual(restored.title, "Edited after fetch")
+    }
+
     private func makeSyncFixture() throws -> (ModelContainer, ModelContext, ConvexSyncService) {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: TodoItem.self, configurations: configuration)

@@ -148,47 +148,57 @@ final class TaskUndoStore: ObservableObject {
     static let shared = TaskUndoStore()
 
     @Published private(set) var pending: DeletedTodoSnapshot?
+    /// Delete requests outlive the six-second undo banner. A sync snapshot
+    /// must not reinsert one of these rows until the remote operation reaches
+    /// a terminal result.
+    private(set) var inFlightDeleteIDs: Set<String> = []
 
     private var expiryTask: Task<Void, Never>?
 
     private init() {}
 
+    func markDeleteInFlight(_ id: String) {
+        inFlightDeleteIDs.insert(id)
+    }
+
+    func clearDeleteInFlight(_ id: String) {
+        inFlightDeleteIDs.remove(id)
+    }
+
     @discardableResult
     func delete(_ todo: TodoItem, in modelContext: ModelContext) -> Bool {
         let snapshot = DeletedTodoSnapshot(todo: todo)
+        beginDeleteTracking(snapshot)
         let rollback = Self.beginTrackedDelete(todo, in: modelContext)
-        return LocalMutationSave.perform(operation: "Delete todo", in: modelContext, rollbackMutation: {
+        let didSave = LocalMutationSave.perform(operation: "Delete todo", in: modelContext, rollbackMutation: {
             Self.restoreFailedDelete(rollback)
+            self.finishDeleteFailure(snapshot, in: modelContext)
         }) {
             rollback.commit()
             clearPending()
-            present(snapshot)
             AppWriteSyncService.deleteTodo(
                 id: snapshot.id,
                 owner: snapshot.ownerMember,
                 baseUpdatedAtMs: snapshot.updatedAtMs,
                 onResult: { result in
-                    if !result.isOk, !result.isRetryable,
-                       self.existingTodo(id: snapshot.id, in: modelContext) == nil
-                    {
-                        modelContext.insert(snapshot.restoredTodo())
-                        self.clearPending(matching: snapshot.id)
-                    }
-                    do {
-                        try modelContext.save()
-                    } catch {
-                        SyncStatusStore.shared.recordLocalFailure(
-                            "Delete todo",
-                            failure: .persistence,
-                        )
+                    if result.isOk {
+                        // AppWriteSyncService records the completed-write
+                        // fence before delivering this terminal result.
+                        self.finishDeleteSuccess(snapshot.id, in: modelContext)
+                    } else if !result.isRetryable {
+                        self.finishDeleteFailure(snapshot, in: modelContext)
                     }
                 },
             )
         }
+        return didSave
     }
 
     func restore(in modelContext: ModelContext) {
         guard let snapshot = pending else { return }
+        // Undo owns the row again. Keep the banner pending until the restore
+        // result arrives so an in-flight delete snapshot cannot reap it.
+        inFlightDeleteIDs.remove(snapshot.id)
         let previous: DeletedTodoSnapshot?
         let todo: TodoItem
         if let existing = existingTodo(id: snapshot.id, in: modelContext) {
@@ -239,6 +249,43 @@ final class TaskUndoStore: ObservableObject {
             await MainActor.run {
                 self?.clearPending(matching: snapshot.id)
             }
+        }
+    }
+
+    private func beginDeleteTracking(_ snapshot: DeletedTodoSnapshot) {
+        markDeleteInFlight(snapshot.id)
+        present(snapshot)
+    }
+
+    private func finishDeleteSuccess(_ id: String, in modelContext: ModelContext) {
+        inFlightDeleteIDs.remove(id)
+        clearPending(matching: id)
+        if let existing = existingTodo(id: id, in: modelContext) {
+            modelContext.delete(existing)
+            do {
+                try modelContext.save()
+            } catch {
+                SyncStatusStore.shared.recordLocalFailure(
+                    "Delete todo",
+                    failure: .persistence,
+                )
+            }
+        }
+    }
+
+    private func finishDeleteFailure(_ snapshot: DeletedTodoSnapshot, in modelContext: ModelContext) {
+        inFlightDeleteIDs.remove(snapshot.id)
+        if existingTodo(id: snapshot.id, in: modelContext) == nil {
+            modelContext.insert(snapshot.restoredTodo())
+        }
+        clearPending(matching: snapshot.id)
+        do {
+            try modelContext.save()
+        } catch {
+            SyncStatusStore.shared.recordLocalFailure(
+                "Delete todo",
+                failure: .persistence,
+            )
         }
     }
 

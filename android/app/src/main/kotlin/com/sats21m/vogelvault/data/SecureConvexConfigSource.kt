@@ -236,10 +236,19 @@ internal class SecureConvexConfigSource internal constructor(
 
     internal fun advanceCredentialEpoch(): Long = synchronized(lock) {
         val next = Math.addExact(currentCredentialEpochLocked(), 1L)
+        persistCredentialEpochLocked(next)
+        next
+    }
+
+    internal fun persistCredentialEpoch(next: Long) = synchronized(lock) {
+        require(next >= 0L) { "credential epoch must be non-negative" }
+        persistCredentialEpochLocked(next)
+    }
+
+    private fun persistCredentialEpochLocked(next: Long) {
         val editor = preferences.edit()
         putOrRemove(editor, KEY_CREDENTIAL_EPOCH, next.toString())
         if (!editor.commit()) throw IOException("credential epoch could not be persisted")
-        next
     }
 
     private fun readDeviceCredentialLocked(): ConvexDeviceCredential? =

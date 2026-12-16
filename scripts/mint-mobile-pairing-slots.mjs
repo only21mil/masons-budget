@@ -19,7 +19,7 @@
 // claim secrets. They are written 0600 to --out.
 //
 // Usage:
-//   node scripts/mint-mobile-pairing-slots.mjs --build 38 [--count 8] [--days 365] \
+//   node scripts/mint-mobile-pairing-slots.mjs --build 38 [--count 8] [--hours 24] --profile <p> \
 //     [--out /path/vv-build38-pairing-urls.json]
 
 import crypto from "node:crypto";
@@ -221,6 +221,15 @@ async function cancelPairings(pairIds) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     try {
       const result = await convexMutation("dataFiles:cancelMobilePairings", { pairIds, token: syncToken });
+      // Every requested slot must land in exactly one bucket; anything else is
+      // an unverified cancellation, so throw and let the retry loop run again.
+      const isCount = (n) => Number.isInteger(n) && n >= 0;
+      const buckets = result !== null && typeof result === "object"
+        ? [result.cancelled, result.alreadyCancelled ?? 0, Array.isArray(result.alreadyClaimed) ? result.alreadyClaimed.length : NaN, result.notFound]
+        : [NaN];
+      if (!buckets.every(isCount) || buckets.reduce((sum, n) => sum + n, 0) !== pairIds.length) {
+        throw new Error("dataFiles:cancelMobilePairings returned an unverified cancellation result.");
+      }
       console.log(`cancelled=${result.cancelled} alreadyCancelled=${result.alreadyCancelled ?? 0} alreadyClaimed=${result.alreadyClaimed?.length ?? 0} notFound=${result.notFound}`);
       return result;
     } catch (error) { lastError = error; }
@@ -241,6 +250,32 @@ for (let i = 1; i <= count; i++) {
   slots.push({ pairId, proofHash });
   urls.push(`${convexUrl}/#pair=${rawPair}`);
   redactedSlots.push({ pairId, expiresAt });
+}
+
+// Only files this run created are ever removed on failure. Exclusive create
+// ("wx" also refuses symlinks) means a destination that appeared after
+// preflight fails with EEXIST and is left untouched.
+const createdOutputs = [];
+function writeExclusive(file, text) {
+  const contents = Buffer.from(text, "utf8");
+  const fd = fs.openSync(file, "wx", 0o600);
+  createdOutputs.push(file);
+  let written = false;
+  try {
+    let offset = 0;
+    while (offset < contents.length) {
+      offset += fs.writeSync(fd, contents, offset, contents.length - offset);
+    }
+    fs.fchmodSync(fd, 0o600);
+    written = true;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch (closeError) {
+      // A close failure after a write failure must not mask the write failure.
+      if (written) throw closeError;
+    }
+  }
 }
 
 try {
@@ -266,12 +301,12 @@ try {
     throw new Error("dataFiles:createMobilePairings returned an invalid pairing result.");
   }
   fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(outFile, JSON.stringify(urls, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  fs.writeFileSync(manifestFile, JSON.stringify({ build, profile, mintedAt: new Date().toISOString(), expiresAt, note: "Redacted pairing slot manifest — no claim secrets. Distributable.", slots: redactedSlots }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  writeExclusive(outFile, JSON.stringify(urls, null, 2) + "\n");
+  writeExclusive(manifestFile, JSON.stringify({ build, profile, mintedAt: new Date().toISOString(), expiresAt, note: "Redacted pairing slot manifest — no claim secrets. Distributable.", slots: redactedSlots }, null, 2) + "\n");
 } catch (error) {
   try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { /* the original failure remains non-secret */ }
-  for (const output of [outFile, manifestFile]) {
-    if (pathTaken(output)) { try { fs.unlinkSync(output); } catch { /* retain the original failure */ } }
+  for (const output of createdOutputs) {
+    try { fs.unlinkSync(output); } catch { /* retain the original failure */ }
   }
   process.exit(1);
 }

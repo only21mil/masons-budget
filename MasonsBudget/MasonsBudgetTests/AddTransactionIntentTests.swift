@@ -26,6 +26,43 @@ final class AddTransactionIntentTests: XCTestCase {
         XCTAssertEqual(EntryFormDefaults.load(owner: .mason, method: "sofi_card", store: store), EntryFormDefaults())
     }
 
+    func testTypeSwitchesPreserveTypedFieldsAndOnlyChangeNonBuyMethods() {
+        let transitions: [(AddTransactionView.TxType, AddTransactionView.TxType)] = [
+            (.spend, .income), (.income, .spend),
+            (.spend, .transfer), (.transfer, .spend),
+            (.spend, .btcBuy),
+        ]
+        for (from, to) in transitions {
+            var form = AddTransactionFormState(
+                txType: from, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
+            )
+            form.switchType(to: to)
+            XCTAssertEqual(form.merchant, "Typed merchant")
+            XCTAssertEqual(form.selectedCategory, "Typed category")
+        }
+
+        var nonDefaultCard = AddTransactionFormState(
+            txType: .spend, method: "capital_one_vx", merchant: "Typed merchant", selectedCategory: "Typed category",
+        )
+        XCTAssertFalse(nonDefaultCard.switchType(to: .btcBuy))
+        XCTAssertEqual(nonDefaultCard.method, "capital_one_vx")
+        XCTAssertEqual(nonDefaultCard.merchant, "Typed merchant")
+        XCTAssertEqual(nonDefaultCard.selectedCategory, "Typed category")
+    }
+
+    func testExplicitMethodChangeAppliesSavedDefaults() {
+        var form = AddTransactionFormState(
+            txType: .spend, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
+        )
+        form.applyUserMethodChange(
+            to: "capital_one_vx",
+            defaults: EntryFormDefaults(category: "Travel", merchant: "Saved merchant"),
+        )
+        XCTAssertEqual(form.method, "capital_one_vx")
+        XCTAssertEqual(form.merchant, "Saved merchant")
+        XCTAssertEqual(form.selectedCategory, "Travel")
+    }
+
     func testUSDIncomeOmitsBitcoinMarkerAndSats() {
         let intent = AddTransactionAmountIntent.make(
             isIncome: true,

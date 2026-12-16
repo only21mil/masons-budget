@@ -8,6 +8,7 @@ import com.sats21m.vogelvault.data.BtcSnapshotMetadataRow
 import com.sats21m.vogelvault.data.BudgetDocumentSnapshot
 import com.sats21m.vogelvault.data.BudgetQueryScope
 import com.sats21m.vogelvault.data.ConvexConfig
+import com.sats21m.vogelvault.data.ConvexFailure
 import com.sats21m.vogelvault.data.ConvexResult
 import com.sats21m.vogelvault.data.HttpTextResponse
 import com.sats21m.vogelvault.data.MutableConvexConfigSource
@@ -17,6 +18,8 @@ import com.sats21m.vogelvault.data.RowQueryRepository
 import com.sats21m.vogelvault.data.RowQueryRepositories
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
+import com.sats21m.vogelvault.data.RowReadFailure
+import com.sats21m.vogelvault.data.rowReadFailures
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcBuy
 import com.sats21m.vogelvault.domain.Custody
@@ -26,12 +29,15 @@ import com.sats21m.vogelvault.domain.Freshness
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -339,6 +345,61 @@ class CachedRowDataSourceTest {
         }
 
     @Test
+    fun `read token fallback survives a cache authorization marker failure`() =
+        runBlocking {
+            val remote = FakeRows().apply {
+                failReadTokenInvalidOnce = true
+            }
+            val rejectedConfig =
+                ConvexConfig(
+                    deploymentUrl = "https://example.convex.cloud",
+                    readToken = "rejected-test-token",
+                    remoteReadEnabled = true,
+                )
+            val replacementConfig =
+                ConvexConfig(
+                    deploymentUrl = "https://example.convex.cloud",
+                    readToken = "replacement-test-token",
+                    remoteReadEnabled = true,
+                )
+            val configSource = MutableConvexConfigSource(rejectedConfig)
+            var fallbackCalls = 0
+            val source = CachedRowDataSource(
+                remote = remote,
+                dao = ThrowingAuthorizationMarkerDao(),
+                configSource = configSource,
+                onReadTokenInvalid = {
+                    fallbackCalls += 1
+                    configSource.update(replacementConfig)
+                    true
+                },
+            )
+
+            val loaded = source.load(FamilyMember.VICTOR)
+
+            assertEquals(1, fallbackCalls)
+            assertFalse(loaded.unauthorized)
+            assertEquals(Freshness.LIVE, loaded.data.transactions.status)
+        }
+
+    @Test
+    fun `unauthorized read remains unauthorized when cache marker fails`() =
+        runBlocking {
+            val remote = FakeRows().apply { unauthorized = true }
+            val source = CachedRowDataSource(
+                remote = remote,
+                dao = ThrowingAuthorizationMarkerDao(),
+                onUnauthorized = { false },
+            )
+
+            val loaded = source.load(FamilyMember.VICTOR)
+
+            assertTrue(loaded.unauthorized)
+            assertTrue(RowReadFailure.UNAUTHORIZED in loaded.data.rowReadFailures)
+            assertFalse(RowReadFailure.MALFORMED_PAYLOAD in loaded.data.rowReadFailures)
+        }
+
+    @Test
     fun `replacement installed by concurrent finance read still retries rows`() =
         runBlocking {
             val remote = FakeRows().apply { unauthorized = true }
@@ -620,6 +681,8 @@ private class FakeRows : RowQueryRepository {
     var unauthorized = false
     var offline = false
     var failedReason: String? = null
+    var failReadTokenInvalidOnce = false
+    private val readTokenInvalidClaimed = AtomicBoolean(false)
     var transactions: ConvexResult<RowSnapshot<Transaction>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
     var todos: ConvexResult<RowSnapshot<TodoItem>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
     var buys: ConvexResult<RowSnapshot<BtcBuy>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
@@ -629,13 +692,17 @@ private class FakeRows : RowQueryRepository {
         viewer: FamilyMember,
         month: String?,
         limit: Int?,
-    ): ConvexResult<RowSnapshot<Transaction>> =
-        when {
+    ): ConvexResult<RowSnapshot<Transaction>> {
+        if (failReadTokenInvalidOnce && readTokenInvalidClaimed.compareAndSet(false, true)) {
+            return ConvexResult.Failed(ConvexFailure.ReadTokenInvalid)
+        }
+        return when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
             else -> transactions
         }
+    }
 
     override suspend fun listTodos(
         viewer: FamilyMember,
@@ -739,4 +806,46 @@ private class FakeRows : RowQueryRepository {
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             else -> ConvexResult.Disabled
         }
+}
+
+private class ThrowingAuthorizationMarkerDao : VaultCacheDao() {
+    override fun observeLatestGeneration(viewerKey: String, credentialEpoch: Long): Flow<CacheGeneration?> =
+        flowOf(null)
+
+    override suspend fun insertCacheGeneration(generation: CacheGeneration) = error("unused")
+    override suspend fun nextCacheGeneration(): Long = error("unused")
+    override suspend fun deleteOtherCredentialGenerations(viewerKey: String, credentialEpoch: Long): Int = error("unused")
+    override fun observeTransactions(queryKey: String): Flow<List<CachedTransactionEntity>> = flowOf(emptyList())
+    override fun observeTodos(queryKey: String): Flow<List<CachedTodoEntity>> = flowOf(emptyList())
+    override fun observeBtcBuys(queryKey: String): Flow<List<CachedBtcBuyEntity>> = flowOf(emptyList())
+    override fun observeBtcAccounts(queryKey: String): Flow<List<CachedBtcAccountEntity>> = flowOf(emptyList())
+    override fun observeActiveSnapshot(queryKey: String): Flow<QuerySnapshotEntity?> = flowOf(null)
+    override fun observeSnapshotState(queryKey: String): Flow<QuerySnapshotEntity?> = flowOf(null)
+    override suspend fun snapshots(queryKey: String): List<QuerySnapshotEntity> = error("unused")
+    override suspend fun nextGeneration(queryKey: String): Long = error("unused")
+    override suspend fun insertSnapshot(snapshot: QuerySnapshotEntity) = error("unused")
+    override suspend fun insertTransactions(rows: List<CachedTransactionEntity>) = error("unused")
+    override suspend fun insertTodos(rows: List<CachedTodoEntity>) = error("unused")
+    override suspend fun insertBtcBuys(rows: List<CachedBtcBuyEntity>) = error("unused")
+    override suspend fun insertBtcAccounts(rows: List<CachedBtcAccountEntity>) = error("unused")
+    override suspend fun countTransactions(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countTodos(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBtcBuys(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBtcAccounts(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun finishSnapshot(
+        queryKey: String,
+        generation: Long,
+        finishedAtMs: Long,
+        rowCount: Long,
+        isComplete: Boolean,
+        completeness: String,
+    ) = error("unused")
+    override suspend fun deactivateSnapshots(queryKey: String) = error("unused")
+    override suspend fun activateSnapshot(queryKey: String, generation: Long, activatedAtMs: Long): Int = error("unused")
+    override suspend fun invalidateActiveSnapshotForAuthorization(queryKey: String, rejectedAtMs: Long): Int =
+        error("unused")
+    override suspend fun pruneOldSnapshots(queryKey: String) = error("unused")
+
+    override suspend fun markUnauthorized(queryKey: String, rejectedAtMs: Long): Int =
+        error("SQLCipher marker failure")
 }

@@ -1180,8 +1180,17 @@ final class ConvexSyncService {
         // remote delete starts immediately. Do not resurrect it if a sync lands
         // while that delete is still in flight. Same-actor (@MainActor) read.
         let pendingDeleteID = TaskUndoStore.shared.pending?.id
+        let inFlightDeleteIDs = TaskUndoStore.shared.inFlightDeleteIDs
+        let pendingDeleteIDs: Set<String> = pendingDeleteID.map { [$0] } ?? []
+        let deletingIDs = inFlightDeleteIDs.union(pendingDeleteIDs)
 
         for remote in remoteTodos {
+            if inFlightDeleteIDs.contains(remote.id) {
+                if let local = existingById[remote.id] {
+                    context.delete(local)
+                }
+                continue
+            }
             if let local = existingById[remote.id] {
                 guard viewer.canAccessTodo(ownedBy: local.ownerMember) else {
                     log.warning("Skipping imported todo \(remote.id): id belongs to another profile")
@@ -1229,6 +1238,7 @@ final class ConvexSyncService {
                     log.warning("Skipping imported todo \(remote.id): id already owned by another source")
                     continue
                 }
+                guard !writtenAfterFetch(local.id) else { continue }
                 // Content lane: strict `>` — see the tie-break policy above.
                 if remote.updatedAt > local.updatedAt {
                     local.title = remote.title
@@ -1247,21 +1257,19 @@ final class ConvexSyncService {
                     local.sourceFile = remote.sourceFile
                     local.createdBy = "mc2"
                 }
-                if local.hasServerAuthority || !writtenAfterFetch(local.id) {
-                    Self.installTodoRevision(local, revision: remote.updatedAtMs)
-                }
-            } else if remote.id != pendingDeleteID, !writtenAfterFetch(remote.id) {
+                Self.installTodoRevision(local, revision: remote.updatedAtMs)
+            } else if !deletingIDs.contains(remote.id), !writtenAfterFetch(remote.id) {
                 // A delete that completed after the fetch started outranks the
                 // stale snapshot that still lists the todo.
                 context.insert(remote)
             }
         }
 
-        for local in scopedLegacyImports where remoteById[local.id] == nil && !writtenAfterFetch(local.id) {
+        for local in scopedLegacyImports where remoteById[local.id] == nil && !deletingIDs.contains(local.id) && !writtenAfterFetch(local.id) {
             context.delete(local)
         }
         for local in scopedAuthoritativeApp
-            where remoteById[local.id] == nil && local.id != pendingDeleteID && !writtenAfterFetch(local.id)
+            where remoteById[local.id] == nil && !deletingIDs.contains(local.id) && !writtenAfterFetch(local.id)
         {
             context.delete(local)
         }

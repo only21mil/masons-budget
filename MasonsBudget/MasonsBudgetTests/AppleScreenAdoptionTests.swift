@@ -290,7 +290,7 @@ final class AppleScreenAdoptionTests: XCTestCase {
         for lastError in ["Offline"] {
             XCTAssertEqual(
                 ContentView.readSyncMessage(hasReadToken: false, lastError: lastError),
-                "You're offline — viewing last saved snapshot.",
+                "You're offline — connect to load your household data.",
             )
         }
         // Once reads are configured, absent balances or prices can request refresh.
@@ -457,10 +457,10 @@ final class AppleScreenAdoptionTests: XCTestCase {
                 }
                 row = ["owner": "victor", "schemaVersion": integer(1), "asOf": day, "accounts": accounts,
                        "totals": ["sats": integer(355_000_000), "exchangeSats": integer(0), "selfCustodySats": integer(355_000_000)]]
-            case "tables:listIncome":
+            case "tables:listIncomePage":
                 row = ["incomeId": "packet-income", "owner": "victor", "date": day, "month": month,
                        "amountCents": integer(500_000), "source": "Fixture paycheck", "updatedAtMs": 1]
-            case "tables:listBtcBillPays":
+            case "tables:listBtcBillPaysPage":
                 row = ["billPayId": "packet-bill", "owner": "victor", "date": day, "month": month,
                        "amountUsdCents": integer(10_000), "btcSpentSats": integer(100_000), "btcPriceCents": integer(10_000_000),
                        "feeUsdCents": integer(100), "budgetEffect": "budget_category", "merchant": "Electric company", "category": "Housing"]
@@ -473,8 +473,15 @@ final class AppleScreenAdoptionTests: XCTestCase {
             default:
                 throw URLError(.notConnectedToInternet)
             }
-            let value: [String: Any] = path == "tables:getBudgetDocument"
-                ? ["complete": true, "document": row] : ["complete": true, "rows": [row]]
+            let value: [String: Any]
+            if path == "tables:getBudgetDocument" {
+                value = ["complete": true, "document": row]
+            } else if path == "tables:listIncomePage" || path == "tables:listBtcBillPaysPage" {
+                value = ["contractVersion": 1, "owner": "victor", "rows": [row],
+                         "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
+            } else {
+                value = ["complete": true, "rows": [row]]
+            }
             let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
             return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
                                                       httpVersion: nil, headerFields: nil)))

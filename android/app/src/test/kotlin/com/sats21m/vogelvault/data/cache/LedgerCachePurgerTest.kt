@@ -1,5 +1,6 @@
 package com.sats21m.vogelvault.data.cache
 
+import com.sats21m.vogelvault.advanceCredentialEpochInOrder
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -17,6 +18,39 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class LedgerCachePurgerTest {
+    @Test
+    fun `epoch advance reads before write and queues purge before publishing`() {
+        val events = mutableListOf<String>()
+        var reads = 0
+        var persisted: Long? = null
+        var published: Long? = null
+
+        val next = advanceCredentialEpochInOrder(
+            currentEpoch = {
+                reads += 1
+                7L
+            },
+            persistEpoch = {
+                persisted = it
+                events += "persist"
+            },
+            enqueuePurge = {
+                check(persisted == 8L)
+                events += "purge-queued"
+            },
+            publishEpoch = {
+                published = it
+                events += "publish"
+            },
+        )
+
+        assertEquals(1, reads)
+        assertEquals(8L, next)
+        assertEquals(8L, persisted)
+        assertEquals(8L, published)
+        assertEquals(listOf("persist", "purge-queued", "publish"), events)
+    }
+
     @Test
     fun `a queued purge runs before the fallback retry commit at the advanced epoch`() = runBlocking {
         val events = Collections.synchronizedList(mutableListOf<String>())

@@ -12,7 +12,6 @@ enum ConvexRowScope: String, Sendable {
 /// the client boundary, and every Bitcoin case requires an explicit scope.
 enum ConvexRowQuery: Sendable {
     case transactions(viewer: FamilyMember)
-    case income(viewer: FamilyMember, month: String?)
     case todos(viewer: FamilyMember)
     case btcBuys(viewer: FamilyMember, scope: ConvexRowScope)
     case btcBillPays(viewer: FamilyMember, scope: ConvexRowScope)
@@ -27,7 +26,6 @@ enum ConvexRowQuery: Sendable {
     var path: String {
         switch self {
         case .transactions: "tables:listTransactions"
-        case .income: "tables:listIncome"
         case .todos: "tables:listTodos"
         case .btcBuys: "tables:listBtcBuys"
         case .btcBillPays: "tables:listBtcBillPays"
@@ -45,12 +43,6 @@ enum ConvexRowQuery: Sendable {
         switch self {
         case let .transactions(viewer), let .todos(viewer):
             ["viewer": viewer.rawValue]
-        case let .income(viewer, month):
-            if let month {
-                ["viewer": viewer.rawValue, "month": month]
-            } else {
-                ["viewer": viewer.rawValue]
-            }
         case let .btcBuys(viewer, scope),
              let .btcBillPays(viewer, scope),
              let .btcAccounts(viewer, scope),

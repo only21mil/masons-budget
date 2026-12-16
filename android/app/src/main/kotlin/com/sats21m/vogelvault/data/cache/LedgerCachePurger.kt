@@ -14,10 +14,10 @@ import kotlinx.coroutines.sync.withLock
  * Purges and [CachedRowDataSource] commits share one [ledgerMutex], and a
  * coroutine mutex grants the lock first come, first served. [launch] starts the
  * purge `UNDISPATCHED`, so before it returns the purge either holds the mutex
- * or is already queued for it. The caller advances the credential epoch first,
- * so any load that later reads the new epoch, including the fallback retry after
- * a rejected read token, queues its commit behind this purge and can never be
- * wiped by it.
+ * or is already queued for it. The caller publishes the new credential epoch
+ * only after this queueing point, so any load that reads the new epoch,
+ * including the fallback retry after a rejected read token, queues its commit
+ * behind this purge and can never be wiped by it.
  */
 internal class LedgerCachePurger(
     private val ledgerMutex: Mutex,

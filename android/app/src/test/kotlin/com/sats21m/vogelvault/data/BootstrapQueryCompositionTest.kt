@@ -138,7 +138,6 @@ private class GoldenQueryPoster : HttpPoster {
         val path = Json.parseToJsonElement(body).jsonObject["path"]!!.jsonPrimitive.content
         paths += path
         val fixture = when (path) {
-            "tables:rowCounts" -> "row-counts.json"
             "tables:listBtcBalanceDocuments" -> "btc-balance.json"
             "tables:getFinanceDocument" -> "finance.json"
             "marketQuotes:getSnapshot" -> "quotes.json"
