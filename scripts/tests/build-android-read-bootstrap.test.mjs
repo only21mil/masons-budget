@@ -103,23 +103,31 @@ test("output must be new and beneath HOME work", async () => {
   );
 });
 
-test("Gradle locks combined intent to guarded bootstrap builds", async () => {
+test("Gradle embeds the bootstrap pairing only inside the guarded local branch", async () => {
   const source = await readFile(
     path.join(repoRoot, "android/app/build.gradle.kts"),
     "utf8",
   );
-  const field = "CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE";
-  assert.equal(source.match(new RegExp(field, "g"))?.length, 2);
+  const field = "CONVEX_READ_BOOTSTRAP_PAIR";
+  // Default for every build: an empty pairing.
   assert.match(
     source,
-    new RegExp(
-      `buildConfigField\\("boolean", "${field}", "false"\\)`,
+    new RegExp(`buildConfigField\\("String", "${field}", "\\\\"\\\\""\\)`),
+  );
+  // The only override sits inside the `localAndroidReadBootstrap != null` branch.
+  const overrides = [
+    ...source.matchAll(
+      /if \(localAndroidReadBootstrap != null\) \{([\s\S]*?)\n {12}\}/g,
     ),
-  );
+  ];
+  assert.equal(overrides.length, 1);
   assert.match(
-    source,
-    new RegExp(`"boolean",\\s*"${field}",\\s*"true"`),
+    overrides[0][1],
+    new RegExp(`"String",\\s*"${field}",\\s*"\\\\"\\$localAndroidReadBootstrap\\\\""`),
   );
+  assert.equal(source.match(new RegExp(field, "g"))?.length, 2);
+  // Contract 2.5 removed the todo-write intent flag for good.
+  assert.doesNotMatch(source, /CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE/);
 });
 
 test("manual workflow retains branch signer cleanup and retention gates", async () => {
@@ -182,7 +190,6 @@ test("approved manual CI builds bootstrap then scrubbed clean APK with exact unc
           `public static final String CONVEX_READ_BOOTSTRAP_PAIR = "${
             combined ? validPairingCode() : ""
           }";`,
-          `public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = ${combined};`,
         ].join("\n"),
       );
     }
@@ -248,13 +255,18 @@ test("approved manual CI builds bootstrap then scrubbed clean APK with exact unc
   assert.equal((await stat(cleanOutput)).mode & 0o777, 0o600);
 });
 
-test("clean replacement fails closed if generated todo-write intent remains true", async () => {
-  const directory = await privateDirectory("vv-android-bootstrap-clean-guard-");
+// Drives buildAndroidReadBootstrap with synthetic BuildConfig.java contents.
+// `bootstrapLines(pairing)` / `cleanLines()` return the generated file lines for
+// the first (bootstrap) and second (clean) assembly.
+async function runGuardedBuild(prefix, { bootstrapLines, cleanLines, clean }) {
+  const directory = await privateDirectory(prefix);
   const input = await pairingFile(directory);
   const intermediates = path.join(directory, "intermediates");
   const fakeGeneratedApk = path.join(intermediates, "generated.apk");
   const fakeBuildConfig = path.join(intermediates, "BuildConfig.java");
   const stableDebugKeystore = path.join(directory, "stable-debug.keystore");
+  const output = path.join(directory, "bootstrap.apk");
+  const cleanOutput = clean ? path.join(directory, "clean.apk") : undefined;
   await writeFile(stableDebugKeystore, "test-keystore", { mode: 0o600 });
   await chmod(stableDebugKeystore, 0o600);
   let assemblies = 0;
@@ -265,91 +277,81 @@ test("clean replacement fails closed if generated todo-write intent remains true
       writeFileSync(fakeGeneratedApk, "test-apk-bytes");
       writeFileSync(
         fakeBuildConfig,
-        [
-          'public static final String CONVEX_READ_TOKEN = "";',
-          `public static final String CONVEX_READ_BOOTSTRAP_PAIR = "${
-            assemblies === 1 ? validPairingCode() : ""
-          }";`,
-          "public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = true;",
-        ].join("\n"),
+        (assemblies === 1 ? bootstrapLines(validPairingCode()) : cleanLines()).join("\n"),
       );
     }
     return { status: 0, error: undefined };
   };
+  const invoke = () =>
+    buildAndroidReadBootstrap({
+      pairingFile: input,
+      output,
+      cleanOutput,
+      processEnv: {
+        ...process.env,
+        HOME: os.homedir(),
+        CI: "",
+        VOGEL_DEBUG_KEYSTORE: stableDebugKeystore,
+      },
+      spawn,
+      generatedApkPath: fakeGeneratedApk,
+      generatedBuildConfigPath: fakeBuildConfig,
+      intermediatesPath: intermediates,
+    });
+  return { directory, intermediates, output, cleanOutput, invoke, assemblies: () => assemblies };
+}
 
-  assert.throws(
-    () =>
-      buildAndroidReadBootstrap({
-        pairingFile: input,
-        output: path.join(directory, "bootstrap.apk"),
-        cleanOutput: path.join(directory, "clean.apk"),
-        processEnv: {
-          ...process.env,
-          HOME: os.homedir(),
-          CI: "true",
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "workflow_dispatch",
-          VOGEL_VAULT_ANDROID_BOOTSTRAP_CI_PURPOSE:
-            GITHUB_ACTIONS_READ_BOOTSTRAP_PURPOSE,
-          VOGEL_DEBUG_KEYSTORE: stableDebugKeystore,
-        },
-        spawn,
-        generatedApkPath: fakeGeneratedApk,
-        generatedBuildConfigPath: fakeBuildConfig,
-        intermediatesPath: intermediates,
-      }),
-    /retained read-bootstrap material/,
-  );
-  assert.equal(assemblies, 2);
-  await assert.rejects(stat(path.join(directory, "clean.apk")), /ENOENT/);
-  await assert.rejects(stat(intermediates), /ENOENT/);
+const READ_TOKEN_LINE = 'public static final String CONVEX_READ_TOKEN = "";';
+const pairLine = (value) =>
+  `public static final String CONVEX_READ_BOOTSTRAP_PAIR = "${value}";`;
+const REMOVED_FLAG_LINE =
+  "public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = false;";
+
+test("bootstrap copy fails closed on missing pairing, non-empty read token, or the removed todo-write flag", async () => {
+  for (const [name, lines] of [
+    ["missing-pair", () => [READ_TOKEN_LINE, pairLine("")]],
+    ["wrong-pair", () => [READ_TOKEN_LINE, pairLine("android-read-wrong.wrong")]],
+    [
+      "read-token",
+      (pairing) => [
+        'public static final String CONVEX_READ_TOKEN = "synthetic-read-token";',
+        pairLine(pairing),
+      ],
+    ],
+    ["removed-flag", (pairing) => [READ_TOKEN_LINE, pairLine(pairing), REMOVED_FLAG_LINE]],
+  ]) {
+    const run = await runGuardedBuild(`vv-android-bootstrap-${name}-`, {
+      bootstrapLines: lines,
+      cleanLines: () => [READ_TOKEN_LINE, pairLine("")],
+    });
+    assert.throws(run.invoke, /exact device-scoped enrollment material/, name);
+    await assert.rejects(stat(run.output), /ENOENT/, name);
+    await assert.rejects(stat(run.intermediates), /ENOENT/, name);
+  }
 });
 
-test("bootstrap copy fails closed when generated todo-write intent is false", async () => {
-  const directory = await privateDirectory("vv-android-bootstrap-intent-guard-");
-  const input = await pairingFile(directory);
-  const intermediates = path.join(directory, "intermediates");
-  const fakeGeneratedApk = path.join(intermediates, "generated.apk");
-  const fakeBuildConfig = path.join(intermediates, "BuildConfig.java");
-  const stableDebugKeystore = path.join(directory, "stable-debug.keystore");
-  const output = path.join(directory, "bootstrap.apk");
-  await writeFile(stableDebugKeystore, "test-keystore", { mode: 0o600 });
-  await chmod(stableDebugKeystore, 0o600);
-
-  assert.throws(
-    () =>
-      buildAndroidReadBootstrap({
-        pairingFile: input,
-        output,
-        processEnv: {
-          ...process.env,
-          HOME: os.homedir(),
-          CI: "",
-          VOGEL_DEBUG_KEYSTORE: stableDebugKeystore,
-        },
-        spawn: (command) => {
-          if (String(command).endsWith("gradlew")) {
-            mkdirSync(intermediates, { recursive: true });
-            writeFileSync(fakeGeneratedApk, "test-apk-bytes");
-            writeFileSync(
-              fakeBuildConfig,
-              [
-                'public static final String CONVEX_READ_TOKEN = "";',
-                `public static final String CONVEX_READ_BOOTSTRAP_PAIR = "${validPairingCode()}";`,
-                "public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = false;",
-              ].join("\n"),
-            );
-          }
-          return { status: 0, error: undefined };
-        },
-        generatedApkPath: fakeGeneratedApk,
-        generatedBuildConfigPath: fakeBuildConfig,
-        intermediatesPath: intermediates,
-      }),
-    /combined enrollment intent/,
-  );
-  await assert.rejects(stat(output), /ENOENT/);
-  await assert.rejects(stat(intermediates), /ENOENT/);
+test("clean replacement fails closed if it retains the pairing, a read token, or the removed todo-write flag", async () => {
+  for (const [name, lines] of [
+    ["retained-pair", () => [READ_TOKEN_LINE, pairLine(validPairingCode())]],
+    [
+      "read-token",
+      () => [
+        'public static final String CONVEX_READ_TOKEN = "synthetic-read-token";',
+        pairLine(""),
+      ],
+    ],
+    ["removed-flag", () => [READ_TOKEN_LINE, pairLine(""), REMOVED_FLAG_LINE]],
+  ]) {
+    const run = await runGuardedBuild(`vv-android-bootstrap-clean-${name}-`, {
+      bootstrapLines: (pairing) => [READ_TOKEN_LINE, pairLine(pairing)],
+      cleanLines: lines,
+      clean: true,
+    });
+    assert.throws(run.invoke, /retained read-bootstrap material/, name);
+    assert.equal(run.assemblies(), 2, name);
+    await assert.rejects(stat(run.cleanOutput), /ENOENT/, name);
+    await assert.rejects(stat(run.intermediates), /ENOENT/, name);
+  }
 });
 
 test("build refuses CI before invoking Gradle", async () => {

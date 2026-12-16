@@ -31,12 +31,12 @@ final class AddTransactionIntentTests: XCTestCase {
             var form = AddTransactionFormState(
                 txType: .spend, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
             )
-            form.switchType(to: to)
+            let methodChanged = form.switchType(to: to)
             if to == .income {
+                XCTAssertTrue(methodChanged)
                 XCTAssertEqual(form.method, TransactionSourceCatalog.defaultSource(for: .income))
-            } else if to == .spend {
-                XCTAssertEqual(form.method, "sofi_card")
             } else {
+                XCTAssertFalse(methodChanged)
                 XCTAssertEqual(form.method, "sofi_card")
             }
             XCTAssertEqual(form.merchant, "Typed merchant")
@@ -50,6 +50,14 @@ final class AddTransactionIntentTests: XCTestCase {
         XCTAssertEqual(nonDefaultCard.method, "capital_one_vx")
         XCTAssertEqual(nonDefaultCard.merchant, "Typed merchant")
         XCTAssertEqual(nonDefaultCard.selectedCategory, "Typed category")
+
+        var incomeForm = AddTransactionFormState(
+            txType: .income, method: "river", merchant: "Typed income", selectedCategory: "Typed category",
+        )
+        XCTAssertTrue(incomeForm.switchType(to: .spend))
+        XCTAssertEqual(incomeForm.method, "sofi_card")
+        XCTAssertEqual(incomeForm.merchant, "Typed income")
+        XCTAssertEqual(incomeForm.selectedCategory, "Typed category")
     }
 
     func testExplicitMethodChangeAppliesSavedDefaults() {

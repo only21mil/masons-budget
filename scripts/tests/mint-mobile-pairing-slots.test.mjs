@@ -403,7 +403,8 @@ test("a destination raced in after preflight is never overwritten or removed", a
     await mkdir(path.dirname(outA), { recursive: true });
     const raceA = await harness.mint(outA, outA);
     assert.equal(raceA.status, 1);
-    assert.match(raceA.output, /ERROR:/);
+    assert.equal(raceA.output.trim(), "cancelled=1 alreadyCancelled=0 alreadyClaimed=0 notFound=0");
+    assert.doesNotMatch(raceA.output, /synthetic-sync-token|ERROR:/);
     assert.equal(await readFile(outA, "utf8"), "raced-in\n");
     await assert.rejects(access(manifestA), /ENOENT/);
 
@@ -414,7 +415,8 @@ test("a destination raced in after preflight is never overwritten or removed", a
     await mkdir(path.dirname(outB), { recursive: true });
     const raceB = await harness.mint(outB, manifestB);
     assert.equal(raceB.status, 1);
-    assert.match(raceB.output, /ERROR:/);
+    assert.equal(raceB.output.trim(), "cancelled=1 alreadyCancelled=0 alreadyClaimed=0 notFound=0");
+    assert.doesNotMatch(raceB.output, /synthetic-sync-token|ERROR:/);
     assert.equal(await readFile(manifestB, "utf8"), "raced-in\n");
     await assert.rejects(access(outB), /ENOENT/);
 
@@ -423,6 +425,34 @@ test("a destination raced in after preflight is never overwritten or removed", a
       "dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings",
       "dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings",
     ]);
+  } finally {
+    harness.server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a structured server error never leaks errorMessage, token, or proof material", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-leak-"));
+  const requestBodies = [];
+  const harness = await startMintHarness(directory, (payload) => {
+    requestBodies.push(JSON.stringify(payload));
+    return payload.path === "dataFiles:cancelMobilePairings"
+      ? cancelledAll
+      : { status: "error", errorData: { code: "VALIDATION_FAILED" }, errorMessage: "SERVER-SECRET-DETAIL" };
+  });
+  try {
+    const out = path.join(directory, "pairing-urls.json");
+    const result = await harness.mint(out);
+    assert.equal(result.status, 1);
+    assert.deepEqual(harness.seen, ["dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings"]);
+    assert.equal(result.output.trim(), "cancelled=1 alreadyCancelled=0 alreadyClaimed=0 notFound=0");
+    assert.doesNotMatch(result.output, /SERVER-SECRET-DETAIL|synthetic-sync-token|ERROR:|#pair=|proofHash/);
+    // Prove the sensitive material really was in the request the script sent.
+    const proofHash = JSON.parse(requestBodies[0]).args.slots[0].proofHash;
+    assert.match(proofHash, /^[0-9a-f]{64}$/);
+    assert.equal(result.output.includes(proofHash), false);
+    await assert.rejects(access(out), /ENOENT/);
+    await assert.rejects(access(out.replace(/\.json$/, "-slots.json")), /ENOENT/);
   } finally {
     harness.server.close();
     await rm(directory, { recursive: true, force: true });

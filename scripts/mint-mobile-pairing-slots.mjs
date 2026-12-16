@@ -209,9 +209,21 @@ async function convexMutation(fnPath, fnArgs) {
   if (!resp.ok) {
     throw new Error(`${fnPath} failed with HTTP ${resp.status}`);
   }
-  const body = await resp.json();
-  if (body.status !== "success") {
-    throw new Error(`${fnPath} failed: ${body.errorMessage || resp.status}`);
+  let body;
+  try {
+    body = await resp.json();
+  } catch {
+    // No response snippet: the body may echo request arguments.
+    throw new Error(`${fnPath} returned invalid JSON (HTTP ${resp.status})`);
+  }
+  if (body?.status !== "success") {
+    // Never interpolate server-authored errorMessage text; Convex validation
+    // errors can echo request arguments such as the token or a proof hash.
+    const code =
+      typeof body?.errorData?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(body.errorData.code)
+        ? body.errorData.code
+        : null;
+    throw new Error(`${fnPath} failed${code ? ` (${code})` : ` (HTTP ${resp.status})`}`);
   }
   return body.value;
 }
@@ -304,12 +316,13 @@ try {
   fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
   writeExclusive(outFile, JSON.stringify(urls, null, 2) + "\n");
   writeExclusive(manifestFile, JSON.stringify({ build, profile, mintedAt: new Date().toISOString(), expiresAt, note: "Redacted pairing slot manifest — no claim secrets. Distributable.", slots: redactedSlots }, null, 2) + "\n");
-} catch (error) {
-  try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { /* the original failure remains non-secret */ }
+} catch {
+  // Contract 1 §1.6: print only the cancellation summary (from cancelPairings),
+  // never the failure message, then exit 1.
+  try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { /* summary unavailable; print nothing else */ }
   for (const output of createdOutputs) {
-    try { fs.unlinkSync(output); } catch { /* retain the original failure */ }
+    try { fs.unlinkSync(output); } catch { /* best effort */ }
   }
-  console.error(`ERROR: ${error instanceof Error ? error.message : "Pairing failed."}`);
   process.exit(1);
 }
 

@@ -235,7 +235,7 @@ open class VaultApplication : Application() {
                     try {
                         storedConvexConfigSource.removeReadToken()
                         val updated = storedConvexConfigSource.current()
-                        publishConfigAfterPurgeAndEpoch { convexConfigSource.update(updated) }
+                        publishConfigBeforeEpoch { convexConfigSource.update(updated) }
                     } catch (error: IOException) {
                         applicationLog.warning(
                             "Legacy read-token scrub skipped: ${error.javaClass.simpleName}",
@@ -375,15 +375,6 @@ open class VaultApplication : Application() {
         }
     }
 
-    /**
-     * Process-owned entry point for a credential transition. It persists the
-     * next epoch, queues the purge, publishes configuration, then publishes the
-     * epoch so concurrent loads cannot pair a new epoch with old configuration.
-     */
-    internal open fun launchLedgerCachePurge() {
-        advanceCredentialEpoch()
-    }
-
     private val convexConfigLock = Any()
 
     private val storedConvexConfigSource: SecureConvexConfigSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -404,7 +395,7 @@ open class VaultApplication : Application() {
      * The in-process epoch never moves backward or repeats: when the durable
      * write fails it still advances past its current value.
      */
-    private fun advanceCredentialEpoch(publishConfig: () -> Unit = {}): Long =
+    private fun advanceCredentialEpoch(publishConfig: () -> Unit): Long =
         synchronized(convexConfigLock) {
             val next = advanceCredentialEpochInOrder(
                 currentEpoch = { credentialEpochState.value },
@@ -418,7 +409,13 @@ open class VaultApplication : Application() {
             next
         }
 
-    internal open fun publishConfigAfterPurgeAndEpoch(publishConfig: () -> Unit) {
+    /**
+     * Publishes configuration through the credential-transition cache fence.
+     * The fence performs exactly four steps in order: persist, enqueuePurge,
+     * publishConfig, publishEpoch. This prevents concurrent loads from pairing
+     * a new epoch with old state.
+     */
+    internal open fun publishConfigBeforeEpoch(publishConfig: () -> Unit) {
         advanceCredentialEpoch(publishConfig)
     }
 
@@ -444,7 +441,7 @@ open class VaultApplication : Application() {
             stored = storedConvexConfigSource,
             effective = convexConfigSource,
             storageLock = convexConfigLock,
-            publishEffectiveConfig = ::publishConfigAfterPurgeAndEpoch,
+            publishEffectiveConfig = ::publishConfigBeforeEpoch,
         )
     }
 
@@ -632,12 +629,12 @@ open class VaultApplication : Application() {
             )
         synchronized(convexConfigLock) {
             storedConvexConfigSource.update(next)
-            publishConfigAfterPurgeAndEpoch { convexConfigSource.update(next) }
+            publishConfigBeforeEpoch { convexConfigSource.update(next) }
         }
     }
 
     /**
-     * Reset removes both grants created by combined bootstrap enrollment.
+     * Reset removes both grants created by device bootstrap enrollment.
      * Clearing the device credential first prevents retained todo access if the
      * later read-config commit fails. Repeating reset on empty storage succeeds.
      *
@@ -651,7 +648,7 @@ open class VaultApplication : Application() {
                 resetStoredConvexBootstrap(
                     stored = storedConvexConfigSource,
                     effective = convexConfigSource,
-                    publishEffectiveConfig = ::publishConfigAfterPurgeAndEpoch,
+                    publishEffectiveConfig = ::publishConfigBeforeEpoch,
                 )
             reset
         }
@@ -662,7 +659,7 @@ open class VaultApplication : Application() {
                 rejected = rejected,
                 stored = storedConvexConfigSource,
                 effective = convexConfigSource,
-                publishEffectiveConfig = ::publishConfigAfterPurgeAndEpoch,
+                publishEffectiveConfig = ::publishConfigBeforeEpoch,
             )
         }
 
@@ -678,7 +675,7 @@ open class VaultApplication : Application() {
                 // advanced epoch. The purge is already queued on the ledger
                 // mutex when this returns, so it runs before that retry's
                 // commit and cannot wipe it.
-                publishConfigAfterPurgeAndEpoch { convexConfigSource.update(updated) }
+                publishConfigBeforeEpoch { convexConfigSource.update(updated) }
                 updated.allowsRemoteRead
             } catch (_: IOException) {
                 false
@@ -694,7 +691,6 @@ internal const val PRODUCTION_DEPLOYMENT = com.sats21m.vogelvault.data.HOUSEHOLD
 internal fun bundledReadBootstrapPair(): String =
     BuildConfig.CONVEX_READ_BOOTSTRAP_PAIR
 
-/** Public build intent only; no credential or capability value enters UI state. */
 internal fun initialConvexConfig(stored: ConvexConfig): ConvexConfig =
     stored.takeIf(ConvexConfig::allowsRemoteRead) ?: ConvexConfig()
 

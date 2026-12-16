@@ -525,6 +525,47 @@ class SecureConvexConfigSourceTest {
     }
 
     @Test
+    fun `late device rejection leaves newer stored and effective credential untouched`() {
+        val rejectedDevice =
+            ConvexDeviceCredential("rejected-device", "r".repeat(43), FamilyMember.MASON)
+        val newerDevice =
+            ConvexDeviceCredential("newer-device", "n".repeat(43), FamilyMember.MASON)
+        val rejectedConfig =
+            ConvexConfig(
+                deploymentUrl = "https://example.convex.cloud",
+                deviceCredential = rejectedDevice,
+                remoteReadEnabled = true,
+            )
+        val newerConfig =
+            ConvexConfig(
+                deploymentUrl = "https://example.convex.cloud",
+                deviceCredential = newerDevice,
+                remoteReadEnabled = true,
+            )
+        source.commitBootstrap(newerConfig, newerDevice)
+        val effective = MutableConvexConfigSource(newerConfig)
+        var hookCalls = 0
+
+        assertFalse(
+            recoverRejectedStoredConvexConfig(
+                rejected = rejectedConfig,
+                stored = source,
+                effective = effective,
+                publishEffectiveConfig = { publish ->
+                    hookCalls += 1
+                    publish()
+                },
+            ),
+        )
+
+        assertEquals(0, hookCalls)
+        assertEquals(newerDevice, source.current().deviceCredential)
+        assertEquals(newerDevice, effective.current().deviceCredential)
+        assertEquals(newerConfig.deploymentUrl, effective.current().deploymentUrl)
+        assertEquals(newerConfig.readiness, effective.current().readiness)
+    }
+
+    @Test
     fun `tampered ciphertext fails closed instead of returning partial config`() {
         source.update(
             ConvexConfig(

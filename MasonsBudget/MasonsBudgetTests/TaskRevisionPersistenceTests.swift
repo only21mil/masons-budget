@@ -454,6 +454,10 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         try context.save()
         let snapshot = DeletedTodoSnapshot(todo: todo)
         let oldToken = TaskUndoStore.shared.beginDeleteTracking(snapshot)
+        defer {
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(todo.id)
+        }
         context.delete(todo)
         try context.save()
         TaskUndoStore.shared.restore(in: context)
@@ -462,8 +466,6 @@ final class TaskRevisionPersistenceTests: XCTestCase {
 
         XCTAssertNotNil(try context.fetch(FetchDescriptor<TodoItem>()).first(where: { $0.id == todo.id }))
         XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
-        TaskUndoStore.shared.dismiss()
-        TaskUndoStore.shared.clearDeleteInFlight(todo.id)
     }
 
     func testReplaceTodosPreservesPostFetchLocalEditOnMC2TodoWithOlderTimestamp() throws {

@@ -50,7 +50,8 @@ struct AddTransactionFormState: Equatable {
         return true
     }
 
-    /// Applies defaults only for an explicit user method selection.
+    /// Applies saved defaults for the selected method when the form appears,
+    /// the profile changes, or the user explicitly selects a method.
     mutating func applyUserMethodChange(
         to newMethod: String,
         defaults: EntryFormDefaults,

@@ -148,20 +148,16 @@ final class TaskUndoStore: ObservableObject {
     static let shared = TaskUndoStore()
 
     @Published private(set) var pending: DeletedTodoSnapshot?
+    private var nextDeleteToken: UInt64 = 0
     /// Delete requests outlive the six-second undo banner. A sync snapshot
     /// must not reinsert one of these rows until the remote operation reaches
     /// a terminal result.
-    private var nextDeleteToken: UInt64 = 0
     private(set) var inFlightDeleteTokens: [String: UInt64] = [:]
     var inFlightDeleteIDs: Set<String> { Set(inFlightDeleteTokens.keys) }
 
     private var expiryTask: Task<Void, Never>?
 
     private init() {}
-
-    func markDeleteInFlight(_ id: String) {
-        _ = beginDeleteToken(for: id)
-    }
 
     func clearDeleteInFlight(_ id: String) {
         inFlightDeleteTokens.removeValue(forKey: id)
@@ -252,6 +248,7 @@ final class TaskUndoStore: ObservableObject {
         }
     }
 
+    /// Test seam for starting delete tracking with a known snapshot.
     @discardableResult
     func beginDeleteTracking(_ snapshot: DeletedTodoSnapshot) -> UInt64 {
         let token = beginDeleteToken(for: snapshot.id)

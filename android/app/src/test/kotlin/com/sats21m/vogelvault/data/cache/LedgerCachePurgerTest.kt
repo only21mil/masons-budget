@@ -118,7 +118,7 @@ class LedgerCachePurgerTest {
         val idle = CoroutineScope(SupervisorJob())
         try {
             purger.launch(idle, epoch = 1L) { }
-            epoch = 2L // a fresh bootstrap published its epoch without a purge
+            epoch = 2L // an epoch advance without a newer purge request
 
             purger.purge(expectedEpoch = 1L)
             purger.purge(expectedEpoch = null)

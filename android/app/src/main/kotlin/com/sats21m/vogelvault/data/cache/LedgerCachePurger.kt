@@ -44,10 +44,9 @@ internal class LedgerCachePurger(
      * epoch has since moved on and a newer purge was requested; that newer purge
      * is queued behind this one and clears instead. [latestRequestedEpoch] also
      * keeps an undispatched purge from skipping itself while an old epoch is
-     * still visible and a later request has already superseded it. An epoch
-     * advance without a purge (for example a fresh bootstrap) never cancels a
-     * pending purge, so a reset cannot leave the old ledger behind. A null epoch
-     * always clears.
+     * still visible, until a later request supersedes it. An epoch advance
+     * without a newer purge request never cancels a pending purge, so a reset
+     * cannot leave the old ledger behind. A null epoch always clears.
      */
     suspend fun purge(expectedEpoch: Long?) {
         ledgerMutex.withLock {
