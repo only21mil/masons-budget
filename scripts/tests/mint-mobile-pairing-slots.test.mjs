@@ -486,3 +486,20 @@ test("cancellation retries until every slot lands in exactly one bucket", async 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("exhausted cancellation retries report cancellation=unverified", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-cancel-unverified-"));
+  const harness = await startMintHarness(directory, (payload) =>
+    payload.path === "dataFiles:cancelMobilePairings"
+      ? { status: "success", value: { cancelled: 0, alreadyCancelled: 0, alreadyClaimed: [], notFound: 0 } }
+      : { status: "success", value: { pairIds: ["wrong-pair-id"], expiresAt: payload.args.expiresAt } });
+  try {
+    const result = await harness.mint(path.join(directory, "pairing-urls.json"));
+    assert.equal(result.status, 1);
+    assert.match(result.output, /cancellation=unverified/);
+    assert.equal(harness.seen.filter((path) => path === "dataFiles:cancelMobilePairings").length, 4);
+  } finally {
+    harness.server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

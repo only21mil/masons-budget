@@ -194,8 +194,11 @@ final class TaskUndoStore: ObservableObject {
         return didSave
     }
 
-    func restore(in modelContext: ModelContext) {
-        guard let snapshot = pending else { return }
+    /// `writesAllowed` carries the Contract 7.2 off-tailnet lock. While it is
+    /// false nothing changes: the banner stays pending, the delete fence stays
+    /// held and no local row or remote write is started.
+    func restore(in modelContext: ModelContext, writesAllowed: Bool = true) {
+        guard writesAllowed, let snapshot = pending else { return }
         // Undo owns the row again. Keep the banner pending until the restore
         // result arrives so an in-flight delete snapshot cannot reap it.
         inFlightDeleteTokens.removeValue(forKey: snapshot.id)

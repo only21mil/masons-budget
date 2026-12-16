@@ -292,6 +292,15 @@ final class AppleScreenAdoptionTests: XCTestCase {
             "The server is temporarily missing its sync configuration. Your saved connection was kept.",
         )
         XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+        // An unpaired install has no saved connection, so it is never told one was kept.
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: false, lastError: "CONFIG_MISSING"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
             HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
             "Unavailable until this device is connected.",
         )

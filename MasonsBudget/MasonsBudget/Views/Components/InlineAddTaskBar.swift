@@ -9,6 +9,7 @@ struct InlineAddTaskBar: View {
     @Environment(\.theme) var theme
     @Environment(\.modelContext) private var modelContext
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     /// Pre-filled due date for the created task (e.g. today inside the Today list).
     var defaultDueDate: Date?
@@ -46,7 +47,11 @@ struct InlineAddTaskBar: View {
                             .ledgerType(.button)
                             .foregroundStyle(theme.accent)
                             .buttonStyle(.plain)
-                            .disabled(draft.isSaving || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!ReadConnectionStatus.allowsWrite(
+                                lastReadError: lastReadError,
+                                otherwiseEnabled: !draft.isSaving
+                                    && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            ))
                     } else {
                         Button("Open Sync Setup") { showSetup = true }
                             .ledgerType(.button)
@@ -82,7 +87,11 @@ struct InlineAddTaskBar: View {
         }
         .sheet(isPresented: $showSetup) { NavigationStack { SyncSetupView() } }
         .overlay(alignment: .bottomLeading) {
-            if let message = draft.message { Text(message).ledgerType(.rowMeta).foregroundStyle(theme.warn).offset(y: 22) }
+            // The Contract 7.2 note covers this list's row toggles, flags and
+            // deletes as well as Add, so it shows collapsed too.
+            if let message = draft.message ?? ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+                Text(message).ledgerType(.rowMeta).foregroundStyle(theme.warn).offset(y: 22)
+            }
         }
         .onChange(of: selectedMemberRaw) { _, _ in
             draft.reset()
@@ -97,6 +106,8 @@ struct InlineAddTaskBar: View {
     private func addTask() {
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !draft.isSaving else { return }
+        // Contract 7.2: Return in the field must not bypass the disabled Add.
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         guard AppWritebackConfig.canWriteTasks else {
             draft.message = ConvexWriteResult.notConfigured.userMessage(operation: "Task")
             return

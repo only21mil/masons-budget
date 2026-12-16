@@ -80,23 +80,35 @@ desktop client must understand that response shape before the gate is enabled.
 ## Incident rollback
 
 Every production config change is approval-gated. Once Gate 0A has backfilled
-pairing proofs or any Android v2 bootstrap row exists, Convex schema validation
-rejects the pre-Wave-0 `convex/schema.ts`. Rollback therefore redeploys the
-previous functions while keeping the additive Wave 0 schema, or uses a
-fix-forward repair. Both hatch env vars stay unset.
+pairing proofs (clearing `proofHash`) or any Android v2 bootstrap row
+(`contract: 2`) exists, a plain pre-Wave-0 tag checkout plus the Wave 0
+`convex/schema.ts` fails TypeScript because `convex/dataFiles.ts:692` requires
+`proofHash: string`. Incident rollback therefore uses fix-forward or a
+pre-verified prepared rollback branch. Never use a plain tag checkout after
+backfill. Both hatch env vars stay unset.
 
 ```bash
-git checkout <last-known-good-tag> in a clean worktree, retaining the Wave 0 additive convex/schema.ts
+git checkout <prepared-rollback-branch>
 npx convex deploy
+CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scripts/vv-deploy-preflight.mjs --pre-wave0
+```
+The redeploy does not change environment credentials or reopen tokenless reads.
+After it completes, run the pre-Wave-0 preflight, then run the read-auth
+verification with the approved known-good token and confirm both hatch env vars
+are absent from the deployment environment.
+
+### Roll forward
+
+After redeploying the Wave 0 functions, pass the default preflight first, then
+repair revisions before Wave 0 mobile clients resume:
+
+```bash
 CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scripts/vv-deploy-preflight.mjs
 npx convex run revisions:bumpAllDomains '{}'
 ```
-The revision repair is required after any rollback window in which older
-functions could write without revision bumps, before Wave 0 mobile clients
-resume. The redeploy does not change environment credentials or reopen
-tokenless reads. After it completes, run the preflight, then run the read-auth
-verification with the approved known-good token and confirm both hatch env vars
-are absent from the deployment environment.
+
+After Gate 0A, record a tag named `wave0-gate0a-<UTC date>` at the verified
+deployment commit. Keep that tag with the prepared rollback branch evidence.
 
 ---
 
@@ -105,7 +117,9 @@ are absent from the deployment environment.
 Rotation uses dual acceptance and never opens a tokenless window:
 
 1. Obtain Victor's approval for the production config change.
-2. Set `CONVEX_READ_TOKEN_NEXT` to the new value on the deployment.
+2. Set `CONVEX_READ_TOKEN_NEXT` to the new value on the deployment. During the
+   rotation preflight, pass `--allow-next-tokens` while the `_NEXT` value is
+   intentionally present.
 3. Roll the new value to every reader through approved runtime configuration and exercise every reader.
 4. Promote `CONVEX_READ_TOKEN` to the new value, then remove `CONVEX_READ_TOKEN_NEXT`.
 5. Verify the old token is rejected and the new token is accepted, while anonymous and wrong-token probes remain rejected.
@@ -140,8 +154,10 @@ plan. Swift `MC2*` symbols survive only to decode the existing Convex blobs.
 
 It does:
 
-- Query only `dataFiles:list` for the normal probes; it never fetches financial
-  payloads with `dataFiles:get`.
+- Query only `dataFiles:list`, `tables:getOwnerRevisions`, or
+  `marketQuotes:getSnapshot` for the normal probes; it never fetches financial
+  payloads with `dataFiles:get`. Use `verify-read-auth.sh --probe
+  dataFiles|tables|marketQuotes` to select the metadata probe.
 - Compare unauthenticated, deliberately wrong-token, and optional known-good
   behavior.
 - Classify seven states:

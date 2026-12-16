@@ -827,21 +827,31 @@ private fun loadingModel(profile: FamilyMember): ReadModel {
 
 private fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
     if (cached == null) return this
-
-    fun <T> com.sats21m.vogelvault.domain.Slice<T>.fallbackTo(
-        fallback: com.sats21m.vogelvault.domain.Slice<T>,
-    ) = if (status == Freshness.ERROR && fallback.status == Freshness.STALE) fallback else this
-
-    return copy(
-        transactions = transactions.fallbackTo(cached.transactions),
-        budget = budget.fallbackTo(cached.budget),
-        btcAccounts = btcAccounts.fallbackTo(cached.btcAccounts),
-        btcBuys = btcBuys.fallbackTo(cached.btcBuys),
-        todos = todos.fallbackTo(cached.todos),
-        btcTransfers = btcTransfers.fallbackTo(cached.btcTransfers),
-        income = income.fallbackTo(cached.income),
-        btcBalance = btcBalance.fallbackTo(cached.btcBalance),
-        btcBillPays = btcBillPays.fallbackTo(cached.btcBillPays),
+    val liveSlices = listOf(
+        transactions, budget, income, todos, btcBuys, btcAccounts,
+        btcBillPays, btcTransfers, btcBalance,
+    )
+    val cachedSlices = listOf(
+        cached.transactions, cached.budget, cached.income, cached.todos, cached.btcBuys,
+        cached.btcAccounts, cached.btcBillPays, cached.btcTransfers, cached.btcBalance,
+    )
+    val hasLiveFailure = liveSlices.any { it.status == Freshness.ERROR }
+    val isCommittedCache =
+        cachedSlices.any { it.status == Freshness.STALE } &&
+            cachedSlices.all { it.status == Freshness.STALE || it.status == Freshness.EMPTY }
+    if (!hasLiveFailure || !isCommittedCache) return this
+    return cached.copy(
+        // Keep the all-or-nothing replacement explicit so a future projection
+        // cannot accidentally reintroduce a mixed live/stale model.
+        transactions = cached.transactions,
+        budget = cached.budget,
+        income = cached.income,
+        todos = cached.todos,
+        btcBuys = cached.btcBuys,
+        btcAccounts = cached.btcAccounts,
+        btcBillPays = cached.btcBillPays,
+        btcTransfers = cached.btcTransfers,
+        btcBalance = cached.btcBalance,
     )
 }
 

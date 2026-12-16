@@ -545,6 +545,60 @@ final class MasonsBudgetTests: XCTestCase {
         XCTAssertTrue(spend.isSpend)
     }
 
+    func testCreditCardPaymentRendersAsOutflowButAddsNothingToBudgetSpend() {
+        let payment = Transaction(
+            id: "card-payment",
+            date: .now,
+            merchant: "Chase",
+            amount: 400,
+            category: "Credit Card Payment",
+            amountSats: 400_000,
+            createdBy: "test",
+        )
+
+        // Budget math: excluded.
+        XCTAssertFalse(payment.isSpend)
+        XCTAssertEqual(payment.spendAmount, 0)
+        XCTAssertEqual([payment].reduce(Decimal(0)) { $0 + $1.spendAmount }, 0)
+
+        // Display: still money out on Home and Activity.
+        XCTAssertFalse(payment.isIncome)
+        XCTAssertTrue(payment.isOutflow)
+        XCTAssertEqual(payment.displayAmount, -400)
+        XCTAssertEqual(payment.displaySatsValue(), -400_000)
+        XCTAssertLessThan(payment.displaySatsValue(btcPrice: 100_000), 0)
+
+        // Price-derived sats keep the outflow sign too.
+        let unpricedSats = Transaction(
+            id: "card-payment-derived",
+            date: .now,
+            merchant: "Chase",
+            amount: 400,
+            category: " credit card payment ",
+            createdBy: "test",
+        )
+        XCTAssertEqual(unpricedSats.displayAmount, -400)
+        XCTAssertEqual(unpricedSats.displaySatsValue(btcPrice: 100_000), -400_000)
+    }
+
+    func testOutflowDisplaySignsMatchSpendRowsAndKeepIncomePositive() {
+        let purchase = Transaction(id: "p", date: .now, merchant: "Grocer", amount: 25, category: "Groceries", createdBy: "test")
+        let refund = Transaction(id: "r", date: .now, merchant: "Grocer", amount: -10, category: "Groceries", createdBy: "test")
+        let paymentCredit = Transaction(id: "c", date: .now, merchant: "Chase", amount: -40, category: "Credit Card Payment", createdBy: "test")
+        let income = Transaction(id: "i", date: .now, merchant: "Payroll", amount: 500, category: "Income", amountSats: 5_000, createdBy: "test")
+        let zero = Transaction(id: "z", date: .now, merchant: "Void", amount: 0, category: "Credit Card Payment", createdBy: "test")
+
+        XCTAssertEqual(purchase.displayAmount, -25)
+        XCTAssertEqual(refund.displayAmount, 10)
+        XCTAssertEqual(paymentCredit.displayAmount, 40)
+        XCTAssertEqual(paymentCredit.spendAmount, 0)
+        XCTAssertEqual(income.displayAmount, 500)
+        XCTAssertEqual(income.displaySatsValue(), 5_000)
+        XCTAssertFalse(income.isOutflow)
+        XCTAssertFalse(zero.isOutflow)
+        XCTAssertEqual(zero.displayAmount, 0)
+    }
+
     func testBudgetOtherRowAmountClosesMonthSpentTotal() {
         XCTAssertEqual(BudgetView.uncategorisedSpend(monthSpent: 183.45, categorySpends: [113.45, 30]), 40)
         XCTAssertNotEqual(BudgetView.uncategorisedSpend(monthSpent: 0, categorySpends: []), 1)

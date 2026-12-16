@@ -287,7 +287,7 @@ private val legacyBudgetMonthPattern = Regex("""^([A-Za-z]+) (\d{4})$""")
  * Normalize the English legacy label without consulting the device locale,
  * timezone, or a lenient date parser.
  */
-private fun canonicalBudgetMonth(raw: String): String? {
+internal fun canonicalBudgetMonth(raw: String): String? {
     val canonical = canonicalBudgetMonthPattern.matchEntire(raw)
     if (canonical != null) {
         return raw.takeUnless { canonical.groupValues[1] == "0000" }
@@ -300,7 +300,7 @@ private fun canonicalBudgetMonth(raw: String): String? {
     return "$year-$month"
 }
 
-private fun BudgetDocumentRow.toDomain(): Budget? {
+internal fun BudgetDocumentRow.toDomain(): Budget? {
     val canonicalMonth = canonicalBudgetMonth(month) ?: return null
     return Budget(
         month = canonicalMonth,

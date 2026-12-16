@@ -104,7 +104,7 @@ final class ConvexRowsTests: XCTestCase {
         }
         for (key, expected) in fixture.expect {
             let resolved = expected.sameAs.flatMap { fixture.expect[$0] } ?? expected
-            let viewer: FamilyMember = key == "mason" ? .mason : .victor
+            let viewer = try XCTUnwrap(FamilyMember(rawValue: key), key)
             let budgetKey = key == "mason" ? "mason" : "adult"
             let budget = try XCTUnwrap(fixture.budgets[budgetKey])
             let txRows = fixture.transactions.filter { monthRows($0.date) && (FamilyMember(rawValue: $0.owner).map { ownerMatches(viewer, $0) } ?? false) }
@@ -223,10 +223,15 @@ final class ConvexRowsTests: XCTestCase {
             ["key": row["key"] ?? "", "owner": row["owner"] ?? "", "label": "Synthetic", "custody": "exchange",
              "sats": wire(int(row, "sats")), "asOf": "2027-01-01", "schemaVersion": 1]
         }
+        let todoRows = try rows("todos").map { row -> [String: Any] in
+            ["todoId": row["todoId"] ?? "", "owner": row["owner"] ?? "", "title": "Synthetic",
+             "done": row["done"] ?? false, "flagged": false, "updatedAtMs": row["updatedAtMs"] ?? 0]
+        }
         let log = PagedRequestLog()
         let client = pagedFixtureClient([
             "tables:listTransactionsPage": transactions,
             "tables:listIncomePage": incomeRows,
+            "tables:listTodosPage": todoRows,
             "tables:listBtcBuysPage": buys,
             "tables:listBtcBillPaysPage": billPays,
             "tables:listBtcTransfersPage": transfers,
@@ -287,6 +292,17 @@ final class ConvexRowsTests: XCTestCase {
         try assertExpected(try XCTUnwrap(victorExpected["btcBillPays"]), ids: assembledBillPays.map(\.id), sum: ledger.value?.totalUSDCents, "victor.btcBillPays")
         let accounts = try await reader.btcAccounts(viewer: .victor, scope: .visible)
         try assertExpected(try XCTUnwrap(victorExpected["btcAccounts"]), ids: accounts.map(\.key), sum: accounts.reduce(0) { $0 + $1.sats }, "victor.btcAccounts")
+
+        // Todos are exact-owner for every profile, adults included: Victor
+        // reads only his 2,010 rows (both partitions), Rachel only her 3.
+        for member in FamilyMember.allCases {
+            let todos = try await reader.todos(viewer: member)
+            XCTAssertTrue(todos.allSatisfy { $0.owner == member.rawValue }, "\(member.rawValue).todos owner")
+            let expectedTodos = try XCTUnwrap(expected[member.rawValue]?["todos"], "\(member.rawValue).todos")
+            try assertExpected(expectedTodos, ids: todos.map(\.id), sum: nil, "\(member.rawValue).todos")
+        }
+        XCTAssertEqual(try XCTUnwrap(expected["victor"]?["todos"]).rowCount, 2_010)
+        XCTAssertEqual(try XCTUnwrap(expected["rachel"]?["todos"]).rowCount, 3)
     }
 
     func testPagedReaderRejectsAContinuationThatContradictsIsDone() async throws {
@@ -337,6 +353,53 @@ final class ConvexRowsTests: XCTestCase {
         }
     }
 
+    func testTodoPartitionsShareOneCombinedPageCeiling() async throws {
+        func todos(open: Int, done: Int) -> [[String: Any]] {
+            (0 ..< open).map {
+                ["todoId": "open-\($0)", "owner": "victor", "title": "Open", "done": false, "flagged": false, "updatedAtMs": Double($0 + 1)]
+            } + (0 ..< done).map {
+                ["todoId": "done-\($0)", "owner": "victor", "title": "Done", "done": true, "flagged": false, "updatedAtMs": Double($0 + 1)]
+            }
+        }
+        // 120 open pages + 80 completed pages is exactly the 200-page ceiling.
+        let atCeiling = PagedRequestLog()
+        let rows = try await ConvexPagedRowReader(
+            client: pagedFixtureClient(["tables:listTodosPage": todos(open: 120, done: 80)], log: atCeiling),
+            pageSize: 1,
+        ).readTodoPartitions(viewer: .victor)
+        XCTAssertEqual(rows.count, 200)
+        XCTAssertEqual(atCeiling.count, 200)
+
+        // One more completed page: neither partition alone passes 200, but
+        // together they do, so the owner's todo read fails closed.
+        let overCeiling = PagedRequestLog()
+        do {
+            _ = try await ConvexPagedRowReader(
+                client: pagedFixtureClient(["tables:listTodosPage": todos(open: 120, done: 81)], log: overCeiling),
+                pageSize: 1,
+            ).readTodoPartitions(viewer: .victor)
+            XCTFail("120 open + 81 completed pages must exceed the shared 200-page ceiling")
+        } catch let error as ConvexRowDecodeError {
+            XCTAssertEqual(error, .pagedPageLimitExceeded)
+        }
+        XCTAssertEqual(overCeiling.count, 201)
+    }
+
+    func testTodoPartitionsRejectAnUnknownContractVersion() async throws {
+        let todos: [[String: Any]] = [
+            ["todoId": "open-0", "owner": "victor", "title": "Open", "done": false, "flagged": false, "updatedAtMs": 1.0],
+        ]
+        for version in [0, 2] {
+            let client = pagedFixtureClient(["tables:listTodosPage": todos], contractVersion: version)
+            do {
+                _ = try await ConvexPagedRowReader(client: client).readTodoPartitions(viewer: .victor)
+                XCTFail("contractVersion \(version) must fail closed")
+            } catch let error as ConvexRowDecodeError {
+                XCTAssertEqual(error, .malformedPagedResponse)
+            }
+        }
+    }
+
     func testBillPayPagesRejectARowOutsideTheViewerScope() async throws {
         // Victor's page smuggles a child's row; the page owner is not proof.
         let rows: [[String: Any]] = ["adult", "smuggled"].map { id in
@@ -375,6 +438,7 @@ final class ConvexRowsTests: XCTestCase {
     private func pagedFixtureClient(
         _ rowsByPath: [String: [[String: Any]]],
         log: PagedRequestLog? = nil,
+        contractVersion: Int = 1,
         domainRevision: @escaping @Sendable (_ call: Int, _ args: [String: Any]) -> Double = { _, _ in 1 },
     ) -> ConvexClient {
         let calls = LockedInt()
@@ -398,7 +462,7 @@ final class ConvexRowsTests: XCTestCase {
                 }
                 let end = min(offset + pageSize, ownerRows.count)
                 let value: [String: Any] = [
-                    "contractVersion": 1,
+                    "contractVersion": contractVersion,
                     "owner": owner,
                     "rows": Array(ownerRows[offset ..< end]),
                     "nextCursor": end < ownerRows.count ? String(end) : NSNull(),

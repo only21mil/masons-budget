@@ -38,6 +38,47 @@ final class ConvexSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testOffTailnetWriteLockDerivesFromTheReadDiagnostic() {
+        let offTailnet = ConvexSyncService.syncDiagnostic(ConvexError.offTailnetOrUnreachable)
+        for lastError in [offTailnet, "Todos: OFF_TAILNET", "Updates: OFF_TAILNET", "Transactions: off_tailnet"] {
+            XCTAssertTrue(ReadConnectionStatus.isOffTailnet(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError, otherwiseEnabled: true), lastError)
+            XCTAssertEqual(ReadConnectionStatus.writeLockMessage(lastReadError: lastError), "Saving needs a Tailscale connection.")
+        }
+        // Connected, cleared, or failing for another reason: writes stay
+        // governed by the control's own state alone.
+        for lastError in ["", "OFFLINE", "Updates: OFFLINE", "READ_TOKEN_INVALID", "CONFIG_MISSING", "UNAVAILABLE"] {
+            XCTAssertFalse(ReadConnectionStatus.isOffTailnet(lastReadError: lastError), lastError)
+            XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError, otherwiseEnabled: false), lastError)
+            XCTAssertNil(ReadConnectionStatus.writeLockMessage(lastReadError: lastError), lastError)
+        }
+    }
+
+    @MainActor
+    func testOffTailnetWriteLockLiftsOnTheNextSuccessfulRead() {
+        // The persisted key the write surfaces observe through @AppStorage.
+        let store = RecordingSyncMetadataStore()
+        func lastError() -> String { store.string(forKey: ConvexSyncService.lastSyncErrorKey) ?? "" }
+
+        XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        ConvexSyncService.recordFailure(
+            "Todos: \(ConvexSyncService.syncDiagnostic(ConvexError.offTailnetOrUnreachable))",
+            at: 1,
+            to: store,
+        )
+        XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        XCTAssertEqual(ReadConnectionStatus.writeLockMessage(lastReadError: lastError()), ReadConnectionStatus.writeLockNote)
+
+        // Tailscale back on: the next complete read clears the diagnostic, so
+        // Save re-enables with no relaunch.
+        ConvexSyncService.publishSuccessfulSync(versions: [:], totalEntities: 1, timestamp: 2, to: store)
+        XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        XCTAssertNil(ReadConnectionStatus.writeLockMessage(lastReadError: lastError()))
+    }
+
+    @MainActor
     func testConvexClientMapsOfflineURLErrorToConvexError() async throws {
         let client = ConvexClient(
             deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),

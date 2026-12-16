@@ -256,7 +256,8 @@ const fn = {
         label: string;
         custody: "exchange" | "self_custody";
         sats: bigint;
-        fiatCents: bigint;
+        fiatCents?: bigint;
+        fiatValuation?: { cents: bigint; priceCents?: bigint };
         asOf: string;
         schemaVersion: bigint;
         updatedAtMs: number;
@@ -355,11 +356,12 @@ const fn = {
             label: string;
             custody: "exchange" | "self_custody";
             sats: bigint;
-            fiatCents: bigint;
+            fiatCents?: bigint;
+            fiatValuation?: { cents: bigint; priceCents?: bigint };
           }>;
           totals: {
             sats: bigint;
-            fiatCents: bigint;
+            fiatCents?: bigint;
             exchangeSats: bigint;
             selfCustodySats: bigint;
           };
@@ -530,7 +532,8 @@ const fn = {
         label: string;
         custody: "exchange" | "self_custody";
         sats: bigint;
-        fiatCents: bigint;
+        fiatCents?: bigint;
+        fiatValuation?: { cents: bigint; priceCents?: bigint };
         asOf: string;
         schemaVersion?: bigint;
       };
@@ -2388,6 +2391,37 @@ describe("public Linux/Android read contract", () => {
 });
 
 describe("row mutations", () => {
+  it("persists a valuation quote when legacy fiat cents already match", async () => {
+    await migrateAll(t);
+    const account = {
+      key: "valuation-refresh",
+      owner: "victor" as const,
+      label: "Valuation refresh",
+      custody: "exchange" as const,
+      sats: 1_000n,
+      fiatCents: 60n,
+      asOf: "2026-07-30T00:00:00.000Z",
+    };
+    await t.mutation(fn.upsertBtcAccount, { account });
+    const before = await t.query(fn.listBtcBalanceDocuments, { viewer: "victor", scope: "netWorth" });
+    const beforeRevision = before.rows[0]!.updatedAtMs;
+    await t.mutation(fn.upsertBtcAccount, {
+      baseUpdatedAtMs: beforeRevision,
+      account: {
+        key: account.key,
+        owner: account.owner,
+        label: account.label,
+        custody: account.custody,
+        sats: account.sats,
+        asOf: account.asOf,
+        fiatValuation: { cents: 60n, priceCents: 6_000_000n },
+      },
+    });
+    const after = await t.query(fn.listBtcBalanceDocuments, { viewer: "victor", scope: "netWorth" });
+    expect(after.rows[0]!.updatedAtMs).toBeGreaterThan(beforeRevision);
+    expect(after.rows[0]!.accounts.find((row) => row.key === account.key)?.fiatValuation).toEqual({ cents: 60n, priceCents: 6_000_000n });
+  });
+
   it("upserts one transaction without rewriting the others", async () => {
     await migrateAll(t);
 

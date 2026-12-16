@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProjectTodoListView: View {
     @Environment(\.theme) var theme
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
 
     @Query(sort: \TodoItem.dueDate) private var allTodos: [TodoItem]
@@ -48,6 +49,9 @@ struct ProjectTodoListView: View {
             ScreenHeader(title: normalizedProjectName, eyebrow: "PROJECT")
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
+            if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                TailnetWriteLockNote().listRowSeparator(.hidden)
+            }
 
             if listedTodos.isEmpty {
                 Text("No tasks in this project")

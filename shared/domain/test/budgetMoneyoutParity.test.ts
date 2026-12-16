@@ -4,6 +4,7 @@ import test from "node:test"
 
 import { budgetBillPaysFor, budgetTransactionsFor, deriveBudgetSpend } from "../src/readModel.ts"
 import { deriveMoneyOutToday } from "../src/moneyOutToday.ts"
+import { isExcludedFromSpend } from "../src/spendRule.ts"
 import type { Budget, BTCBillPay, Transaction } from "../src/readModel.ts"
 
 const fixture = JSON.parse(readFileSync(new URL("../fixtures/budget-moneyout-parity-cases.json", import.meta.url), "utf8")) as {
@@ -55,8 +56,12 @@ test("budget and Money Out parity executes the complete Contract 3.5 fixture for
   }
 })
 
-test("shared parity fixture itself carries deliberate unknown fields", () => {
+test("shared parity fixture carries deliberate unknown fields", () => {
   assert.equal(fixture.transactions.length, 9)
   assert.equal(fixture.billPays.length, 4)
   assert.equal(fixture.billPays.find((row) => row.id === "b4")?.budgetEffect, undefined)
+})
+
+test("padded income categories are excluded from spend", () => {
+  assert.equal(isExcludedFromSpend(" income "), true)
 })

@@ -209,13 +209,15 @@ class RedesignFixtureParityTest {
             "btcAccounts" to Rule("key", null, "sats", "sumSats"),
         )
         // The over-cap rows are 'one household': adults see every owner, a child only itself.
-        fun owners(viewer: FamilyMember): Set<String> =
-            if (viewer.isAdult) FamilyMember.entries.map { it.key }.toSet() else setOf(viewer.key)
+        fun owners(viewer: FamilyMember, table: String): Set<String> =
+            if (table == "todos") setOf(viewer.key)
+            else if (viewer.isAdult) FamilyMember.entries.map { it.key }.toSet()
+            else setOf(viewer.key)
 
         var checked = 0
         for (viewer in FamilyMember.entries) {
             for ((table, rule) in rules) {
-                val rows = root.array(table).map { it.asJsonObject }.filter { it.string("owner") in owners(viewer) }
+                val rows = root.array(table).map { it.asJsonObject }.filter { it.string("owner") in owners(viewer, table) }
                 // Section 6.3 order: date (updatedAtMs for todos) descending, then id descending;
                 // accounts are owner ascending, then key ascending. Ids are zero-padded.
                 val ordered = when {

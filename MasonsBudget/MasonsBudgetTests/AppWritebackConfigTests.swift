@@ -260,6 +260,7 @@ final class AppWritebackConfigTests: XCTestCase {
             deviceToken: "device-token",
             boundProfile: nil,
             readToken: "shared-token",
+            baseURL: ConvexConfig.deploymentURL,
         )
         XCTAssertEqual(args["token"] as? String, "shared-token")
         XCTAssertNil(args["deviceId"])
@@ -292,6 +293,46 @@ final class AppWritebackConfigTests: XCTestCase {
         XCTAssertEqual(rows[1], "Read: device credential · read token: none")
         XCTAssertEqual(rows[2], "Admin token: present")
         XCTAssertFalse(rows.joined(separator: " ").contains("secret"))
+    }
+
+    func testHalfConfiguredDeviceCredentialDoesNotClaimDeviceReads() {
+        func readLine(boundProfile: FamilyMember?, hasStoredCredential: Bool, hasReadToken: Bool) -> String {
+            SyncSetupView.diagnosticReadouts(
+                deploymentURL: ConvexConfig.deploymentURL,
+                boundProfile: boundProfile,
+                hasReadToken: hasReadToken,
+                hasStoredCredential: hasStoredCredential,
+                adminTokenPresent: false,
+            )[1]
+        }
+
+        // (a) Bound profile, but no stored credential.
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: false, hasReadToken: true),
+            "Read: shared token · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: false, hasReadToken: false),
+            "Read: none · read token: none",
+        )
+        // (b) Stored credential, but no bound profile.
+        XCTAssertEqual(
+            readLine(boundProfile: nil, hasStoredCredential: true, hasReadToken: true),
+            "Read: shared token · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: nil, hasStoredCredential: true, hasReadToken: false),
+            "Read: none · read token: none",
+        )
+        // Both halves present: the device credential is what reads use.
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: true, hasReadToken: true),
+            "Read: device credential · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: true, hasReadToken: false),
+            "Read: device credential · read token: none",
+        )
     }
 
     func testTaskCredentialMustHaveAndMatchAProfileBinding() {

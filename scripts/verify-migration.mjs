@@ -737,31 +737,29 @@ export function classifyQueryFailure(httpCode, document) {
     throw new VerificationError("OUTAGE", EXIT.OUTAGE);
   }
 
-  const combined = `${
-    typeof document.errorData === "string"
-      ? document.errorData
-      : JSON.stringify(document.errorData ?? "")
-  }\n${
-    typeof document.errorMessage === "string" ? document.errorMessage : ""
-  }`;
-  const structuredCode =
-    document.errorData !== null &&
-    typeof document.errorData === "object" &&
-    !Array.isArray(document.errorData)
-      ? document.errorData.code
-      : undefined;
-  const isAuth =
-    structuredCode === "READ_TOKEN_INVALID" ||
-    structuredCode === "CONFIG_MISSING" ||
-    structuredCode === "DEVICE_UNAUTHORIZED" ||
-    /unauthorized/i.test(combined);
-  if (structuredCode === "CONFIG_MISSING" || (isAuth && /not configured/i.test(combined))) {
+  let structuredData = document.errorData;
+  if (typeof structuredData === "string") {
+    try { structuredData = JSON.parse(structuredData); } catch { structuredData = undefined; }
+  }
+  const structuredCode = structuredData !== null && typeof structuredData === "object" && !Array.isArray(structuredData)
+    ? structuredData.code : undefined;
+  if (typeof structuredCode === "string" && structuredCode.length > 0) {
+    if (structuredCode === "CONFIG_MISSING") {
+      throw new VerificationError("TOKEN-UNCONFIGURED", EXIT.TOKEN_UNCONFIGURED);
+    }
+    if (["READ_TOKEN_INVALID", "DEVICE_UNAUTHORIZED"].includes(structuredCode)) {
+      throw new VerificationError("AUTH-REJECTED", EXIT.AUTH_REJECTED);
+    }
+    throw new VerificationError("OUTAGE", EXIT.OUTAGE);
+  }
+  const combined = `${typeof document.errorData === "string" ? document.errorData : JSON.stringify(document.errorData ?? "")}\n${typeof document.errorMessage === "string" ? document.errorMessage : ""}`;
+  if (combined.includes("is not configured")) {
     throw new VerificationError(
       "TOKEN-UNCONFIGURED",
       EXIT.TOKEN_UNCONFIGURED,
     );
   }
-  if (isAuth) {
+  if (combined.includes("Unauthorized: invalid read token") || combined.includes("Unauthorized: invalid sync token")) {
     throw new VerificationError("AUTH-REJECTED", EXIT.AUTH_REJECTED);
   }
   throw new VerificationError("OUTAGE", EXIT.OUTAGE);

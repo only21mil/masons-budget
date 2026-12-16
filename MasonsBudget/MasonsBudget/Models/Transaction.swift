@@ -89,8 +89,17 @@ final class Transaction {
         BudgetSpendContract.categoryIdentity(category) == "income"
     }
 
+    /// Budget math only: counts toward category and month spend. Budget-excluded
+    /// outflows such as credit card payments are not spend.
     var isSpend: Bool {
         !BudgetSpendContract.isExcluded(category) && amount != 0
+    }
+
+    /// Display only: any non-income money movement, including budget-excluded
+    /// outflows such as credit card payments. Drives row signs and the Activity
+    /// Spends filter, never budget totals.
+    var isOutflow: Bool {
+        !isIncome && amount != 0
     }
 
     /// Signed budget contribution: spend is positive and credits reduce spend.
@@ -109,13 +118,16 @@ final class Transaction {
         spendAmount < 0
     }
 
+    /// Signed row amount: money out is negative, and a refund or credit on an
+    /// outflow row (stored negative) shows as money in.
     var displayAmount: Decimal {
         if isIncome { return abs(amount) }
-        return spendAmount < 0 ? displaySpendAmount : -displaySpendAmount
+        guard isOutflow else { return 0 }
+        return amount < 0 ? abs(amount) : -amount
     }
 
     func displaySatsValue(btcPrice: Decimal = 0) -> Decimal {
         let sats = abs(satsValue(btcPrice: btcPrice))
-        return isSpend && !hasOppositeSpendSign ? -sats : sats
+        return isOutflow && amount > 0 ? -sats : sats
     }
 }

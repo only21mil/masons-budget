@@ -105,9 +105,9 @@ class ConvexQueryFailureTest {
     }
 
     @Test
-    fun `read token invalid with deployment configuration message is deployment failure`() {
+    fun `read token invalid stays token invalid regardless of message text`() {
         assertEquals(
-            ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured),
+            ConvexResult.Failed(ConvexFailure.ReadTokenInvalid),
             queryWith(
                 response(
                     200,

@@ -16,6 +16,7 @@ import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.RowReadModelLoader
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
+import com.sats21m.vogelvault.data.toDomain
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcBalance
 import com.sats21m.vogelvault.domain.BtcBillPay
@@ -31,8 +32,6 @@ import com.sats21m.vogelvault.domain.Slice
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.domain.IncomeEntry
-import com.sats21m.vogelvault.domain.BudgetCategory
-import com.sats21m.vogelvault.domain.BudgetIncome
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 import kotlin.coroutines.cancellation.CancellationException
@@ -40,6 +39,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -217,6 +217,9 @@ class CachedRowDataSource(
                 )
             }
             val trustSlices = listOf(tx, task, buys, accounts, budgetSlice, incomeSlice, billPaySlice, transferSlice, balanceSlice)
+            if (!trustSlicesMatchGeneration(committed.id, trustSlices)) {
+                return@combine null
+            }
             val staleAuthorization = trustSlices.any {
                 when (it) {
                     is CachedSlice<*> -> it.unauthorized
@@ -232,15 +235,20 @@ class CachedRowDataSource(
                         btcAccounts = accounts.slice,
                         btcBuys = buys.slice,
                         todos = task.slice,
-                        btcPriceCents = 0L,
+                        btcPriceCents = buys.slice.value.maxByOrNull { it.date }?.priceUsdCents ?: 0L,
+                        btcPriceAsOf = buys.slice.value.maxByOrNull { it.date }?.date,
                         income = incomeSlice.slice,
                         btcBalance = balanceSlice.slice,
+                        btcBalanceReadOwner = viewer.ledgerOwner.takeIf {
+                            balanceSlice.slice.status == Freshness.STALE ||
+                                balanceSlice.slice.status == Freshness.EMPTY
+                        },
                         btcBillPays = billPaySlice.slice,
                         btcTransfers = transferSlice.slice,
                     ),
                 staleAuthorization = staleAuthorization,
             )
-            }
+            }.filterNotNull()
         }
     }
 
@@ -686,27 +694,6 @@ private fun BtcBillPayRow.toDomain() = BtcBillPay(
     reference = reference, owner = owner, updatedAtMs = updatedAtMs,
 )
 
-private fun BudgetDocumentRow.toDomain(): Budget? {
-    val canonicalMonth = month.takeIf { it.matches(Regex("^\\d{4}-(0[1-9]|1[0-2])$")) }
-        ?: return null
-    return Budget(
-        month = canonicalMonth,
-        categories = categories.map { BudgetCategory(it.name, it.budgetCents, 0L, it.icon) },
-        income = income?.let {
-            BudgetIncome(
-                weeklyGrossCents = it.weeklyGrossCents,
-                monthlyGrossCents = it.monthlyGrossCents,
-                mtdIncomeCents = it.mtdIncomeCents,
-                ytdIncomeCents = it.ytdIncomeCents,
-                payFrequency = it.payFrequency,
-            )
-        },
-        strategyNote = strategyNote,
-        owner = owner,
-        updatedAtMs = updatedAtMs,
-    )
-}
-
 private fun BtcBalanceDocumentRow.toDomain() = BtcBalance(
     owner = owner,
     asOf = asOf,
@@ -729,11 +716,13 @@ private fun BtcBalanceDocumentRow.toDomain() = BtcBalance(
 private data class CachedSlice<T>(
     val slice: Slice<List<T>>,
     val unauthorized: Boolean,
+    val generation: Long?,
 )
 
 private data class CachedValue<T>(
     val slice: Slice<T>,
     val unauthorized: Boolean,
+    val generation: Long?,
 )
 
 private fun <T> cachedValue(value: T, snapshot: QuerySnapshotEntity?, source: String): CachedValue<T> {
@@ -747,6 +736,7 @@ private fun <T> cachedValue(value: T, snapshot: QuerySnapshotEntity?, source: St
     return CachedValue(
         slice = Slice(freshness, value, snapshot?.activatedAtMs, "$source · cached"),
         unauthorized = unauthorized,
+        generation = snapshot?.generation,
     )
 }
 
@@ -766,8 +756,18 @@ private fun <T> cachedSlice(
     return CachedSlice(
         slice = Slice(freshness, rows, snapshot?.activatedAtMs, "$source · cached"),
         unauthorized = unauthorized,
+        generation = snapshot?.generation,
     )
 }
+
+private fun trustSlicesMatchGeneration(generation: Long, slices: List<Any>): Boolean =
+    slices.all {
+        when (it) {
+            is CachedSlice<*> -> it.generation == generation
+            is CachedValue<*> -> it.generation == generation
+            else -> false
+        }
+    }
 
 private fun CachedTransactionEntity.toDomain() =
     Transaction(

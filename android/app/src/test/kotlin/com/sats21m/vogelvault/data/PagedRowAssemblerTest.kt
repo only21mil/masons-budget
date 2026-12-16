@@ -101,4 +101,32 @@ class PagedRowAssemblerTest {
         assertEquals(listOf(1), first.getOrThrow())
         assertEquals(PagedRowsFailure.REVISION_CHANGED.name, second.exceptionOrNull()?.message)
     }
+
+    @Test
+    fun `todo open and completed partitions share one two hundred page ceiling`() = runBlocking {
+        val counter = PagedRowsPageCounter(200)
+
+        suspend fun collectPartition(pageCount: Int): Result<List<Int>> =
+            PagedRowAssembler.collect(
+                owners = listOf(FamilyMember.VICTOR),
+                fetch = { owner, cursor ->
+                    val page = cursor?.toInt() ?: 0
+                    val next = page + 1
+                    PagedRows(
+                        contractVersion = 1,
+                        owner = owner,
+                        rows = listOf(next),
+                        nextCursor = next.toString().takeUnless { next == pageCount },
+                        isDone = next == pageCount,
+                        domainRevision = 1.0,
+                    )
+                },
+                comparator = compareBy<Int> { it },
+                attempts = 1,
+                pageCounter = counter,
+            )
+
+        assertEquals(120, collectPartition(120).getOrThrow().size)
+        assertEquals(PagedRowsFailure.PAGE_CEILING.name, collectPartition(81).exceptionOrNull()?.message)
+    }
 }

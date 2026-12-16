@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.sats21m.vogelvault.R
 import com.sats21m.vogelvault.data.RowReadDiagnostic
 import com.sats21m.vogelvault.data.RowReadFailure
@@ -23,6 +24,7 @@ import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Fixtures
 import com.sats21m.vogelvault.domain.Freshness
 import com.sats21m.vogelvault.domain.TodoItem
+import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.ui.components.LedgerCondition
 import com.sats21m.vogelvault.ui.theme.VogelVaultTheme
 import java.time.Instant
@@ -374,5 +376,43 @@ class OffTailnetWritesTest {
         assertTrue(
             compose.onAllNodesWithText("Saving needs a Tailscale connection.").fetchSemanticsNodes().isEmpty(),
         )
+    }
+
+    @Test
+    fun `transaction editor locks every write control off tailnet`() {
+        val transaction = Transaction(
+            id = "off-tailnet-transaction",
+            date = "2027-01-15",
+            merchant = "Neighborhood Market",
+            amount = 1_250L,
+            category = "Groceries",
+            owner = FamilyMember.VICTOR,
+            updatedAtMs = 1_800_000_000_000L,
+        )
+        controller.get().setContent {
+            VogelVaultTheme {
+                CompositionLocalProvider(LocalOffTailnetWrites provides true) {
+                    TransactionDetailScreen(
+                        transaction = transaction,
+                        actions = object : TransactionActions {
+                            override suspend fun save(
+                                original: Transaction,
+                                draft: TransactionDraft,
+                            ): TransactionActionResult = TransactionActionResult.Success
+
+                            override suspend fun delete(transaction: Transaction): TransactionActionResult =
+                                TransactionActionResult.Success
+                        },
+                        onClose = {},
+                        onChanged = {},
+                    )
+                }
+            }
+        }
+        settle()
+        compose.onNodeWithText("Edit").performClick()
+        settle()
+        compose.onNodeWithText("Saving needs a Tailscale connection.").assertExists()
+        compose.onNodeWithText("Neighborhood Market").assertIsNotEnabled()
     }
 }

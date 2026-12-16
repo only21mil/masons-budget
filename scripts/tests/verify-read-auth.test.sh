@@ -93,6 +93,16 @@ structured_auth_rejection() {
   printf '%s' '200'
 }
 
+structured_non_auth_rejection() {
+  local mode="$1"
+  if [ "$mode" = "string" ]; then
+    printf '%s' '{"status":"error","errorData":"{\"code\":\"VALIDATION_FAILED\",\"message\":\"Unauthorized: invalid read token\"}","errorMessage":"Server Error"}' >"$output"
+  else
+    printf '%s' '{"status":"error","errorData":{"code":"VALIDATION_FAILED","message":"Unauthorized: invalid read token"},"errorMessage":"Server Error"}' >"$output"
+  fi
+  printf '%s' '200'
+}
+
 other_rejection() {
   printf '%s' '{"status":"error","errorData":"SERVER-AUTHORED-OUTAGE-DETAIL","errorMessage":"Server Error"}' >"$output"
   printf '%s' '200'
@@ -111,6 +121,12 @@ case "${VERIFY_READ_AUTH_TEST_SCENARIO:?}" in
   structured_unconfigured)
     printf '%s' '{"status":"error","errorData":{"code":"CONFIG_MISSING","message":"read auth is not configured (fail-closed)."}}' >"$output"
     printf '%s' '200'
+    ;;
+  structured_non_auth_object)
+    structured_non_auth_rejection object
+    ;;
+  structured_non_auth_string)
+    structured_non_auth_rejection string
     ;;
   unconfigured)
     auth_rejection "Unauthorized: CONVEX_READ_TOKEN is not configured"
@@ -240,6 +256,8 @@ run_case "wrong supplied known-good credential" wrong_known_good present 1 WRONG
 run_case "structured read token rejection" structured_auth present 1 WRONG-KNOWN-GOOD
 run_case "deployment token unconfigured" unconfigured present 1 TOKEN-UNCONFIGURED
 run_case "structured deployment token unconfigured" structured_unconfigured present 1 TOKEN-UNCONFIGURED
+run_case "structured validation error object is not auth" structured_non_auth_object present 1 OUTAGE
+run_case "structured validation error JSON string is not auth" structured_non_auth_string present 1 OUTAGE
 run_case "server outage" outage present 1 OUTAGE
 run_case "transport outage" transport_outage present 1 OUTAGE
 run_case "anonymous reads open" open present 1 OPEN

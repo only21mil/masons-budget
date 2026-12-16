@@ -16,6 +16,47 @@ enum LocalSaveFailure: Equatable {
     }
 }
 
+/// Contract 7.2 off-tailnet write lockout, derived from the persisted read
+/// diagnostic (`ConvexSyncService.lastSyncErrorKey`). While the last read
+/// failed off the tailnet, every write control is disabled and shows
+/// `writeLockNote`; nothing is queued. A successful read clears the
+/// diagnostic, so writes re-enable on the next refresh with no relaunch.
+enum ReadConnectionStatus {
+    static let offTailnetDiagnostic = "OFF_TAILNET"
+    static let writeLockNote = "Saving needs a Tailscale connection."
+
+    static func isOffTailnet(lastReadError: String) -> Bool {
+        lastReadError.localizedCaseInsensitiveContains(offTailnetDiagnostic)
+    }
+
+    /// Whether a write control may be enabled. `otherwiseEnabled` carries the
+    /// control's own gating (validation, an in-flight save).
+    static func allowsWrite(lastReadError: String, otherwiseEnabled: Bool = true) -> Bool {
+        otherwiseEnabled && !isOffTailnet(lastReadError: lastReadError)
+    }
+
+    /// The inline note shown beside a disabled write control, or nil.
+    static func writeLockMessage(lastReadError: String) -> String? {
+        isOffTailnet(lastReadError: lastReadError) ? writeLockNote : nil
+    }
+}
+
+/// The Contract 7.2 inline note for write surfaces. Renders nothing while the
+/// device can reach the server.
+struct TailnetWriteLockNote: View {
+    @Environment(\.theme) private var theme
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    var body: some View {
+        if let note = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            Text(note)
+                .ledgerType(.rowMeta)
+                .foregroundStyle(theme.warn)
+                .accessibilityIdentifier("write.tailnetLock")
+        }
+    }
+}
+
 /// The narrow context surface needed to make local persistence a testable
 /// production gate. `ModelContext` is the production implementation; tests use a
 /// throwing context to prove a failed save cannot start remote writeback.

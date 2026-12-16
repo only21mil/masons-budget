@@ -7,6 +7,16 @@ final class AddTransactionIntentTests: XCTestCase {
         XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: "not-a-fee"))
         XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: "1.25"), 125)
     }
+
+    func testBTCBuyFeeRejectsTrailingGarbageInsteadOfTruncating() {
+        for malformed in ["1.2x", "1.2.3", "1 2", "1e2", "+1", ".", "1.20 USD", "0x10"] {
+            XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: malformed), malformed)
+        }
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: ""), 0)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: " $1,234.50 "), 123_450)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: ".5"), 50)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: "2."), 200)
+    }
     func testDefaultsShareAdultsButIsolateChildrenAndPaymentMethods() throws {
         let suite = "entry-default-tests.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))

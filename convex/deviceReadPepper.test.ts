@@ -15,4 +15,16 @@ describe("peppered device reads", () => {
     const result = await t.query(listTransactions, { viewer: "victor", deviceId: device.deviceId, deviceToken: device.deviceToken });
     expect(result.rows.map((row) => row.txId)).toEqual(["pepper-row"]);
   });
+
+  it("fails closed when a peppered read loses DEVICE_TOKEN_PEPPER", async () => {
+    const t = testConvex();
+    const syncToken = freshSecret();
+    const pepper = freshSecret();
+    setDeploymentEnv({ CONVEX_SYNC_TOKEN: syncToken, DEVICE_TOKEN_PEPPER: pepper });
+    const device = await pairMobileDevice(t, syncToken, "peppered-read-missing", undefined, "victor");
+    delete process.env.DEVICE_TOKEN_PEPPER;
+    await expect(
+      t.query(listTransactions, { viewer: "victor", deviceId: device.deviceId, deviceToken: device.deviceToken }),
+    ).rejects.toThrow(/CONFIG_MISSING/);
+  });
 });

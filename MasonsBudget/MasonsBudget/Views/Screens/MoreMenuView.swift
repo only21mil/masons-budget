@@ -40,9 +40,10 @@ struct SyncSetupView: View {
     ) -> [String] {
         let host = deploymentURL.host ?? deploymentURL.absoluteString
         let readStatus: String
-        if boundProfile != nil {
-            readStatus = "Read: device credential · read token: \(hasReadToken ? "present" : "none")"
-        } else if hasStoredCredential {
+        // Reads use the device credential only when it is stored AND bound to
+        // a profile (`ConvexClient.queryAuthenticationArguments`). Either half
+        // alone falls back to the shared read token.
+        if boundProfile != nil, hasStoredCredential {
             readStatus = "Read: device credential · read token: \(hasReadToken ? "present" : "none")"
         } else if hasReadToken {
             readStatus = "Read: shared token · read token: present"

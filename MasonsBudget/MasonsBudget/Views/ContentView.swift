@@ -585,7 +585,12 @@ struct ContentView: View {
     @ViewBuilder
     private var syncStatusGlyph: some View {
         if syncStatus.phase != .idle {
-            if syncStatus.phase == .failed, syncStatus.canRetry {
+            // Retry re-runs a failed write, so Contract 7.2 locks it off the
+            // tailnet. The read banner already replaces the failure banner's
+            // own Retry there.
+            if syncStatus.phase == .failed, syncStatus.canRetry,
+               ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+            {
                 Button {
                     syncStatus.retry()
                 } label: {
@@ -664,7 +669,7 @@ struct ContentView: View {
                         .foregroundStyle(theme.textMuted)
                 }
                 HStack {
-                    if lastReadError.localizedCaseInsensitiveContains("OFF_TAILNET") {
+                    if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
                         // Offer the shortcut only where it can work: iOS with
                         // the Tailscale app installed (scheme allow-listed in
                         // the iOS Info.plist).
@@ -789,7 +794,7 @@ struct ContentView: View {
             formatter.unitsStyle = .full
             return " (saved \(formatter.localizedString(for: Date(timeIntervalSince1970: lastReadSuccess), relativeTo: Date())))"
         }()
-        if lastError.localizedCaseInsensitiveContains("OFF_TAILNET") {
+        if ReadConnectionStatus.isOffTailnet(lastReadError: lastError) {
             // With no successful read there is no saved snapshot to view.
             return lastReadSuccess == 0
                 ? "Connect Tailscale to load your household data."
@@ -800,10 +805,12 @@ struct ContentView: View {
                 ? "You're offline — connect to load your household data."
                 : "You're offline — viewing last saved snapshot\(savedTime)."
         }
+        // An unpaired install has no saved connection to keep, so pairing
+        // advice outranks the server-configuration message.
+        if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
         if lastError.localizedCaseInsensitiveContains("CONFIG_MISSING") {
             return "The server is temporarily missing its sync configuration. Your saved connection was kept."
         }
-        if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
         if lastError.localizedCaseInsensitiveContains("READ_TOKEN_INVALID") {
             return "The read access token is invalid. Re-enter it in Sync Setup."
         }

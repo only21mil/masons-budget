@@ -64,18 +64,30 @@ async function mutationCall(origin, path, args, token, fetchImpl) {
 export function isAuthRejection({ response, value }, code) {
   if (!response.ok || value?.status !== "error") return false;
   const errorData = value.errorData;
+  let structuredData = errorData;
+  if (typeof structuredData === "string") {
+    try { structuredData = JSON.parse(structuredData); } catch { structuredData = undefined; }
+  }
   const structured =
-    errorData !== null && typeof errorData === "object" && !Array.isArray(errorData)
-      ? errorData.code
+    structuredData !== null && typeof structuredData === "object" && !Array.isArray(structuredData)
+      ? structuredData.code
       : undefined;
-  const message = `${typeof errorData === "string" ? errorData : JSON.stringify(errorData ?? "")} ${value.errorMessage ?? ""}`;
-  return structured === code || /unauthorized/i.test(message);
+  if (typeof structured === "string" && structured.length > 0) return structured === code;
+  const legacyText = code === "SYNC_UNAUTHORIZED"
+    ? "Unauthorized: invalid sync token"
+    : "Unauthorized: invalid read token";
+  return `${typeof errorData === "string" ? errorData : JSON.stringify(errorData ?? "")} ${value.errorMessage ?? ""}`.includes(legacyText);
 }
 
 function isConfigMissing({ response, value }) {
-  return response.ok && value?.status === "error" &&
-    value.errorData !== null && typeof value.errorData === "object" &&
-    !Array.isArray(value.errorData) && value.errorData.code === "CONFIG_MISSING";
+  if (!response.ok || value?.status !== "error") return false;
+  let data = value.errorData;
+  if (typeof data === "string") {
+    try { data = JSON.parse(data); } catch { data = undefined; }
+  }
+  const code = data !== null && typeof data === "object" && !Array.isArray(data) ? data.code : undefined;
+  if (typeof code === "string" && code.length > 0) return code === "CONFIG_MISSING";
+  return `${typeof value.errorData === "string" ? value.errorData : JSON.stringify(value.errorData ?? "")} ${value.errorMessage ?? ""}`.includes("is not configured");
 }
 
 async function authProbe(origin, path, args, knownGood, fetchImpl) {
@@ -127,5 +139,12 @@ export async function runPreflight({ env = process.env, fetchImpl = fetch, runCo
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cliArgs = new Set(process.argv.slice(2));
-  runPreflight({ preWave0: cliArgs.has("--pre-wave0"), allowNextTokens: cliArgs.has("--allow-next-tokens") }).catch((error) => { console.error(`FAIL: ${error instanceof Error ? error.message : "preflight failed"}`); process.exitCode = 1; });
+  const allowed = new Set(["--pre-wave0", "--allow-next-tokens"]);
+  const unknown = [...cliArgs].find((arg) => !allowed.has(arg));
+  if (unknown !== undefined) {
+    console.error(`FAIL: unknown flag ${unknown}`);
+    process.exitCode = 2;
+  } else {
+    runPreflight({ preWave0: cliArgs.has("--pre-wave0"), allowNextTokens: cliArgs.has("--allow-next-tokens") }).catch((error) => { console.error(`FAIL: ${error instanceof Error ? error.message : "preflight failed"}`); process.exitCode = 1; });
+  }
 }

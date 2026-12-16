@@ -4,7 +4,11 @@ import android.app.Application
 import androidx.room.Room
 import com.sats21m.vogelvault.data.BtcBillPayRow
 import com.sats21m.vogelvault.data.BtcBalanceDocumentRow
+import com.sats21m.vogelvault.data.BtcBalanceAccountRow
+import com.sats21m.vogelvault.data.BtcBalanceTotalsRow
 import com.sats21m.vogelvault.data.BtcSnapshotMetadataRow
+import com.sats21m.vogelvault.data.BudgetCategoryRow
+import com.sats21m.vogelvault.data.BudgetIncomeRow
 import com.sats21m.vogelvault.data.BudgetDocumentSnapshot
 import com.sats21m.vogelvault.data.BudgetQueryScope
 import com.sats21m.vogelvault.data.ConvexConfig
@@ -22,6 +26,8 @@ import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.data.rowReadFailures
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcBuy
+import com.sats21m.vogelvault.domain.BtcTransfer
+import com.sats21m.vogelvault.domain.BillPayBudgetEffect
 import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.FiatValuation
@@ -149,6 +155,151 @@ class CachedRowDataSourceTest {
                 it.data.btcBuys.value.singleOrNull()?.id == buy.id
             }
             assertEquals(25L, cached.data.btcBuys.value.single().feeUsdCents)
+        }
+
+    @Test
+    fun `populated nine slice snapshot round trips through the payload codec`() =
+        runBlocking {
+            val viewer = FamilyMember.VICTOR
+            val tx = transaction("roundtrip-tx", 4_200L, updatedAtMs = 11L)
+            val todo = TodoItem(
+                id = "roundtrip-todo", title = "Review", owner = viewer,
+                project = "Ledger", area = "Home", updatedAtMs = 12L,
+            )
+            val buy = BtcBuy(
+                id = "roundtrip-buy", date = "2026-06-20", source = "River",
+                sats = 50_000L, priceUsdCents = 6_500_000L, usdCents = 3_250_000L,
+                owner = viewer, updatedAtMs = 13L,
+            )
+            val incomeRow = IncomeRow(
+                id = "roundtrip-income", owner = viewer, date = "2026-06-15", month = "2026-06",
+                amountCents = 900_000L, source = "Payroll", loggedBy = "victor", note = "payday",
+                archimedesRequestId = "request-1", updatedAtMs = 14L,
+            )
+            val billPay = BtcBillPayRow(
+                id = "roundtrip-bill", owner = viewer, date = "2026-06-18", month = "2026-06",
+                merchant = "Power", category = "Utilities", budgetEffect = BillPayBudgetEffect.BUDGET_CATEGORY,
+                amountUsdCents = 12_500L, btcSpentSats = 20_000L, btcPriceCents = 6_250_000L,
+                platform = "River", note = "June bill", feeUsdCents = 25L, reference = "ref-1",
+                updatedAtMs = 15L,
+            )
+            val transfer = BtcTransfer(
+                id = "roundtrip-transfer", owner = viewer, date = "2026-06-19",
+                fromAccountKey = "cold", toAccountKey = "hot", sats = 10_000L, feeSats = 15L,
+                note = "rebalance", updatedAtMs = 16L,
+            )
+            val valuation = FiatValuation(
+                cents = 123_456L, priceCents = 6_500_000L,
+                quotedAt = "2026-06-20T12:00:00Z", source = "fixture", confidence = "verified",
+            )
+            val balance = BtcBalanceDocumentRow(
+                owner = viewer, schemaVersion = 2L, asOf = "2026-06-20T12:00:00Z",
+                accounts = listOf(BtcBalanceAccountRow("cold", "Cold", Custody.SELF_CUSTODY, 2_000_000L, 123_456L, valuation)),
+                totals = BtcBalanceTotalsRow(2_000_000L, 123_456L, 0L, 2_000_000L, valuation),
+                source = "fixture", basis = "spot", confidence = "verified", updatedAtMs = 17L,
+            )
+            val remote = FakeRows().apply {
+                transactions = ConvexResult.Ok(RowSnapshot(listOf(tx), true))
+                todos = ConvexResult.Ok(RowSnapshot(listOf(todo), true))
+                buys = ConvexResult.Ok(RowSnapshot(listOf(buy), true))
+                accounts = ConvexResult.Ok(RowSnapshot(listOf(BtcAccount("cold", "Cold", Custody.SELF_CUSTODY, 2_000_000L, 123_456L, viewer, valuation)), true))
+                income = ConvexResult.Ok(RowSnapshot(listOf(incomeRow), true))
+                billPays = ConvexResult.Ok(RowSnapshot(listOf(billPay), true))
+                transfers = ConvexResult.Ok(RowSnapshot(listOf(transfer), true))
+                budget = ConvexResult.Ok(BudgetDocumentSnapshot(
+                    com.sats21m.vogelvault.data.BudgetDocumentRow(
+                        owner = viewer, month = "June 2026", coinbaseOneBalanceCents = 0L,
+                        categories = listOf(BudgetCategoryRow("Food", "fork", 100_000L)),
+                        effectiveApr = "0.04", strategyNote = "steady", income = BudgetIncomeRow(
+                            weeklyGrossCents = 1L, weeklyStrikeCents = 2L, weeklyRiverCents = 3L,
+                            payFrequency = "weekly", monthlyGrossCents = 4L, mtdIncomeCents = 5L,
+                            ytdIncomeCents = 6L, paychecks = emptyList(),
+                        ), mtdIncomeCents = 5L, ytdIncomeCents = 6L, monthlyHistory = emptyList(), updatedAtMs = 18L,
+                    ), true,
+                ))
+                balanceDocuments = ConvexResult.Ok(RowSnapshot(listOf(balance), true))
+            }
+            val source = CachedRowDataSource(remote, dao, clock = { 100L })
+
+            source.load(viewer)
+            remote.offline = true
+            val cached = source.observe(viewer).first { it.data.budget.value?.month == "2026-06" }.data
+
+            assertEquals(tx, cached.transactions.value.single())
+            assertEquals(todo, cached.todos.value.single())
+            assertEquals(buy, cached.btcBuys.value.single())
+            assertEquals("2026-06", cached.budget.value?.month)
+            assertEquals(100_000L, cached.budget.value?.categories?.single()?.budgetCents)
+            assertEquals(5L, cached.budget.value?.income?.mtdIncomeCents)
+            assertEquals(incomeRow.amountCents, cached.income.value.single().amountCents)
+            assertEquals(BillPayBudgetEffect.BUDGET_CATEGORY, cached.btcBillPays.value.single().budgetEffect)
+            assertEquals(transfer, cached.btcTransfers.value.single())
+            assertEquals(valuation, cached.btcBalance.value?.fiatValuation)
+            assertEquals(6_500_000L, cached.btcPriceCents)
+            assertEquals("2026-06-20", cached.btcPriceAsOf)
+            assertEquals(viewer, cached.btcBalanceReadOwner)
+        }
+
+    @Test
+    fun `null budget and balance remain empty rather than error in Maddox fallback`() =
+        runBlocking {
+            val viewer = FamilyMember.MADDOX
+            val remote = FakeRows()
+            val source = CachedRowDataSource(remote, dao, clock = { 100L })
+
+            source.load(viewer)
+            remote.offline = true
+            val loaded = source.load(viewer)
+            val cached = source.observe(viewer).first { it.data.transactions.status == Freshness.STALE }.data
+
+            assertEquals(Freshness.ERROR, loaded.data.transactions.status)
+            assertTrue(listOf(
+                cached.transactions, cached.budget, cached.income, cached.todos, cached.btcBuys,
+                cached.btcAccounts, cached.btcBillPays, cached.btcTransfers, cached.btcBalance,
+            ).none { it.status == Freshness.ERROR })
+            assertEquals(Freshness.EMPTY, cached.budget.status)
+            assertEquals(Freshness.EMPTY, cached.btcBalance.status)
+        }
+
+    @Test
+    fun `each failed projection leaves the previously committed generation whole`() =
+        runBlocking {
+            val viewer = FamilyMember.VICTOR
+            val remote = FakeRows()
+            val source = CachedRowDataSource(remote, dao, clock = { 100L })
+            source.load(viewer)
+            val baseline = source.observe(viewer).first { it.data.transactions.status == Freshness.STALE }
+            val generationId = dao.observeLatestGeneration(viewer.key, 0L).first()?.id
+            assertNotNull(generationId)
+
+            val projections = listOf(
+                "transactions", "budget", "income", "todos", "btcBuys", "btcAccounts",
+                "btcBillPays", "btcTransfers", "btcBalance",
+            )
+            for (projection in projections) {
+                remote.failedProjection = projection
+                val loaded = source.load(viewer)
+                assertEquals(
+                    Freshness.ERROR,
+                    listOf(
+                        loaded.data.transactions, loaded.data.budget, loaded.data.income,
+                        loaded.data.todos, loaded.data.btcBuys, loaded.data.btcAccounts,
+                        loaded.data.btcBillPays, loaded.data.btcTransfers, loaded.data.btcBalance,
+                    )[projections.indexOf(projection)].status,
+                )
+                assertEquals(generationId, dao.observeLatestGeneration(viewer.key, 0L).first()?.id)
+                val visible = source.observe(viewer).first { it.data.transactions.status == Freshness.STALE }
+                assertEquals(baseline.data.transactions.value, visible.data.transactions.value)
+                assertEquals(baseline.data.todos.value, visible.data.todos.value)
+                assertEquals(baseline.data.btcBuys.value, visible.data.btcBuys.value)
+                assertEquals(baseline.data.btcAccounts.value, visible.data.btcAccounts.value)
+                assertEquals(baseline.data.budget.value, visible.data.budget.value)
+                assertEquals(baseline.data.income.value, visible.data.income.value)
+                assertEquals(baseline.data.btcBillPays.value, visible.data.btcBillPays.value)
+                assertEquals(baseline.data.btcTransfers.value, visible.data.btcTransfers.value)
+                assertEquals(baseline.data.btcBalance.value, visible.data.btcBalance.value)
+                remote.failedProjection = null
+            }
         }
 
     @Test
@@ -681,6 +832,7 @@ private class FakeRows : RowQueryRepository {
     var unauthorized = false
     var offline = false
     var failedReason: String? = null
+    var failedProjection: String? = null
     var failReadTokenInvalidOnce = false
     private val readTokenInvalidClaimed = AtomicBoolean(false)
     var transactions: ConvexResult<RowSnapshot<Transaction>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
@@ -702,6 +854,7 @@ private class FakeRows : RowQueryRepository {
             return ConvexResult.Failed(ConvexFailure.ReadTokenInvalid)
         }
         return when {
+            failedProjection == "transactions" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -715,6 +868,7 @@ private class FakeRows : RowQueryRepository {
         limit: Int?,
     ): ConvexResult<RowSnapshot<TodoItem>> =
         when {
+            failedProjection == "todos" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -727,6 +881,7 @@ private class FakeRows : RowQueryRepository {
         limit: Int?,
     ): ConvexResult<RowSnapshot<IncomeRow>> =
         when {
+            failedProjection == "income" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -737,6 +892,7 @@ private class FakeRows : RowQueryRepository {
         viewer: FamilyMember, scope: RowVisibilityScope, month: String?, limit: Int?,
     ): ConvexResult<RowSnapshot<com.sats21m.vogelvault.domain.BtcTransfer>> =
         when {
+            failedProjection == "btcTransfers" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -750,6 +906,7 @@ private class FakeRows : RowQueryRepository {
         limit: Int?,
     ): ConvexResult<RowSnapshot<BtcBuy>> =
         when {
+            failedProjection == "btcBuys" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -763,6 +920,7 @@ private class FakeRows : RowQueryRepository {
         limit: Int?,
     ): ConvexResult<RowSnapshot<BtcBillPayRow>> =
         when {
+            failedProjection == "btcBillPays" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -774,7 +932,9 @@ private class FakeRows : RowQueryRepository {
         scope: RowVisibilityScope,
         limit: Int?,
     ): ConvexResult<RowSnapshot<BtcAccount>> =
-        if (unauthorized) {
+        if (failedProjection == "btcAccounts") {
+            ConvexResult.Failed("transport failure")
+        } else if (unauthorized) {
             ConvexResult.Unauthorized
         } else if (failedReason != null) {
             ConvexResult.Failed(requireNotNull(failedReason))
@@ -794,6 +954,7 @@ private class FakeRows : RowQueryRepository {
         scope: BudgetQueryScope,
     ): ConvexResult<BudgetDocumentSnapshot> =
         when {
+            failedProjection == "budget" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")
@@ -816,6 +977,7 @@ private class FakeRows : RowQueryRepository {
         scope: RowVisibilityScope,
     ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> =
         when {
+            failedProjection == "btcBalance" -> ConvexResult.Failed("transport failure")
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
             offline -> ConvexResult.Failed("transport failure")

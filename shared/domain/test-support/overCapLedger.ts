@@ -39,7 +39,9 @@ export function generateOverCapLedger() {
     const visibleOwners = viewer === "victor" || viewer === "rachel" ? owners : [viewer]
     const byTable = Object.fromEntries(Object.entries(tables).map(([table, rows]) => {
       const [sortKey, idKey, amountKey, sumKey] = rules[table as keyof typeof rules]
-      const visible = rows.filter((row) => visibleOwners.includes(row.owner))
+      const visible = rows.filter((row) =>
+        table === "todos" ? row.owner === viewer : visibleOwners.includes(row.owner),
+      )
       const ordered = [...visible].sort((left, right) => {
         const leftValue = left[sortKey as keyof typeof left]
         const rightValue = right[sortKey as keyof typeof right]

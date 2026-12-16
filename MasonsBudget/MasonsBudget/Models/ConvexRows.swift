@@ -653,9 +653,11 @@ struct ConvexPagedRowReader: Sendable {
             var fence: Double?
             var result: [ConvexTodoRow] = []
             var restart = false
+            // Contract 6.3: one owner's todos are one domain, so the open and
+            // completed partitions share a single 200-page (50,000-row) ceiling.
+            var pages = 0
             for done in [false, true] {
                 var cursor: String?
-                var pages = 0
                 repeat {
                     let page = try await client.fetchRows(
                         .todos(viewer: viewer, owner: viewer, done: done, cursor: cursor, pageSize: pageSize),

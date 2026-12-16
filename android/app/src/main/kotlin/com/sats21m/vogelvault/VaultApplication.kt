@@ -794,7 +794,8 @@ internal fun recoverRejectedStoredConvexConfig(
         }
     if (cleared) {
         if (effective.current().hasSameCredentialAs(rejected)) {
-            publishEffectiveConfig { effective.update(ConvexConfig()) }
+            runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
+                .onFailure { effective.update(ConvexConfig()) }
         }
         return false
     }
@@ -804,7 +805,8 @@ internal fun recoverRejectedStoredConvexConfig(
         val replacement = currentStored.takeIf {
             it.allowsRemoteRead && !it.hasSameCredentialAs(rejected)
         } ?: ConvexConfig()
-        publishEffectiveConfig { effective.update(replacement) }
+        runCatching { publishEffectiveConfig { effective.update(replacement) } }
+            .onFailure { effective.update(ConvexConfig()) }
     }
     return false
 }

@@ -78,27 +78,39 @@ struct TaskRowView: View {
     @Environment(\.ledgerEffects) private var effects
     @Environment(\.theme) var theme
     @Environment(\.modelContext) private var modelContext
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    /// Contract 7.2: every row mutation is disabled off the tailnet. The list's
+    /// add bar carries the inline note.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+    }
 
     var body: some View {
         rowForeground
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive, action: deleteSelf) { Label("Delete", systemImage: "trash") }
+                .disabled(!canWrite)
             Button(action: toggleFlag) { Label(todo.isFlagged ? "Unflag" : "Flag", systemImage: AppIcon.flagFilled) }
                 .tint(theme.accentFill)
+                .disabled(!canWrite)
         }
         .contextMenu {
             Button(action: toggleDone) {
                 Label(todo.isDone ? "Mark not done" : "Mark done",
                       systemImage: todo.isDone ? "arrow.uturn.backward" : "checkmark.circle")
             }
+            .disabled(!canWrite)
             Button(action: toggleFlag) {
                 Label(todo.isFlagged ? "Remove flag" : "Flag", systemImage: AppIcon.flagFilled)
             }
+            .disabled(!canWrite)
             Button(role: .destructive) {
                 deleteSelf()
             } label: {
                 Label("Delete", systemImage: "trash")
             }
+            .disabled(!canWrite)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
@@ -111,6 +123,7 @@ struct TaskRowView: View {
         HStack(spacing: 12) {
             // Discrete tap-zone: completes without triggering row navigation.
             LedgerCheckbox(isOn: todo.isDone, action: toggleDone)
+                .disabled(!canWrite)
                 .accessibilityLabel(todo.isDone ? "Mark task not done" : "Mark task done")
 
             // Full-row tap opens the editor.
@@ -171,6 +184,7 @@ struct TaskRowView: View {
     }
 
     private func toggleDone() {
+        guard canWrite else { return }
         let previous = DeletedTodoSnapshot(todo: todo)
         withAnimation(LedgerMotionToken.chipAndNavigation.animation(reduceMotion: effects.reduceMotion)) {
             todo.isDone.toggle()
@@ -185,6 +199,7 @@ struct TaskRowView: View {
     }
 
     private func toggleFlag() {
+        guard canWrite else { return }
         let previous = DeletedTodoSnapshot(todo: todo)
         todo.isFlagged.toggle()
         todo.updatedAt = .now
@@ -197,6 +212,7 @@ struct TaskRowView: View {
     }
 
     private func deleteSelf() {
+        guard canWrite else { return }
         TaskUndoStore.shared.delete(todo, in: modelContext)
     }
 

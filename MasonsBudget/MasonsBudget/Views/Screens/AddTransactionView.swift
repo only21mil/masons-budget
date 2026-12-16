@@ -114,6 +114,7 @@ struct AddTransactionView: View {
     @Environment(\.modelContext) var modelContext
     @AppStorage("display_unit") private var displayUnitRaw = DisplayUnit.btc.rawValue
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     @Query private var categories: [BudgetCategory]
 
@@ -232,9 +233,24 @@ struct AddTransactionView: View {
             .replacingOccurrences(of: ",", with: "")
             .replacingOccurrences(of: "$", with: "")
         guard !cleaned.isEmpty else { return 0 }
-        guard !cleaned.hasPrefix("-") else { return nil }
+        // `Decimal(string:)` accepts a numeric prefix, so "1.2x" would save as
+        // $1.20. Only plain unsigned dot-decimal text is a fee.
+        guard isPlainUnsignedDecimal(cleaned) else { return nil }
         guard let dollars = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
         return try? ExactMoney.manualFeeCents(from: dollars, field: "bitcoinBuy.feeUsdCents")
+    }
+
+    private static func isPlainUnsignedDecimal(_ text: String) -> Bool {
+        var sawDigit = false
+        var sawDot = false
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "0" ... "9": sawDigit = true
+            case "." where !sawDot: sawDot = true
+            default: return false
+            }
+        }
+        return sawDigit
     }
 
     private var computedSats: Decimal {
@@ -267,6 +283,7 @@ struct AddTransactionView: View {
                             Text(inlineMessage).ledgerType(.body).foregroundStyle(theme.danger)
                                 .accessibilityIdentifier("entry.validation")
                         }
+                        TailnetWriteLockNote()
                         saveButton
                         if focusedField == nil {
                             numPad.disabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
@@ -321,7 +338,10 @@ struct AddTransactionView: View {
         .background(theme.accentFill)
         .clipShape(RoundedRectangle(cornerRadius: 3))
         .buttonStyle(.plain)
-        .disabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
+        .disabled(!ReadConnectionStatus.allowsWrite(
+            lastReadError: lastReadError,
+            otherwiseEnabled: !writeFeedback.isSaving && !writeFeedback.isRetryPending,
+        ))
         .accessibilityIdentifier("entry.save.pinned")
     }
 
@@ -721,6 +741,8 @@ struct AddTransactionView: View {
 
     private func saveTransaction() {
         guard !writeFeedback.isSaving, !writeFeedback.isRetryPending else { return }
+        // Contract 7.2: never start (or silently queue) a write off the tailnet.
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         guard let activeMember else {
             rejectSave("Select a valid family profile")
             return

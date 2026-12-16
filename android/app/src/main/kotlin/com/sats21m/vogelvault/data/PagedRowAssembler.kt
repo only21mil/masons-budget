@@ -24,6 +24,13 @@ internal class PagedRowsRevisionFence {
     }
 }
 
+/** Shared page budget for logically related partitions of one read. */
+internal class PagedRowsPageCounter(private val ceiling: Int) {
+    private var pages = 0
+
+    fun take(): Boolean = ++pages <= ceiling
+}
+
 /** Pure cursor assembly used by every capped Android row query. */
 internal object PagedRowAssembler {
     suspend fun <T> collect(
@@ -33,6 +40,7 @@ internal object PagedRowAssembler {
         attempts: Int = 3,
         pageCeiling: Int = 200,
         revisionFence: PagedRowsRevisionFence? = null,
+        pageCounter: PagedRowsPageCounter? = null,
     ): Result<List<T>> {
         require(attempts in 1..3)
         require(pageCeiling in 1..200)
@@ -45,7 +53,8 @@ internal object PagedRowAssembler {
                 var pages = 0
                 var done = false
                 while (!done) {
-                    if (++pages > pageCeiling) {
+                    val withinCeiling = pageCounter?.take() ?: (++pages <= pageCeiling)
+                    if (!withinCeiling) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.PAGE_CEILING.name))
                     }
                     val page = try {

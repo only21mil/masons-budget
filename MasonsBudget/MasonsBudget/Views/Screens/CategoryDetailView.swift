@@ -8,6 +8,7 @@ struct CategoryDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("display_unit") private var displayUnitRaw = DisplayUnit.btc.rawValue
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     @Bindable var category: BudgetCategory
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
     @Query(sort: \BTCBillPay.date, order: .reverse) private var billPays: [BTCBillPay]
@@ -126,6 +127,14 @@ struct CategoryDetailView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 12)
                     }
+                    if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                        HStack {
+                            TailnetWriteLockNote()
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
 
                     Hairline()
 
@@ -218,7 +227,10 @@ struct CategoryDetailView: View {
                             .padding(.vertical, 12)
                         }
                         .buttonStyle(.bordered)
-                        .disabled(deletion.isDeleting)
+                        .disabled(!ReadConnectionStatus.allowsWrite(
+                            lastReadError: lastReadError,
+                            otherwiseEnabled: !deletion.isDeleting,
+                        ))
                     }
                     .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                 }
@@ -235,7 +247,10 @@ struct CategoryDetailView: View {
                     Button(writeFeedback.isSaving ? "Saving…" : "Save") { save() }
                         .ledgerType(.button)
                         .foregroundStyle(theme.accent)
-                        .disabled(writeFeedback.isSaving)
+                        .disabled(!ReadConnectionStatus.allowsWrite(
+                            lastReadError: lastReadError,
+                            otherwiseEnabled: !writeFeedback.isSaving,
+                        ))
                 }
             }
             .alert("Delete \(category.displayName)?", isPresented: $showDeleteConfirmation) {
@@ -257,6 +272,7 @@ struct CategoryDetailView: View {
     }
 
     private func save() {
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         let clean = monthlyBudget
             .replacingOccurrences(of: "$", with: "")
             .replacingOccurrences(of: ",", with: "")
@@ -287,6 +303,7 @@ struct CategoryDetailView: View {
     }
 
     private func deleteCategory() {
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         deletion.begin()
         let viewer = activeMember
         let categoryName = category.displayName

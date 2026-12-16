@@ -445,6 +445,7 @@ struct BudgetView: View {
 struct BudgetPlanCarryAction: View {
     @Environment(\.theme) private var theme
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     let viewer: FamilyMember
     let selectedMonth: Date
     var onLoaded: (ConvexBudgetDocumentRow) -> Void = { _ in }
@@ -490,8 +491,12 @@ struct BudgetPlanCarryAction: View {
                 Button("Copy \(BudgetPlanCarry.monthLabel(intent.fromMonth)) plan to \(BudgetPlanCarry.monthLabel(intent.toMonth))") {
                     confirming = intent
                 }
-                .disabled(submitting || loading)
+                .disabled(!ReadConnectionStatus.allowsWrite(
+                    lastReadError: lastReadError,
+                    otherwiseEnabled: !submitting && !loading,
+                ))
                 .accessibilityIdentifier("budget.copyPlan")
+                TailnetWriteLockNote()
             }
             if submitting || loading {
                 ProgressView()
@@ -583,6 +588,12 @@ struct BudgetPlanCarryAction: View {
     @MainActor
     private func copyPlan(_ pending: BudgetPlanCarryIntent) async {
         guard isActive, !submitting, !loading, pending == intent else { return }
+        // Contract 7.2: a confirmation raised before the tailnet dropped must
+        // not start a write now.
+        if let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            message = lockNote
+            return
+        }
         let requestGeneration = generation
         submitting = true
         defer {

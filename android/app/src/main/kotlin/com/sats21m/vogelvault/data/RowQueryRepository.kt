@@ -253,6 +253,7 @@ internal class ConvexRowQueryRepository(
         // two partitions must never be merged as a mixed-revision ledger.
         attempts@ for (attempt in 1..REVISION_ATTEMPTS) {
             val fence = PagedRowsRevisionFence()
+            val pageCounter = PagedRowsPageCounter(MAX_PAGES)
             val rows = mutableListOf<TodoItem>()
             for (doneValue in listOf(false, true)) {
                 val partition = PagedRowAssembler.collect(
@@ -261,6 +262,7 @@ internal class ConvexRowQueryRepository(
                     attempts = 1,
                     pageCeiling = MAX_PAGES,
                     revisionFence = fence,
+                    pageCounter = pageCounter,
                     fetch = { owner, cursor ->
                         fetchPage(
                             ConvexPagedQuery.Todos(viewer, owner, doneValue, cursor, PAGE_SIZE),

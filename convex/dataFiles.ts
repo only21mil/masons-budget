@@ -172,7 +172,7 @@ function validateConfiguredSyncToken(token?: string) {
   if (!expected) {
     throw new ConvexError({
       code: "CONFIG_MISSING",
-      message: "CONVEX_SYNC_TOKEN is required for mobile pairing",
+      message: "sync auth is not configured (fail-closed).",
     });
   }
   if (token !== undefined && (token.length < 16 || token.length > 512)) {

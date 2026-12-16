@@ -245,26 +245,17 @@ if (json?.status === "success") {
 
 if (json?.status === "error") {
   const data = json.errorData;
-  const dataText =
-    data === undefined || data === null
-      ? ""
-      : typeof data === "string"
-        ? data
-        : JSON.stringify(data);
-  const messageText =
-    typeof json.errorMessage === "string" ? json.errorMessage : "";
-  const combined = `${dataText}\n${messageText}`;
-  const structuredCode =
-    data !== null && typeof data === "object" && !Array.isArray(data)
-      ? data.code
-      : undefined;
-  const isAuth =
-    structuredCode === "READ_TOKEN_INVALID" ||
-    structuredCode === "CONFIG_MISSING" ||
-    structuredCode === "DEVICE_UNAUTHORIZED" ||
-    /unauthorized/i.test(combined);
-  const unconfigured = structuredCode === "CONFIG_MISSING" || /not configured/i.test(combined);
-  emit(isAuth ? "rejected_auth" : "rejected_other", unconfigured);
+  let structuredData = data;
+  if (typeof structuredData === "string") {
+    try { structuredData = JSON.parse(structuredData); } catch { structuredData = undefined; }
+  }
+  const structuredCode = structuredData !== null && typeof structuredData === "object" && !Array.isArray(structuredData) ? structuredData.code : undefined;
+  const combined = `${typeof data === "string" ? data : JSON.stringify(data ?? "")}\n${typeof json.errorMessage === "string" ? json.errorMessage : ""}`;
+  if (typeof structuredCode === "string" && structuredCode.length > 0) {
+    emit(["READ_TOKEN_INVALID", "DEVICE_UNAUTHORIZED"].includes(structuredCode) ? "rejected_auth" : "rejected_other", structuredCode === "CONFIG_MISSING");
+  } else {
+    emit(combined.includes("Unauthorized: invalid read token") ? "rejected_auth" : "rejected_other", combined.includes("is not configured"));
+  }
   process.exit(0);
 }
 

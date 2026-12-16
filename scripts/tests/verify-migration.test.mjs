@@ -69,12 +69,28 @@ test("classifies structured read-token errors as auth failures", () => {
       status: "error",
       errorData: { code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." },
     }),
+    (error) => error?.message === "AUTH-REJECTED",
+  );
+  for (const errorData of [
+    { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+    JSON.stringify({ code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" }),
+  ]) {
+    assert.throws(
+      () => classifyQueryFailure("200", { status: "error", errorData }),
+      (error) => error?.message === "OUTAGE",
+    );
+  }
+  assert.throws(
+    () => classifyQueryFailure("200", {
+      status: "error",
+      errorData: { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    }),
     (error) => error?.message === "TOKEN-UNCONFIGURED",
   );
   assert.throws(
     () => classifyQueryFailure("200", {
       status: "error",
-      errorData: { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+      errorData: JSON.stringify({ code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." }),
     }),
     (error) => error?.message === "TOKEN-UNCONFIGURED",
   );

@@ -592,9 +592,9 @@ function projectTransaction(row: {
   balancePostingVersion?: bigint;
   updatedAtMs: number;
 }) {
-    // CANONICAL SOURCE: shared/domain/src/readModel.ts (spendAmount,
-    // displaySpendAmount, hasOppositeSpendSign). Income identity is trimmed
-    // and case-insensitive, mirrored by
+  // CANONICAL SOURCE: shared/domain/src/readModel.ts (spendAmount,
+  // displaySpendAmount, hasOppositeSpendSign). Income identity is trimmed
+  // and case-insensitive, mirrored by
   // MasonsBudget/MasonsBudget/Models/Transaction.swift.
   //
   const spendAmount = row.category.trim().toLocaleLowerCase("en-US") === "income" ? 0n : row.amountCents;
@@ -3633,7 +3633,9 @@ async function upsertBtcAccountRow(
       existing.custody === row.custody &&
       existing.sats === row.sats &&
       existing.fiatCents === row.fiatCents &&
+      // sameFiatValuation is one-sided, so compare both directions.
       sameFiatValuation(existing.fiatValuation, row.fiatValuation) &&
+      sameFiatValuation(row.fiatValuation, existing.fiatValuation) &&
       existing.asOf === row.asOf &&
       existing.schemaVersion === row.schemaVersion &&
       existing.sourceFile === row.sourceFile

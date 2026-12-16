@@ -522,14 +522,6 @@ function requiredString(value: unknown, field: string): string {
   return value
 }
 
-function requiredTrimmedString(value: unknown, field: string): string {
-  const trimmed = requiredString(value, field).trim()
-  if (trimmed === "") {
-    throw new WriteContractError("invalid-input", `${field} must be a non-empty string`)
-  }
-  return trimmed
-}
-
 function requiredBoundaryCleanString(value: unknown, field: string): string {
   const stringValue = requiredString(value, field)
   if (stringValue !== stringValue.trim()) {

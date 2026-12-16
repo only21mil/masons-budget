@@ -60,7 +60,8 @@ async function probeResult(response) {
 test("only an HTTP-ok structured auth error counts as a rejection", async () => {
   const readReject = { status: "error", errorData: { code: "READ_TOKEN_INVALID" }, errorMessage: "" };
   assert.equal(isAuthRejection(await probeResult(json(readReject)), "READ_TOKEN_INVALID"), true);
-  assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorMessage: "Unauthorized read" })), "READ_TOKEN_INVALID"), true);
+  assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorData: JSON.stringify({ code: "READ_TOKEN_INVALID", message: "invalid read token" }) })), "READ_TOKEN_INVALID"), true);
+  assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorMessage: "Unauthorized read" })), "READ_TOKEN_INVALID"), false);
   assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorData: { code: "SYNC_UNAUTHORIZED" } })), "SYNC_UNAUTHORIZED"), true);
   for (const [label, response] of [
     ["HTTP 500 with an auth-shaped body", json(readReject, 500)],
@@ -148,6 +149,24 @@ test("structured CONFIG_MISSING fails the preflight", async () => {
       ? new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } })
       : json({ status: "error", errorData: { code: "CONFIG_MISSING" } }),
   }), /CONFIG_MISSING/);
+});
+
+test("structured non-auth codes stay non-auth even when their message says unauthorized", async () => {
+  for (const errorData of [
+    { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+    JSON.stringify({ code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" }),
+  ]) {
+    await assert.rejects(preflightWith(() => json({ status: "error", errorData })), /auth probe did not match/);
+  }
+});
+
+test("the CLI rejects a misspelled pre-Wave-0 flag", () => {
+  const result = spawnSync(process.execPath, [
+    path.resolve(import.meta.dirname, "../vv-deploy-preflight.mjs"),
+    "--prewave0",
+  ], { encoding: "utf8", env: { ...process.env } });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown flag --prewave0/);
 });
 
 test("a symlinked entrypoint does not silently skip execution", async (t) => {

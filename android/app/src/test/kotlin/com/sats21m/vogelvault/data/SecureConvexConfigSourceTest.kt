@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import com.sats21m.vogelvault.initialConvexConfig
+import com.sats21m.vogelvault.advanceCredentialEpochInOrder
 import com.sats21m.vogelvault.recoverRejectedStoredConvexConfig
 import com.sats21m.vogelvault.resetStoredConvexBootstrap
 import com.sats21m.vogelvault.domain.FamilyMember
@@ -459,6 +460,34 @@ class SecureConvexConfigSourceTest {
         assertEquals(ReadReadiness.DISABLED, source.current().readiness)
         assertEquals(ReadReadiness.DISABLED, effective.current().readiness)
         assertFalse(effective.current().hasReadToken)
+    }
+
+    @Test
+    fun `cleared token recovery fails closed when epoch persistence throws`() {
+        val rejected = ConvexConfig(
+            deploymentUrl = "https://example.convex.cloud",
+            readToken = "vv-cleared-${UUID.randomUUID()}",
+            remoteReadEnabled = true,
+        )
+        source.update(rejected)
+        val effective = MutableConvexConfigSource(rejected)
+
+        recoverRejectedStoredConvexConfig(
+            rejected = rejected,
+            stored = source,
+            effective = effective,
+            publishEffectiveConfig = { publish ->
+                advanceCredentialEpochInOrder(
+                    currentEpoch = { 4L },
+                    persistEpoch = { throw IOException("epoch persistence failed") },
+                    enqueuePurge = {},
+                    publishConfig = publish,
+                    publishEpoch = {},
+                )
+            },
+        )
+
+        assertFalse(effective.current().allowsRemoteRead)
     }
 
     @Test

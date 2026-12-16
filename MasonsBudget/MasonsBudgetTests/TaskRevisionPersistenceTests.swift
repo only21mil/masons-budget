@@ -468,6 +468,36 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
     }
 
+    func testUndoOffTailnetChangesNothingAndStartsNoRestore() throws {
+        let (_, context, _) = try makeSyncFixture()
+        let todo = TodoItem(
+            id: "undo-off-tailnet", title: "Stay deleted", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        let snapshot = DeletedTodoSnapshot(todo: todo)
+        let token = TaskUndoStore.shared.beginDeleteTracking(snapshot)
+        defer {
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(snapshot.id)
+        }
+        context.delete(todo)
+        try context.save()
+
+        // The banner passes the lock derived from the persisted read diagnostic.
+        let offTailnet = "Todos: \(ConvexSyncService.syncDiagnostic(ConvexError.offTailnetOrUnreachable))"
+        let writesAllowed = ReadConnectionStatus.allowsWrite(lastReadError: offTailnet)
+        XCTAssertFalse(writesAllowed)
+        TaskUndoStore.shared.restore(in: context, writesAllowed: writesAllowed)
+
+        // No local row, the delete fence still held, and the banner still
+        // pending so Undo works once the tailnet is back.
+        XCTAssertNil(try context.fetch(FetchDescriptor<TodoItem>()).first(where: { $0.id == snapshot.id }))
+        XCTAssertEqual(TaskUndoStore.shared.inFlightDeleteTokens[snapshot.id], token)
+        XCTAssertEqual(TaskUndoStore.shared.pending?.id, snapshot.id)
+    }
+
     func testRetryableDeleteDismissReleasesExactTokenBeforeServerReplacement() throws {
         let (_, context, service) = try makeSyncFixture()
         let todo = TodoItem(

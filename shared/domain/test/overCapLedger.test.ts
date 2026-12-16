@@ -21,7 +21,9 @@ test("Contract 6.5 over-cap fixture matches every viewer golden", () => {
   for (const viewer of ["victor", "rachel", "mason", "maddox"]) {
     const owners = viewer === "victor" || viewer === "rachel" ? ["victor", "rachel", "mason", "maddox"] : [viewer]
     for (const [table, rule] of Object.entries(tableRules)) {
-      const rows = (fixture[table] as Array<Record<string, string | number>>).filter((row) => owners.includes(String(row.owner)))
+      const rows = (fixture[table] as Array<Record<string, string | number>>).filter((row) =>
+        table === "todos" ? String(row.owner) === viewer : owners.includes(String(row.owner)),
+      )
       const sorted = [...rows].sort((left, right) => {
         const leftKey = left[rule.dateKey]
         const rightKey = right[rule.dateKey]

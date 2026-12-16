@@ -21,6 +21,13 @@ struct ActivityView: View {
 
     @AppStorage(ConvexSyncService.versionsMemberKey) private var syncedMember = ""
     @AppStorage(ConvexSyncService.lastSyncKey) private var lastSync = 0.0
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    /// Contract 7.2: row recategorize and delete are writes, so they are
+    /// hidden from swipe and disabled in the context menu off the tailnet.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+    }
 
     @State private var showingAdd = false
     @State private var filter: TxFilter = .all
@@ -70,7 +77,9 @@ struct ActivityView: View {
         case .all: visible
         case .income: []
         case .legacyIncome: visible.filter(\.isIncome)
-        case .spends: visible.filter(\.isSpend)
+        // Display filter: budget-excluded outflows (credit card payments)
+        // stay listed here even though they add nothing to budget spend.
+        case .spends: visible.filter(\.isOutflow)
         case .lightning: visible.filter { TransactionSourceCatalog.activityRail(forCard: $0.card) == .lightning }
         case .onChain: visible.filter { TransactionSourceCatalog.activityRail(forCard: $0.card) == .onChain }
         }
@@ -88,6 +97,9 @@ struct ActivityView: View {
             ScreenHeader(title: "Activity", eyebrow: todayOnly ? "Today" : "Bolt + Chain")
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
             filterPills.listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+            if !canWrite {
+                TailnetWriteLockNote().listRowSeparator(.hidden)
+            }
             if filter == .income { incomeRows }
             else { transactionGroups }
         }
@@ -198,20 +210,25 @@ struct ActivityView: View {
                         txRow(tx: tx)
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(theme.surface)
+                            // Off the tailnet the swipe actions are removed
+                            // rather than greyed: a disabled swipe button can
+                            // still be revealed and look tappable.
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                if !tx.isIncome {
+                                if !tx.isIncome && canWrite {
                                     Button("Category", systemImage: "tag") { recategorizing = tx }
                                         .tint(theme.accentFill)
                                         .disabled(mutationInFlight)
                                 }
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = tx }
-                                    .disabled(mutationInFlight)
+                                if canWrite {
+                                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = tx }
+                                        .disabled(mutationInFlight)
+                                }
                             }
                             .contextMenu {
-                                if !tx.isIncome { Button("Change category") { recategorizing = tx }.disabled(mutationInFlight) }
-                                Button("Delete", role: .destructive) { deleting = tx }.disabled(mutationInFlight)
+                                if !tx.isIncome { Button("Change category") { recategorizing = tx }.disabled(mutationInFlight || !canWrite) }
+                                Button("Delete", role: .destructive) { deleting = tx }.disabled(mutationInFlight || !canWrite)
                             }
                     }
                 } header: {
@@ -222,8 +239,17 @@ struct ActivityView: View {
         }
     }
 
+    /// A confirmation raised before the tailnet dropped must not start a write
+    /// now. Says why instead of failing silently.
+    private func refuseIfWriteLocked() -> Bool {
+        guard let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) else { return false }
+        writeMessage = lockNote
+        showWriteError = true
+        return true
+    }
+
     private func recategorize(_ transaction: Transaction, category: String) {
-        guard !mutationInFlight else { return }
+        guard !mutationInFlight, !refuseIfWriteLocked() else { return }
         mutationInFlight = true
         let candidate = Transaction(
             id: transaction.id, date: transaction.date, merchant: transaction.merchant,
@@ -239,7 +265,7 @@ struct ActivityView: View {
     }
 
     private func delete(_ transaction: Transaction) {
-        guard !mutationInFlight else { return }
+        guard !mutationInFlight, !refuseIfWriteLocked() else { return }
         mutationInFlight = true
         AppWriteSyncService.deleteTransaction(transaction, owner: transaction.ownerMember) { result in
             if result.isOk { modelContext.delete(transaction) }

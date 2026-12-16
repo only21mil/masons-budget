@@ -77,6 +77,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     private lateinit var biometricPrompt: BiometricPrompt
     private lateinit var model: VaultViewModel
     private lateinit var budgetNotifications: BudgetNotificationController
+    private val tailscaleInstalled = mutableStateOf(false)
 
     /**
      * The receiver of a profile-switch request.
@@ -229,7 +230,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
                             // navigation state as a real profile switch does.
                             onWriteSucceeded = model::refreshActiveProfile,
                             // Hidden unless the Tailscale app can actually be launched.
-                            onOpenTailscale = if (tailscaleLaunchIntent() != null) ::openTailscale else null,
+                            onOpenTailscale = if (tailscaleInstalled.value) ::openTailscale else null,
                             displayUnit = displayUnit,
                             onDisplayUnitChange = { next ->
                                 displayUnit = next
@@ -252,6 +253,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
 
     override fun onResume() {
         super.onResume()
+        tailscaleInstalled.value = tailscaleLaunchIntent() != null
         lockController.foregrounded()
         publishLockState()
         requestAppUnlock()

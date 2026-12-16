@@ -203,7 +203,7 @@ describe("mutation auth: createMobilePairing is deliberately stricter", () => {
         proofHash: freshProofHash(),
         expiresAt: Date.now() + 60_000,
       }),
-    ).rejects.toThrow(/CONVEX_SYNC_TOKEN is required for mobile pairing/);
+    ).rejects.toThrow(/sync auth is not configured/);
   });
 
   it("rejects an incorrect token", async () => {
