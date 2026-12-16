@@ -149,6 +149,7 @@ private fun ProfileTaskListsScreen(
             }
         },
         nowMillis = nowMillis,
+        writesAllowed = !isOffTailnet,
     )
     LaunchedEffect(todos, writes) {
         localTodos = writes.filterIncoming(todos)

@@ -5,11 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -20,12 +22,20 @@ import com.sats21m.vogelvault.R
 import com.sats21m.vogelvault.data.RowReadDiagnostic
 import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.data.RowReadProjection
+import com.sats21m.vogelvault.data.ConvexConfig
+import com.sats21m.vogelvault.data.ConvexDeviceCredential
+import com.sats21m.vogelvault.data.ConvexDeviceCredentialSource
+import com.sats21m.vogelvault.data.ConvexDeviceMutationClient
+import com.sats21m.vogelvault.data.HttpTextResponse
+import com.sats21m.vogelvault.data.MutableConvexConfigSource
+import com.sats21m.vogelvault.data.RecordingPoster
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Fixtures
 import com.sats21m.vogelvault.domain.Freshness
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.ui.components.LedgerCondition
+import com.sats21m.vogelvault.ui.components.WriteRefusalLine
 import com.sats21m.vogelvault.ui.theme.VogelVaultTheme
 import java.time.Instant
 import java.time.ZoneOffset
@@ -34,6 +44,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -164,6 +179,57 @@ class OffTailnetWritesTest {
         assertFalse(writeControlEnabled(baseEnabled = true, isOffTailnet = true))
         assertFalse(writeControlEnabled(baseEnabled = false, isOffTailnet = false))
         assertFalse(writeControlEnabled(baseEnabled = false, isOffTailnet = true))
+    }
+
+    @Test
+    fun `write refusal retry is hidden off tailnet`() {
+        controller.get().setContent {
+            VogelVaultTheme {
+                CompositionLocalProvider(LocalOffTailnetWrites provides true) {
+                    WriteRefusalLine("Could not save", retry = {}, enabled = true, accepted = false)
+                }
+            }
+        }
+        settle()
+        compose.onAllNodesWithText("Retry").assertCountEquals(0)
+    }
+
+    @Test
+    fun `todo Undo is hidden off tailnet`() = runBlocking {
+        val snackbar = SnackbarHostState()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val state = TodoWriteState(
+            gateway = TodoMutationGateway(
+                ConvexDeviceMutationClient(
+                    configSource = MutableConvexConfigSource(
+                        ConvexConfig(deploymentUrl = "https://todo-device-test.convex.cloud"),
+                    ),
+                    credentialSource = ConvexDeviceCredentialSource {
+                        ConvexDeviceCredential("test-device", "t".repeat(43), FamilyMember.VICTOR)
+                    },
+                    http = RecordingPoster(
+                        HttpTextResponse(
+                            200,
+                            """{"status":"success","value":{"ok":true,"entityId":"off-tailnet-task","removed":true}}""",
+                        ),
+                    ),
+                ),
+            ),
+            activeProfile = FamilyMember.VICTOR,
+            scope = scope,
+            snackbar = snackbar,
+            nowMillis = { now },
+            onWriteSucceeded = {},
+            onCredentialRejected = { null },
+            deletedMessage = { "deleted" },
+            undoLabel = "Undo",
+            writesAllowed = { false },
+        )
+        state.delete(todo, onRemoved = { _: TodoItem -> }, onRestored = { _: TodoItem -> })
+        assertNotNull(snackbar.currentSnackbarData)
+        assertNull(snackbar.currentSnackbarData?.visuals?.actionLabel)
+        state.close()
+        scope.cancel()
     }
 
     // ── Banner copy ─────────────────────────────────────────────────────────

@@ -1,7 +1,6 @@
 package com.sats21m.vogelvault.data
 
 import com.sats21m.vogelvault.domain.Custody
-import com.sats21m.vogelvault.domain.isIncomeCategory
 import com.sats21m.vogelvault.domain.FamilyMember
 import java.util.Base64
 import kotlinx.serialization.json.JsonElement
@@ -399,7 +398,7 @@ internal data class TransactionInput(
         require(merchant.isNotBlank()) { "transaction merchant must not be blank" }
         require(category.isNotBlank()) { "transaction category must not be blank" }
         require(amountCents != 0L) { "transaction amount must not be zero" }
-        require(!isIncomeCategory(category) || kind == TransactionKind.CREDIT) {
+        require(category != "Income" || kind == TransactionKind.CREDIT) {
             "Income transactions must be credits"
         }
         require(amountSats == null || amountSats > 0L) {
@@ -409,7 +408,7 @@ internal data class TransactionInput(
             "bitcoinAccountKey must not be blank when present"
         }
 
-        val expectedNegative = !isIncomeCategory(category) && kind == TransactionKind.CREDIT
+        val expectedNegative = category != "Income" && kind == TransactionKind.CREDIT
         require((amountCents < 0L) == expectedNegative) {
             if (expectedNegative) {
                 "refunds must have a negative amount"

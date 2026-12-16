@@ -25,6 +25,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -293,6 +294,7 @@ internal fun rememberTodoWriteState(
     onWriteSucceeded: () -> Unit,
     onCredentialRejected: () -> String?,
     nowMillis: () -> Long,
+    writesAllowed: Boolean = !LocalOffTailnetWrites.current,
 ): TodoWriteState {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -300,9 +302,9 @@ internal fun rememberTodoWriteState(
     val currentCredentialRejected = rememberUpdatedState(onCredentialRejected)
     val currentClock = rememberUpdatedState(nowMillis)
     val currentHaptics = rememberUpdatedState(rememberLedgerHaptics())
+    val currentWritesAllowed = rememberUpdatedState(writesAllowed)
     val undoLabel = stringResource(R.string.todo_undo)
-    val writesAllowed = !LocalOffTailnetWrites.current
-    val state = remember(gateway, activeProfile, scope, snackbar, context, undoLabel, writesAllowed) {
+    val state = remember(gateway, activeProfile, scope, snackbar, context, undoLabel) {
         TodoWriteState(
             gateway = gateway,
             activeProfile = activeProfile,
@@ -313,9 +315,14 @@ internal fun rememberTodoWriteState(
             onCredentialRejected = { currentCredentialRejected.value() },
             deletedMessage = { context.getString(R.string.todo_deleted, it.title) },
             undoLabel = undoLabel,
-            writesAllowed = { writesAllowed },
+            writesAllowed = { currentWritesAllowed.value },
             onWriteRejected = { currentHaptics.value.reject() },
         )
+    }
+    LaunchedEffect(writesAllowed) {
+        if (!writesAllowed && state.deletePending) {
+            snackbar.currentSnackbarData?.dismiss()
+        }
     }
     DisposableEffect(state) {
         onDispose(state::close)

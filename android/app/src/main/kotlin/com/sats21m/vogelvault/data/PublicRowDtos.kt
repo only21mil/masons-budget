@@ -10,14 +10,12 @@ import com.sats21m.vogelvault.domain.FiatValuation
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.domain.legacyFiatValuation
-import com.sats21m.vogelvault.domain.isIncomeCategory
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 
 /** A complete or explicitly bounded public row response. */
 data class RowSnapshot<out T>(
@@ -221,25 +219,11 @@ internal data class PublicTransactionDto(
             // canonical amount cannot produce a nonnegative display magnitude.
             if (amountCents == Long.MIN_VALUE) return null
             val category = row.rowStringAllowEmpty("category") ?: return null
-            // Projection fields were added after older cached/live payloads.
-            // Preserve valid canonical values when present, and derive them for
-            // legacy rows that omit them.
-            val spendAmount = if (row.containsKey("spendAmount")) {
-                row.decodedOptionalInt64("spendAmount")?.value ?: return null
-            } else {
-                if (isIncomeCategory(category)) 0L else amountCents
-            }
-            val displaySpendAmount = if (row.containsKey("displaySpendAmount")) {
-                row.decodedOptionalInt64("displaySpendAmount")?.value ?: return null
-            } else {
-                kotlin.math.abs(spendAmount)
-            }
-            val hasOppositeSpendSign = if (row.containsKey("hasOppositeSpendSign")) {
-                (row["hasOppositeSpendSign"] as? JsonPrimitive)?.booleanOrNull
-                    ?: return null
-            } else {
-                spendAmount < 0L
-            }
+            val spendAmount = row.rowInt64("spendAmount") ?: return null
+            if (spendAmount == Long.MIN_VALUE) return null
+            val displaySpendAmount = row.rowInt64("displaySpendAmount") ?: return null
+            if (displaySpendAmount < 0L) return null
+            val hasOppositeSpendSign = row.requiredBoolean("hasOppositeSpendSign") ?: return null
             val date = row.rowString("date") ?: return null
             val month = row.rowString("month") ?: return null
             if (!isCanonicalTransactionDate(date, month)) return null

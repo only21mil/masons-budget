@@ -14,6 +14,7 @@ import com.sats21m.vogelvault.data.IncomeRow
 import com.sats21m.vogelvault.data.RowQueryRepository
 import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.RowReadModelLoader
+import com.sats21m.vogelvault.data.latestBuy
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
 import com.sats21m.vogelvault.data.toDomain
@@ -32,6 +33,7 @@ import com.sats21m.vogelvault.domain.Slice
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.domain.IncomeEntry
+import com.sats21m.vogelvault.domain.isIncomeCategory
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 import kotlin.coroutines.cancellation.CancellationException
@@ -227,6 +229,7 @@ class CachedRowDataSource(
                     else -> false
                 }
             }
+            val selectedBuy = latestBuy(buys.slice.value)
             CachedReadModel(
                 data =
                     ReadModel(
@@ -235,8 +238,8 @@ class CachedRowDataSource(
                         btcAccounts = accounts.slice,
                         btcBuys = buys.slice,
                         todos = task.slice,
-                        btcPriceCents = buys.slice.value.maxByOrNull { it.date }?.priceUsdCents ?: 0L,
-                        btcPriceAsOf = buys.slice.value.maxByOrNull { it.date }?.date,
+                        btcPriceCents = selectedBuy?.priceUsdCents ?: 0L,
+                        btcPriceAsOf = selectedBuy?.date,
                         income = incomeSlice.slice,
                         btcBalance = balanceSlice.slice,
                         btcBalanceReadOwner = viewer.ledgerOwner.takeIf {
@@ -772,23 +775,25 @@ private fun trustSlicesMatchGeneration(generation: Long, slices: List<Any>): Boo
         }
     }
 
-private fun CachedTransactionEntity.toDomain() =
-    Transaction(
+private fun CachedTransactionEntity.toDomain(): Transaction {
+    val resolvedSpend = spendAmount ?: if (isIncomeCategory(category)) 0L else amountCents
+    return Transaction(
         id = transactionId,
         date = date,
         merchant = merchant,
         amount = amountCents,
         category = category,
         card = card,
-        spendAmount = spendAmount ?: if (com.sats21m.vogelvault.domain.isIncomeCategory(category)) 0L else amountCents,
-        displaySpendAmount = displaySpendAmount ?: kotlin.math.abs(spendAmount ?: if (com.sats21m.vogelvault.domain.isIncomeCategory(category)) 0L else amountCents),
-        canonicalHasOppositeSpendSign = hasOppositeSpendSign?.takeIf { it != (spendAmount ?: if (com.sats21m.vogelvault.domain.isIncomeCategory(category)) 0L else amountCents) < 0L },
+        spendAmount = resolvedSpend,
+        displaySpendAmount = displaySpendAmount ?: kotlin.math.abs(resolvedSpend),
+        canonicalHasOppositeSpendSign = hasOppositeSpendSign?.takeIf { it != resolvedSpend < 0L },
         note = note,
         owner = owner,
         amountSats = amountSats,
         bitcoinAccountKey = bitcoinAccountKey,
         updatedAtMs = updatedAtMs,
     )
+}
 
 private fun CachedTodoEntity.toDomain() =
     TodoItem(

@@ -74,11 +74,11 @@ class RowQueryRepositoryTest {
     }
 
     @Test
-    fun `income categories decode case insensitively with legacy projection fallback`() = runBlocking {
+    fun `income categories decode case insensitively with canonical projection fields`() = runBlocking {
         for ((index, category) in listOf("income", " Income ").withIndex()) {
             val poster = RecordingPoster(
                 rowSuccess(
-                    """[{"txId":"income-$index","owner":"victor","date":"2026-08-01","month":"2026-08","merchant":"Pay","amountCents":${convexInt64(4200)},"category":"$category","updatedAtMs":1785000000000.0}]""",
+                    """[{"txId":"income-$index","owner":"victor","date":"2026-08-01","month":"2026-08","merchant":"Pay","amountCents":${convexInt64(4200)},"spendAmount":${convexInt64(0)},"displaySpendAmount":${convexInt64(0)},"hasOppositeSpendSign":false,"category":"$category","updatedAtMs":1785000000000.0}]""",
                 ),
             )
             val row = (repositoryWith(poster).listTransactions(FamilyMember.VICTOR) as ConvexResult.Ok)
@@ -345,6 +345,23 @@ class RowQueryRepositoryTest {
     }
 
     @Test
+    fun `strict transaction projection fields reject malformed wire values`() {
+        val malformedRows = listOf(
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":"true","category":"Food","updatedAtMs":1785000000000.0}""",
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(Long.MIN_VALUE)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}""",
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(-1)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}""",
+        )
+
+        for (row in malformedRows) {
+            val poster = RecordingPoster(rowSuccess("[$row]"))
+            assertEquals(
+                ConvexResult.Failed("unexpected payload shape"),
+                runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
+            )
+        }
+    }
+
+    @Test
     fun `missing transaction date or month rejects the entire row envelope`() {
         val missingDate =
             """{"txId":"tx-1","owner":"victor","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}"""
@@ -440,7 +457,7 @@ class RowQueryRepositoryTest {
             repositoryWith(poster).listTransactions(FamilyMember.VICTOR)
         }
         val transaction = (result as? ConvexResult.Ok)?.value?.rows?.single()
-            ?: fail("expected stale projection row to decode, got $result")
+            ?: fail("expected canonical projection row to decode, got $result")
 
         assertEquals(500L, transaction.amount)
         assertEquals(-500L, transaction.spendAmount)

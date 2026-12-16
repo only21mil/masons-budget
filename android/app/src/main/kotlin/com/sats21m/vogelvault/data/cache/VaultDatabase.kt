@@ -165,8 +165,6 @@ abstract class VaultDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE cached_transactions ADD COLUMN has_opposite_spend_sign INTEGER")
             }
         }
-
-
         /**
          * The cache is an encrypted, ephemeral mirror. A missing future schema
          * migration may therefore fall back to an empty database.

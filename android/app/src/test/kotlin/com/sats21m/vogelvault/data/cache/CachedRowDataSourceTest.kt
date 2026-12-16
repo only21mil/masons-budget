@@ -20,6 +20,8 @@ import com.sats21m.vogelvault.data.RecordingPoster
 import com.sats21m.vogelvault.data.IncomeRow
 import com.sats21m.vogelvault.data.RowQueryRepository
 import com.sats21m.vogelvault.data.RowQueryRepositories
+import com.sats21m.vogelvault.data.RowReadModelLoader
+import com.sats21m.vogelvault.data.latestBuy
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
 import com.sats21m.vogelvault.data.RowReadFailure
@@ -36,8 +38,6 @@ import com.sats21m.vogelvault.domain.incomeAmount
 import com.sats21m.vogelvault.domain.isSpend
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
-import com.sats21m.vogelvault.domain.incomeAmount
-import com.sats21m.vogelvault.domain.isSpend
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -159,6 +159,40 @@ class CachedRowDataSourceTest {
                 it.data.btcBuys.value.singleOrNull()?.id == buy.id
             }
             assertEquals(25L, cached.data.btcBuys.value.single().feeUsdCents)
+        }
+
+    @Test
+    fun `live and cached latest buy use the same natural id tie breaker`() =
+        runBlocking {
+            val remote = FakeRows()
+            val source = CachedRowDataSource(remote, dao, clock = { 123L })
+            val scenarios = listOf(
+                listOf(
+                    BtcBuy("buy-9", "2026-08-25", "River", 1L, 900L, 9L, owner = FamilyMember.VICTOR),
+                    BtcBuy("buy-10", "2026-08-25", "River", 1L, 1_000L, 10L, owner = FamilyMember.VICTOR),
+                ),
+                listOf(
+                    BtcBuy("buy-a", "2026-08-25", "River", 1L, 1_100L, 11L, owner = FamilyMember.VICTOR),
+                    BtcBuy("buy-b", "2026-08-25", "River", 1L, 1_200L, 12L, owner = FamilyMember.VICTOR),
+                ),
+            )
+
+            for (buys in scenarios) {
+                remote.buys = ConvexResult.Ok(RowSnapshot(buys, true))
+                val live = RowReadModelLoader(remote).load(FamilyMember.VICTOR)
+                source.load(FamilyMember.VICTOR)
+                remote.offline = true
+                val cached = source.observe(FamilyMember.VICTOR).first {
+                    it.data.btcPriceCents == live.btcPriceCents && it.data.btcPriceAsOf == live.btcPriceAsOf
+                }.data
+                remote.offline = false
+
+                assertEquals(buys.last().id, latestBuy(buys)?.id)
+                assertEquals(live.btcPriceCents, cached.btcPriceCents)
+                assertEquals(live.btcPriceAsOf, cached.btcPriceAsOf)
+                assertEquals(buys.last().priceUsdCents, live.btcPriceCents)
+                assertEquals(buys.last().date, live.btcPriceAsOf)
+            }
         }
 
     @Test

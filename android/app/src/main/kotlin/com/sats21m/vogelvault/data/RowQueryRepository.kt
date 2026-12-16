@@ -489,7 +489,7 @@ private fun transferComparator(): Comparator<BtcTransfer> = Comparator { left, r
         ?: descendingNatural(left.owner.key, right.owner.key)
 }
 
-private fun buyComparator(): Comparator<BtcBuy> = Comparator { left, right ->
+internal fun buyComparator(): Comparator<BtcBuy> = Comparator { left, right ->
     right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)

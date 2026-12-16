@@ -129,4 +129,71 @@ class PagedRowAssemblerTest {
         assertEquals(120, collectPartition(120).getOrThrow().size)
         assertEquals(PagedRowsFailure.PAGE_CEILING.name, collectPartition(81).exceptionOrNull()?.message)
     }
+
+    @Test
+    fun `default counter resets per owner`() = runBlocking {
+        val result = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR, FamilyMember.MASON),
+            fetch = { owner, cursor ->
+                val page = cursor?.toInt() ?: 0
+                val next = page + 1
+                PagedRows(
+                    contractVersion = 1,
+                    owner = owner,
+                    rows = listOf(owner.key to next),
+                    nextCursor = next.toString().takeUnless { next == 150 },
+                    isDone = next == 150,
+                    domainRevision = 1.0,
+                )
+            },
+            comparator = compareBy<Pair<String, Int>> { it.first }.thenBy { it.second },
+            pageCounter = null,
+        )
+
+        assertEquals(300, result.getOrThrow().size)
+    }
+
+    @Test
+    fun `one owner over the default page ceiling fails closed`() = runBlocking {
+        val failure = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, cursor ->
+                val page = cursor?.toInt() ?: 0
+                val next = page + 1
+                PagedRows(1, owner, listOf(next), next.toString(), false, 1.0)
+            },
+            comparator = compareBy<Int> { it },
+        ).exceptionOrNull()
+
+        assertEquals(PagedRowsFailure.PAGE_CEILING.name, failure?.message)
+    }
+
+    @Test
+    fun `default counter resets after a revision drift restart`() = runBlocking {
+        var calls = 0
+        var firstAttempt = true
+        val result = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, cursor ->
+                calls++
+                val page = cursor?.toInt() ?: 0
+                val next = page + 1
+                val driftingPage = firstAttempt && next == 151
+                if (driftingPage) firstAttempt = false
+                val targetPages = if (firstAttempt) 151 else 150
+                PagedRows(
+                    contractVersion = 1,
+                    owner = owner,
+                    rows = listOf(next),
+                    nextCursor = next.toString().takeUnless { next == targetPages },
+                    isDone = next == targetPages,
+                    domainRevision = if (driftingPage) 2.0 else if (firstAttempt) 1.0 else 3.0,
+                )
+            },
+            comparator = compareBy<Int> { it },
+        )
+
+        assertEquals(150, result.getOrThrow().size)
+        assertEquals(301, calls)
+    }
 }

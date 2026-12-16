@@ -188,7 +188,7 @@ class RowReadModelLoader(
             completeEmptyIsLive = true,
         )
         val budgetSlice = budget.await().toBudgetSlice(stamp)
-        val latestBuy = buySlice.value.maxWithOrNull(compareBy<BtcBuy> { it.date }.thenBy { it.id })
+        val latestBuy = latestBuy(buySlice.value)
 
         ReadModel(
             transactions = transactionSlice,
@@ -216,6 +216,9 @@ class RowReadModelLoader(
         return RevisionedReadModel(model, revisionScope.snapshot)
     }
 }
+
+/** Selects the first buy in the repository's canonical newest-first order. */
+internal fun latestBuy(buys: List<BtcBuy>): BtcBuy? = buys.minWithOrNull(buyComparator())
 
 private fun IncomeRow.toDomain(): IncomeEntry = IncomeEntry(
     id = id,

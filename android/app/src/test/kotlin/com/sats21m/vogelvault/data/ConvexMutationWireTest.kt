@@ -166,6 +166,15 @@ class ConvexMutationWireTest {
         transaction(category = "Income", kind = TransactionKind.CREDIT, amountCents = 1L)
     }
 
+    @Test
+    fun `legacy income spelling stays a spend while trimmed exact Income is a credit`() {
+        val legacy = transaction(category = "income", kind = TransactionKind.SPEND, amountCents = 100L)
+        assertEquals("spend", legacy.toJson()["kind"]?.jsonPrimitive?.content)
+
+        val exact = transaction(category = "Income", kind = TransactionKind.CREDIT, amountCents = 100L)
+        assertEquals("credit", exact.toJson()["kind"]?.jsonPrimitive?.content)
+    }
+
     private fun transaction(
         amountCents: Long = 1L,
         category: String = "Groceries",

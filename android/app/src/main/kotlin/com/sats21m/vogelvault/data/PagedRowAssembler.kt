@@ -40,7 +40,7 @@ internal object PagedRowAssembler {
         attempts: Int = 3,
         pageCeiling: Int = 200,
         revisionFence: PagedRowsRevisionFence? = null,
-        pageCounter: PagedRowsPageCounter = PagedRowsPageCounter(pageCeiling),
+        pageCounter: PagedRowsPageCounter? = null,
     ): Result<List<T>> {
         require(attempts in 1..3)
         require(pageCeiling in 1..200)
@@ -48,11 +48,12 @@ internal object PagedRowAssembler {
             val rows = mutableListOf<T>()
             var restart = false
             for (owner in owners) {
+                val ownerCounter = pageCounter ?: PagedRowsPageCounter(pageCeiling)
                 var cursor: String? = null
                 var fence: Double? = null
                 var done = false
                 while (!done) {
-                    val withinCeiling = pageCounter.take()
+                    val withinCeiling = ownerCounter.take()
                     if (!withinCeiling) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.PAGE_CEILING.name))
                     }
