@@ -825,7 +825,7 @@ private fun loadingModel(profile: FamilyMember): ReadModel {
     )
 }
 
-private fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
+internal fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
     if (cached == null) return this
     val liveSlices = listOf(
         transactions, budget, income, todos, btcBuys, btcAccounts,
@@ -840,19 +840,7 @@ private fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
         cachedSlices.any { it.status == Freshness.STALE } &&
             cachedSlices.all { it.status == Freshness.STALE || it.status == Freshness.EMPTY }
     if (!hasLiveFailure || !isCommittedCache) return this
-    return cached.copy(
-        // Keep the all-or-nothing replacement explicit so a future projection
-        // cannot accidentally reintroduce a mixed live/stale model.
-        transactions = cached.transactions,
-        budget = cached.budget,
-        income = cached.income,
-        todos = cached.todos,
-        btcBuys = cached.btcBuys,
-        btcAccounts = cached.btcAccounts,
-        btcBillPays = cached.btcBillPays,
-        btcTransfers = cached.btcTransfers,
-        btcBalance = cached.btcBalance,
-    )
+    return cached
 }
 
 private fun ReadModel.markRowsError(diagnostic: String): ReadModel {

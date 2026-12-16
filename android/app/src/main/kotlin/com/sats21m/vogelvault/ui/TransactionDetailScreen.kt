@@ -30,6 +30,7 @@ import com.sats21m.vogelvault.VaultApplication
 import com.sats21m.vogelvault.data.DeviceCapabilities
 import com.sats21m.vogelvault.data.DeviceCapability
 import com.sats21m.vogelvault.domain.FamilyMember
+import com.sats21m.vogelvault.domain.isIncomeCategory
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sats21m.vogelvault.R
@@ -511,7 +512,7 @@ private fun editedPaymentSourceCard(
     }
 
 private fun originalKind(transaction: Transaction): TransactionKind =
-    if (transaction.category == "Income" || transaction.amount < 0L) {
+    if (isIncomeCategory(transaction.category) || transaction.amount < 0L) {
         TransactionKind.CREDIT
     } else {
         TransactionKind.SPEND

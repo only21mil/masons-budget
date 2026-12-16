@@ -77,6 +77,7 @@ internal class TodoWriteState(
     private val onCredentialRejected: () -> String?,
     private val deletedMessage: (TodoItem) -> String,
     private val undoLabel: String,
+    private val writesAllowed: () -> Boolean = { true },
     /** Every reported failure is a refused write; the caller owns the haptic. */
     private val onWriteRejected: () -> Unit = {},
 ) {
@@ -196,12 +197,13 @@ internal class TodoWriteState(
                         }
                         val feedback = snackbar.showSnackbar(
                             message = deletedMessage(todo),
-                            actionLabel = undoLabel,
+                            actionLabel = undoLabel.takeIf { writesAllowed() },
                             duration = SnackbarDuration.Indefinite,
                         )
                         if (
                             feedback == SnackbarResult.ActionPerformed &&
                             pendingDeletion?.operationToken == operationToken &&
+                            writesAllowed() &&
                             accepted.canUndo(nowMillis())
                         ) {
                             restoreInFlightToken = operationToken
@@ -299,7 +301,8 @@ internal fun rememberTodoWriteState(
     val currentClock = rememberUpdatedState(nowMillis)
     val currentHaptics = rememberUpdatedState(rememberLedgerHaptics())
     val undoLabel = stringResource(R.string.todo_undo)
-    val state = remember(gateway, activeProfile, scope, snackbar, context, undoLabel) {
+    val writesAllowed = !LocalOffTailnetWrites.current
+    val state = remember(gateway, activeProfile, scope, snackbar, context, undoLabel, writesAllowed) {
         TodoWriteState(
             gateway = gateway,
             activeProfile = activeProfile,
@@ -310,6 +313,7 @@ internal fun rememberTodoWriteState(
             onCredentialRejected = { currentCredentialRejected.value() },
             deletedMessage = { context.getString(R.string.todo_deleted, it.title) },
             undoLabel = undoLabel,
+            writesAllowed = { writesAllowed },
             onWriteRejected = { currentHaptics.value.reject() },
         )
     }

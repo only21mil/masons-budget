@@ -33,7 +33,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         CachedBtcTransferEntity::class,
         CachedBtcBalanceEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(CacheTypeConverters::class)
@@ -158,6 +158,15 @@ abstract class VaultDatabase : RoomDatabase() {
         }
 
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_transactions ADD COLUMN spend_amount INTEGER")
+                db.execSQL("ALTER TABLE cached_transactions ADD COLUMN display_spend_amount INTEGER")
+                db.execSQL("ALTER TABLE cached_transactions ADD COLUMN has_opposite_spend_sign INTEGER")
+            }
+        }
+
+
         /**
          * The cache is an encrypted, ephemeral mirror. A missing future schema
          * migration may therefore fall back to an empty database.
@@ -182,7 +191,7 @@ abstract class VaultDatabase : RoomDatabase() {
                     VaultDatabase::class.java,
                     DATABASE_NAME,
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .fallbackToDestructiveMigration()
             // SQLCipher's native library is unavailable in JVM/Robolectric.
             // Device builds always take the encrypted factory branch.

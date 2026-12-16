@@ -142,12 +142,12 @@ class DashboardSpendParityTest {
 
     @Test
     fun `the old transaction-only sum is not the Home spend`() {
-        // Naive sum of spendAmount: counts "income" (100), the card payment (40,000)
+        // Naive sum of spendAmount still counts the card payment (40,000)
         // and drops the budget_category bill pays, so it can never equal the budget.
         val naive = transactions.budgetTransactionsFor(FamilyMember.VICTOR)
             .filter { it.date.startsWith(month) }
             .sumOf { it.spendAmount }
-        assertEquals(54_445L, naive)
+        assertEquals(54_345L, naive)
         assertNotEquals(naive, homeSpend(FamilyMember.VICTOR))
     }
 

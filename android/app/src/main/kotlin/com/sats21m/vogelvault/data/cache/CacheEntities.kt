@@ -120,8 +120,12 @@ data class CachedTransactionEntity(
     val date: String,
     val month: String,
     val merchant: String,
-    /** Raw signed amount only. Spend projections are derived by the current domain model after reads. */
+    /** Raw signed amount retained for legacy cache rows. */
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
+    /** Canonical Contract 3 projections, nullable for pre-projection cache rows. */
+    @ColumnInfo(name = "spend_amount") val spendAmount: Long? = null,
+    @ColumnInfo(name = "display_spend_amount") val displaySpendAmount: Long? = null,
+    @ColumnInfo(name = "has_opposite_spend_sign") val hasOppositeSpendSign: Boolean? = null,
     val category: String,
     val card: String?,
     val note: String?,
@@ -345,8 +349,11 @@ data class TransactionCacheRow(
     val date: String,
     val month: String,
     val merchant: String,
-    /** Raw signed amount only; never persist spendAmount or displaySpendAmount here. */
+    /** Raw signed amount plus optional canonical projections from the live row. */
     val amountCents: Long,
+    val spendAmount: Long? = null,
+    val displaySpendAmount: Long? = null,
+    val hasOppositeSpendSign: Boolean? = null,
     val category: String,
     val card: String? = null,
     val note: String? = null,
@@ -468,6 +475,9 @@ internal fun TransactionCacheRow.inSnapshot(
     month = month,
     merchant = merchant,
     amountCents = amountCents,
+    spendAmount = spendAmount,
+    displaySpendAmount = displaySpendAmount,
+    hasOppositeSpendSign = hasOppositeSpendSign,
     category = category,
     card = card,
     note = note,

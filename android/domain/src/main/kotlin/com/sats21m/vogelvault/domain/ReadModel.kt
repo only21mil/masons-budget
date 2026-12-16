@@ -66,9 +66,11 @@ data class Transaction(
      * legacy fixtures derive the same contract from [amount].
      */
     val spendAmount: Long =
-        if (category == "Income") 0L else amount,
+        if (isIncomeCategory(category)) 0L else amount,
     /** Stable rendering magnitude; never used for budget maths. */
     val displaySpendAmount: Long = kotlin.math.abs(spendAmount),
+    /** Optional wire projection, null for legacy rows that derive the sign. */
+    val canonicalHasOppositeSpendSign: Boolean? = null,
     /** Exact BTC Income quantity when the row posts to the Bitcoin ledger. */
     val amountSats: Long? = null,
     /** Stored Bitcoin account identity for exact edit round-trips. */
@@ -76,18 +78,16 @@ data class Transaction(
     /** Exact remote revision for optimistic writeback. */
     val updatedAtMs: Long = 0L,
 ) : Owned {
-    /**
-     * A credit/refund that reduces spend.
-     */
+    /** A credit/refund that reduces spend. */
     val hasOppositeSpendSign: Boolean
-        get() = spendAmount < 0L
+        get() = canonicalHasOppositeSpendSign ?: (spendAmount < 0L)
 }
 
 val Transaction.incomeAmount: Long
-    get() = if (category == "Income" && amount > 0L) amount else 0L
+    get() = if (isIncomeCategory(category) && amount > 0L) amount else 0L
 
 val Transaction.isSpend: Boolean
-    get() = category != "Income" && amount != 0L
+    get() = !isIncomeCategory(category) && amount != 0L
 
 // ── Budget ──────────────────────────────────────────────────────────────────
 
@@ -497,6 +497,9 @@ data class BudgetSpend(
 
 /** Canonical category identity shared with the TypeScript spend rule. */
 fun categoryIdentity(name: String): String = name.trim().lowercase(Locale.US)
+
+fun isIncomeCategory(category: String): Boolean =
+    categoryIdentity(category) == "income"
 
 fun isExcludedFromSpend(category: String): Boolean =
     categoryIdentity(category) == "income" || categoryIdentity(category) == "credit card payment"

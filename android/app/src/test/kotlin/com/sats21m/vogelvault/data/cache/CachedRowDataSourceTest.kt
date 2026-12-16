@@ -32,8 +32,12 @@ import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.FiatValuation
 import com.sats21m.vogelvault.domain.Freshness
+import com.sats21m.vogelvault.domain.incomeAmount
+import com.sats21m.vogelvault.domain.isSpend
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
+import com.sats21m.vogelvault.domain.incomeAmount
+import com.sats21m.vogelvault.domain.isSpend
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -259,6 +263,48 @@ class CachedRowDataSourceTest {
             ).none { it.status == Freshness.ERROR })
             assertEquals(Freshness.EMPTY, cached.budget.status)
             assertEquals(Freshness.EMPTY, cached.btcBalance.status)
+        }
+
+    @Test
+    fun `latest generation follows monotonic id when the clock moves backward`() =
+        runBlocking {
+            val viewer = FamilyMember.VICTOR
+            val remote = FakeRows().apply {
+                transactions = ConvexResult.Ok(RowSnapshot(listOf(transaction("g1", 1L)), true))
+            }
+            var now = 1_000L
+            val source = CachedRowDataSource(remote, dao, clock = { now })
+            source.load(viewer)
+            now = 500L
+            remote.transactions = ConvexResult.Ok(RowSnapshot(listOf(transaction("g2", 2L)), true))
+            source.load(viewer)
+
+            val observed = source.observe(viewer).first {
+                it.data.transactions.status == Freshness.STALE &&
+                    it.data.transactions.value.singleOrNull()?.id == "g2"
+            }
+            assertEquals("g2", observed.data.transactions.value.single().id)
+        }
+
+    @Test
+    fun `legacy income category survives encrypted cache round trip`() =
+        runBlocking {
+            val viewer = FamilyMember.VICTOR
+            val remote = FakeRows().apply {
+                transactions = ConvexResult.Ok(
+                    RowSnapshot(listOf(transaction("income-cache", 4_200L, category = " Income ")), true),
+                )
+            }
+            val source = CachedRowDataSource(remote, dao, clock = { 100L })
+            source.load(viewer)
+            remote.offline = true
+            val row = source.observe(viewer).first {
+                it.data.transactions.status == Freshness.STALE && it.data.transactions.value.isNotEmpty()
+            }.data.transactions.value.single()
+            assertEquals(0L, row.spendAmount)
+            assertEquals(0L, row.displaySpendAmount)
+            assertFalse(row.isSpend)
+            assertEquals(4_200L, row.incomeAmount)
         }
 
     @Test
@@ -699,7 +745,7 @@ class CachedRowDataSourceTest {
         }
 
     @Test
-    fun `current disk cache does not serve old projected spend sign after reopen`() =
+    fun `current disk cache preserves projected spend sign after reopen`() =
         runBlocking {
             val context: Application = RuntimeEnvironment.getApplication()
             val databaseName = "spend-sign-upgrade-test.db"
@@ -739,11 +785,12 @@ class CachedRowDataSourceTest {
                                 }
                             }
                         }
-                assertEquals(6, oldDatabase.openHelper.readableDatabase.version)
+                assertEquals(7, oldDatabase.openHelper.readableDatabase.version)
                 assertTrue("amount_cents" in columns)
                 assertTrue("amount_sats" in columns)
-                assertFalse("spend_amount" in columns)
-                assertFalse("display_spend_amount" in columns)
+                assertTrue("spend_amount" in columns)
+                assertTrue("display_spend_amount" in columns)
+                assertTrue("has_opposite_spend_sign" in columns)
             } finally {
                 oldDatabase.close()
             }
@@ -761,11 +808,11 @@ class CachedRowDataSourceTest {
                         }
                 val transaction = cached.data.transactions.value.single()
 
-                assertEquals(6, reopenedDatabase.openHelper.readableDatabase.version)
+                assertEquals(7, reopenedDatabase.openHelper.readableDatabase.version)
                 assertEquals(3_750L, transaction.amount)
-                assertEquals(3_750L, transaction.spendAmount)
+                assertEquals(-3_750L, transaction.spendAmount)
                 assertEquals(3_750L, transaction.displaySpendAmount)
-                assertFalse(transaction.hasOppositeSpendSign)
+                assertTrue(transaction.hasOppositeSpendSign)
             } finally {
                 reopenedDatabase.close()
                 context.deleteDatabase(databaseName)

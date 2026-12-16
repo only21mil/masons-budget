@@ -2,6 +2,8 @@ package com.sats21m.vogelvault.data
 
 import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
+import com.sats21m.vogelvault.domain.incomeAmount
+import com.sats21m.vogelvault.domain.isSpend
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -69,6 +71,23 @@ class RowQueryRepositoryTest {
         val args = sentArgs(poster)
         assertEquals("rachel", args["viewer"]?.jsonPrimitive?.content)
         assertEquals(250, args["pageSize"]?.jsonPrimitive?.int)
+    }
+
+    @Test
+    fun `income categories decode case insensitively with legacy projection fallback`() = runBlocking {
+        for ((index, category) in listOf("income", " Income ").withIndex()) {
+            val poster = RecordingPoster(
+                rowSuccess(
+                    """[{"txId":"income-$index","owner":"victor","date":"2026-08-01","month":"2026-08","merchant":"Pay","amountCents":${convexInt64(4200)},"category":"$category","updatedAtMs":1785000000000.0}]""",
+                ),
+            )
+            val row = (repositoryWith(poster).listTransactions(FamilyMember.VICTOR) as ConvexResult.Ok)
+                .value.rows.single()
+            assertEquals(0L, row.spendAmount)
+            assertEquals(0L, row.displaySpendAmount)
+            assertFalse(row.isSpend)
+            assertEquals(4200L, row.incomeAmount)
+        }
     }
 
     @Test
@@ -203,6 +222,26 @@ class RowQueryRepositoryTest {
             PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR),
         )
         assertEquals(6, server.pageRequests.size)
+    }
+
+    @Test
+    fun `open and completed todo partitions share one two hundred page ceiling`() = runBlocking {
+        val server = PagedRowTestServer(respondPage = { request ->
+            val count = if (request.done == true) 81 else 120
+            val page = request.cursor?.toInt() ?: 0
+            val next = page + 1
+            PageReply(
+                rows = listOf(todoRow("${request.done}-${page}", done = request.done == true)),
+                nextCursor = next.toString().takeUnless { next == count },
+                isDone = next == count,
+                domainRevision = 1.0,
+            )
+        })
+        val result = PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), result)
+        assertEquals(200, server.pageRequests.size)
+        assertEquals(120, server.pageRequests.count { it.done == false })
+        assertEquals(80, server.pageRequests.count { it.done == true })
     }
 
     @Test
@@ -390,7 +429,7 @@ class RowQueryRepositoryTest {
     }
 
     @Test
-    fun `stale server projection is accepted and replaced by canonical amount derivation`() {
+    fun `canonical server spend projection is preserved`() {
         val poster = RecordingPoster(
             rowSuccess(
                 """[{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(-500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":true,"category":"Food","updatedAtMs":1785000000000.0}]""",
@@ -404,9 +443,9 @@ class RowQueryRepositoryTest {
             ?: fail("expected stale projection row to decode, got $result")
 
         assertEquals(500L, transaction.amount)
-        assertEquals(500L, transaction.spendAmount)
+        assertEquals(-500L, transaction.spendAmount)
         assertEquals(500L, transaction.displaySpendAmount)
-        assertFalse(transaction.hasOppositeSpendSign)
+        assertTrue(transaction.hasOppositeSpendSign)
     }
 
     @Test

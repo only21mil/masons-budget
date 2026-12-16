@@ -30,7 +30,7 @@ data class SnapshotWriteResult(
 abstract class VaultCacheDao {
     @Query(
         "SELECT * FROM cache_generations WHERE viewer_key = :viewerKey AND credential_epoch = :credentialEpoch " +
-            "ORDER BY committed_at_ms DESC, id DESC LIMIT 1",
+            "ORDER BY id DESC LIMIT 1",
     )
     abstract fun observeLatestGeneration(
         viewerKey: String,

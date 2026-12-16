@@ -10,12 +10,14 @@ import com.sats21m.vogelvault.domain.FiatValuation
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.domain.legacyFiatValuation
+import com.sats21m.vogelvault.domain.isIncomeCategory
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /** A complete or explicitly bounded public row response. */
 data class RowSnapshot<out T>(
@@ -204,6 +206,7 @@ internal data class PublicTransactionDto(
         updatedAtMs = updatedAtMs,
         spendAmount = spendAmount,
         displaySpendAmount = displaySpendAmount,
+        canonicalHasOppositeSpendSign = hasOppositeSpendSign.takeIf { it != spendAmount < 0L },
     )
 
     companion object {
@@ -218,13 +221,25 @@ internal data class PublicTransactionDto(
             // canonical amount cannot produce a nonnegative display magnitude.
             if (amountCents == Long.MIN_VALUE) return null
             val category = row.rowStringAllowEmpty("category") ?: return null
-            // These projection fields remain required and strictly typed for
-            // wire-contract completeness, but amountCents is the sole source
-            // of truth. A stale server projection must not reject the ledger.
-            row.rowInt64("spendAmount") ?: return null
-            row.rowInt64("displaySpendAmount") ?: return null
-            row.requiredBoolean("hasOppositeSpendSign") ?: return null
-            val spendAmount = if (category == "Income") 0L else amountCents
+            // Projection fields were added after older cached/live payloads.
+            // Preserve valid canonical values when present, and derive them for
+            // legacy rows that omit them.
+            val spendAmount = if (row.containsKey("spendAmount")) {
+                row.decodedOptionalInt64("spendAmount")?.value ?: return null
+            } else {
+                if (isIncomeCategory(category)) 0L else amountCents
+            }
+            val displaySpendAmount = if (row.containsKey("displaySpendAmount")) {
+                row.decodedOptionalInt64("displaySpendAmount")?.value ?: return null
+            } else {
+                kotlin.math.abs(spendAmount)
+            }
+            val hasOppositeSpendSign = if (row.containsKey("hasOppositeSpendSign")) {
+                (row["hasOppositeSpendSign"] as? JsonPrimitive)?.booleanOrNull
+                    ?: return null
+            } else {
+                spendAmount < 0L
+            }
             val date = row.rowString("date") ?: return null
             val month = row.rowString("month") ?: return null
             if (!isCanonicalTransactionDate(date, month)) return null
@@ -236,8 +251,8 @@ internal data class PublicTransactionDto(
                 merchant = row.rowStringAllowEmpty("merchant") ?: return null,
                 amountCents = amountCents,
                 spendAmount = spendAmount,
-                displaySpendAmount = kotlin.math.abs(spendAmount),
-                hasOppositeSpendSign = spendAmount < 0L,
+                displaySpendAmount = displaySpendAmount,
+                hasOppositeSpendSign = hasOppositeSpendSign,
                 category = category,
                 card = card.value,
                 note = note.value,

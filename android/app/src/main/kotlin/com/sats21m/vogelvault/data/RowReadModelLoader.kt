@@ -3,6 +3,7 @@ package com.sats21m.vogelvault.data
 import com.sats21m.vogelvault.domain.Budget
 import com.sats21m.vogelvault.domain.BudgetCategory
 import com.sats21m.vogelvault.domain.BudgetIncome
+import com.sats21m.vogelvault.domain.BtcBuy
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcBalance
 import com.sats21m.vogelvault.domain.BtcBillPay
@@ -187,7 +188,7 @@ class RowReadModelLoader(
             completeEmptyIsLive = true,
         )
         val budgetSlice = budget.await().toBudgetSlice(stamp)
-        val latestBuy = buySlice.value.maxByOrNull { it.date }
+        val latestBuy = buySlice.value.maxWithOrNull(compareBy<BtcBuy> { it.date }.thenBy { it.id })
 
         ReadModel(
             transactions = transactionSlice,

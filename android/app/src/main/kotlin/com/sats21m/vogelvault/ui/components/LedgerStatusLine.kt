@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import com.sats21m.vogelvault.ui.LocalOffTailnetWrites
 import com.sats21m.vogelvault.ui.theme.LocalLedgerTheme
 
 val LocalStateBlockRetry = staticCompositionLocalOf<() -> Unit> { {} }
@@ -43,7 +44,7 @@ internal fun orderedConditions(conditions: List<LedgerCondition>): List<LedgerCo
 internal fun WriteRefusalLine(message: String?, retry: () -> Unit, enabled: Boolean, accepted: Boolean) {
     if (message == null) return
     LedgerStatusLine(listOf(LedgerCondition("bitcoin-write", message, priority = 100,
-        retry = retry.takeIf { enabled && !accepted })))
+        retry = retry.takeIf { enabled && !accepted && !LocalOffTailnetWrites.current })))
 }
 
 @Composable
