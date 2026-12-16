@@ -71,6 +71,13 @@ test("classifies structured read-token errors as auth failures", () => {
     }),
     (error) => error?.message === "TOKEN-UNCONFIGURED",
   );
+  assert.throws(
+    () => classifyQueryFailure("200", {
+      status: "error",
+      errorData: { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    }),
+    (error) => error?.message === "TOKEN-UNCONFIGURED",
+  );
 });
 
 function productionFixture(overrides = {}) {

@@ -31,6 +31,31 @@ struct SyncSetupView: View {
         return !isClaiming && (Self.isValidPairingURL(trimmed) || (trimmed.isEmpty && !AppWritebackConfig.bundledPairingURLs.isEmpty))
     }
 
+    static func diagnosticReadouts(
+        deploymentURL: URL,
+        boundProfile: FamilyMember?,
+        hasReadToken: Bool,
+        hasStoredCredential: Bool,
+        adminTokenPresent: Bool,
+    ) -> [String] {
+        let host = deploymentURL.host ?? deploymentURL.absoluteString
+        let readStatus: String
+        if boundProfile != nil {
+            readStatus = "Read: device credential · read token: \(hasReadToken ? "present" : "none")"
+        } else if hasStoredCredential {
+            readStatus = "Read: device credential · read token: \(hasReadToken ? "present" : "none")"
+        } else if hasReadToken {
+            readStatus = "Read: shared token · read token: present"
+        } else {
+            readStatus = "Read: none · read token: none"
+        }
+        var rows = ["Server host: \(host)", readStatus]
+        if boundProfile?.isAdult == false {
+            rows.append("Admin token: \(adminTokenPresent ? "present" : "none")")
+        }
+        return rows
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -109,6 +134,17 @@ struct SyncSetupView: View {
                 DisclosureGroup("Diagnostics") {
                     Text("Device pairing handles everyday changes. The administrator credential is retained here for compatibility.")
                         .ledgerType(.rowMeta)
+                    ForEach(Self.diagnosticReadouts(
+                        deploymentURL: ConvexConfig.deploymentURL,
+                        boundProfile: AppWritebackConfig.boundProfile,
+                        hasReadToken: ConvexConfig.hasReadToken,
+                        hasStoredCredential: AppWritebackConfig.hasStoredCredential,
+                        adminTokenPresent: !ConvexConfig.syncToken.isEmpty,
+                    ), id: \.self) { row in
+                        Text(row)
+                            .ledgerType(.rowMeta)
+                            .foregroundStyle(theme.textMuted)
+                    }
                     if AppWritebackConfig.boundProfile?.isAdult != false {
                         ConvexSyncTokenCard()
                     }

@@ -198,7 +198,7 @@ function validateCleanBuildConfig(file, pairingCode) {
   }
 }
 
-function validateCombinedBootstrapBuildConfig(file, pairingCode) {
+function validateBootstrapBuildConfig(file, pairingCode) {
   const buildConfig = fs.readFileSync(file, "utf8");
   const emptyReadToken = 'public static final String CONVEX_READ_TOKEN = "";';
   const embeddedBootstrap =
@@ -258,7 +258,7 @@ export function buildAndroidReadBootstrap({
     if (!fs.statSync(generatedApkPath).isFile()) {
       throw new Error("Gradle did not produce the expected bootstrap APK.");
     }
-    validateCombinedBootstrapBuildConfig(
+    validateBootstrapBuildConfig(
       generatedBuildConfigPath,
       pairingCode,
     );
@@ -342,7 +342,7 @@ export function main(args = process.argv.slice(2), processEnv = process.env) {
   console.log("No pairing value was printed; Gradle intermediates were shredded.");
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === scriptPath) {
   try {
     main();
   } catch (error) {

@@ -59,6 +59,7 @@ export const REVISION_REGISTRY = {
   "marketQuotes:recordFailure": exempt("operational quote cache"),
   "pairingMigration:migrateMobilePairingDigests": exempt("credential migration"),
   "revisions:backfillOwnerRevisionState": exempt("writes revision state itself"),
+  "revisions:bumpAllDomains": exempt("rollback revision repair"),
 } as const satisfies Record<string, RevisionRegistryEntry>;
 
 export type RevisionRegistryKey = keyof typeof REVISION_REGISTRY;

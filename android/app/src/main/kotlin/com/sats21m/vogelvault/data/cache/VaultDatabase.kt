@@ -27,8 +27,13 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         CachedTodoEntity::class,
         CachedBtcBuyEntity::class,
         CachedBtcAccountEntity::class,
+        CachedBudgetEntity::class,
+        CachedIncomeEntity::class,
+        CachedBtcBillPayEntity::class,
+        CachedBtcTransferEntity::class,
+        CachedBtcBalanceEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(CacheTypeConverters::class)
@@ -98,11 +103,64 @@ abstract class VaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cached_budgets (
+                        query_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                        payload TEXT, updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY(query_key, generation),
+                        FOREIGN KEY(query_key, generation) REFERENCES query_snapshots(query_key, generation) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cached_income (
+                        query_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                        income_id TEXT NOT NULL, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY(query_key, generation, income_id),
+                        FOREIGN KEY(query_key, generation) REFERENCES query_snapshots(query_key, generation) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cached_btc_bill_pays (
+                        query_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                        bill_pay_id TEXT NOT NULL, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY(query_key, generation, bill_pay_id),
+                        FOREIGN KEY(query_key, generation) REFERENCES query_snapshots(query_key, generation) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cached_btc_transfers (
+                        query_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                        transfer_id TEXT NOT NULL, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY(query_key, generation, transfer_id),
+                        FOREIGN KEY(query_key, generation) REFERENCES query_snapshots(query_key, generation) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cached_btc_balances (
+                        query_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                        payload TEXT, updated_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY(query_key, generation),
+                        FOREIGN KEY(query_key, generation) REFERENCES query_snapshots(query_key, generation) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                // Room validates the declared (query_key, generation) index on
+                // every entity; a CREATE TABLE alone leaves the schema mismatched.
+                listOf("cached_budgets", "cached_income", "cached_btc_bill_pays", "cached_btc_transfers", "cached_btc_balances")
+                    .forEach { table ->
+                        db.execSQL(
+                            "CREATE INDEX IF NOT EXISTS `index_${table}_query_key_generation` " +
+                                "ON `$table` (`query_key`, `generation`)",
+                        )
+                    }
+            }
+        }
+
 
         /**
-         * Production construction intentionally has no destructive migration
-         * fallback. A missing future migration must fail closed rather than erase
-         * the only on-device last-known-good snapshot.
+         * The cache is an encrypted, ephemeral mirror. A missing future schema
+         * migration may therefore fall back to an empty database.
          */
         fun create(context: Context): VaultDatabase {
             val app = context.applicationContext
@@ -124,7 +182,8 @@ abstract class VaultDatabase : RoomDatabase() {
                     VaultDatabase::class.java,
                     DATABASE_NAME,
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .fallbackToDestructiveMigration()
             // SQLCipher's native library is unavailable in JVM/Robolectric.
             // Device builds always take the encrypted factory branch.
             if (!isJvmTestRuntime()) {

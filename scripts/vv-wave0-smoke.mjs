@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { APPROVED_CONVEX_ORIGIN } from "./vv-deploy-preflight.mjs";
 
@@ -128,10 +130,10 @@ export async function runSmoke({
   if (!version.ok || !(version.headers.get("content-type") ?? "").toLowerCase().startsWith("text/plain")) {
     throw new Error("A1 failed: MBP version endpoint.");
   }
-  const checks = [];
-  await read(origin, "dataFiles:list", {}, readToken, fetchImpl); checks.push("A1");
-  await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, readToken, fetchImpl); checks.push("A2");
-  await read(origin, "marketQuotes:getSnapshot", {}, readToken, fetchImpl); checks.push("A3");
+  const checks = ["A1"];
+  await read(origin, "dataFiles:list", {}, readToken, fetchImpl); checks.push("dataFiles:list");
+  await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, readToken, fetchImpl); checks.push("tables:getOwnerRevisions");
+  await read(origin, "marketQuotes:getSnapshot", {}, readToken, fetchImpl); checks.push("marketQuotes:getSnapshot");
   if (allowSyntheticWrite) {
     await runSyntheticTodoLifecycle({ origin, device: adultDevice, fetchImpl, now });
     checks.push("A16");
@@ -140,7 +142,7 @@ export async function runSmoke({
   return checks;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runSmoke().catch((error) => {
     console.error(`FAIL: ${error instanceof Error ? error.message : "smoke failed"}`);
     process.exitCode = 1;

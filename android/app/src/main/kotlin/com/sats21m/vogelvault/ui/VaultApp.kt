@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -125,7 +126,8 @@ fun VaultApp(
     onEnableRemoteRows: (String) -> Unit = {},
     onRemoteRowsConnected: () -> Unit = {},
     onWriteSucceeded: () -> Unit = {},
-    onOpenTailscale: () -> Unit = {},
+    /** Null hides the banner's Open Tailscale action, e.g. when the Tailscale app is not installed. */
+    onOpenTailscale: (() -> Unit)? = null,
     onStartRiverBillPay: (BillPayPrefill) -> Unit = {},
     displayUnit: DisplayUnit = DisplayUnit.BTC,
     onDisplayUnitChange: (DisplayUnit) -> Unit = {},
@@ -196,6 +198,7 @@ fun VaultApp(
             CompositionLocalProvider(
                 LocalLedgerPanePlan provides plan,
                 LocalLedgerSheetRegion provides sheetRegion,
+                LocalOffTailnetWrites provides state.writesUnavailableOffTailnet,
                 com.sats21m.vogelvault.ui.components.LocalLedgerRevealProfile provides state.activeProfile.key,
                 com.sats21m.vogelvault.ui.components.LocalStateBlockRetry provides onWriteSucceeded,
                 com.sats21m.vogelvault.ui.components.LocalFigureUnitCycle provides if (current.supportsFinancialDisplayUnit) ({
@@ -280,7 +283,7 @@ private fun VaultScreenContent(
     onEnableRemoteRows: (String) -> Unit,
     onRemoteRowsConnected: () -> Unit,
     onWriteSucceeded: () -> Unit,
-    onOpenTailscale: () -> Unit,
+    onOpenTailscale: (() -> Unit)?,
     onStartRiverBillPay: (BillPayPrefill) -> Unit,
     displayUnit: DisplayUnit,
     onDisplayUnitChange: (DisplayUnit) -> Unit,
@@ -360,7 +363,7 @@ internal fun shellConditions(
     state: VaultUiState,
     refusal: ProfileSwitchRefusal?,
     onRetry: () -> Unit,
-    onOpenTailscale: () -> Unit = {},
+    onOpenTailscale: (() -> Unit)? = null,
 ): List<com.sats21m.vogelvault.ui.components.LedgerCondition> {
     val conditions = mutableListOf<com.sats21m.vogelvault.ui.components.LedgerCondition>()
     refusal?.let {
@@ -417,16 +420,21 @@ internal fun shellConditions(
     return conditions
 }
 
+/** Localised "just now", "5 minutes ago", "3 hours ago" or "2 days ago" from string resources. */
+@Composable
 private fun relativeSavedTime(now: Long, savedAt: Long): String {
     val minutes = ((now - savedAt).coerceAtLeast(0L) / 60_000L)
+    val hours = minutes / 60L
+    val days = hours / 24L
     return when {
-        minutes == 0L -> "just now"
-        minutes == 1L -> "1 minute ago"
-        minutes < 60L -> "$minutes minutes ago"
-        minutes / 60L == 1L -> "1 hour ago"
-        minutes < 24L * 60L -> "${minutes / 60L} hours ago"
-        minutes / (24L * 60L) == 1L -> "1 day ago"
-        else -> "${minutes / (24L * 60L)} days ago"
+        minutes == 0L -> stringResource(R.string.sync_age_just_now)
+        minutes < 60L -> pluralStringResource(R.plurals.sync_minutes_ago, minutes.toInt(), minutes)
+        hours < 24L -> pluralStringResource(R.plurals.sync_hours_ago, hours.toInt(), hours)
+        else -> pluralStringResource(
+            R.plurals.sync_days_ago,
+            days.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            days,
+        )
     }
 }
 
@@ -570,7 +578,7 @@ internal fun VaultTopBar(
                 onAuthorizedSwitch = onAuthorizedSwitch,
                 modifier = Modifier.weight(1f),
                 compact = compact,
-                    locked = state.boundProfile?.isAdult == false,
+                locked = state.boundProfile?.isAdult == false,
             )
             com.sats21m.vogelvault.ui.components.SyncControl(
                 status = state.worstStatus,

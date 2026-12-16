@@ -242,7 +242,7 @@ export function buildTransactionWriteRequest(
     : requirePaymentSource(candidate.paymentSource)
   const bitcoinAccountKey = candidate.bitcoinAccountKey === undefined
     ? undefined
-    : requiredTrimmedString(candidate.bitcoinAccountKey, "bitcoinAccountKey")
+    : requiredBoundaryCleanString(candidate.bitcoinAccountKey, "bitcoinAccountKey")
   const paymentFields = transactionPaymentFields(
     candidate,
     paymentSource,
@@ -528,6 +528,14 @@ function requiredTrimmedString(value: unknown, field: string): string {
     throw new WriteContractError("invalid-input", `${field} must be a non-empty string`)
   }
   return trimmed
+}
+
+function requiredBoundaryCleanString(value: unknown, field: string): string {
+  const stringValue = requiredString(value, field)
+  if (stringValue !== stringValue.trim()) {
+    throw new WriteContractError("invalid-input", `${field} must not have surrounding whitespace`)
+  }
+  return stringValue
 }
 
 function requiredIsoDate(value: unknown): string {

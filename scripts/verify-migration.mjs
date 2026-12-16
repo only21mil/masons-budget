@@ -752,9 +752,10 @@ export function classifyQueryFailure(httpCode, document) {
       : undefined;
   const isAuth =
     structuredCode === "READ_TOKEN_INVALID" ||
+    structuredCode === "CONFIG_MISSING" ||
     structuredCode === "DEVICE_UNAUTHORIZED" ||
     /unauthorized/i.test(combined);
-  if (isAuth && /not configured/i.test(combined)) {
+  if (structuredCode === "CONFIG_MISSING" || (isAuth && /not configured/i.test(combined))) {
     throw new VerificationError(
       "TOKEN-UNCONFIGURED",
       EXIT.TOKEN_UNCONFIGURED,

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 export const APPROVED_CONVEX_ORIGIN = "https://victors-macbook-pro.tail69757d.ts.net";
@@ -26,11 +28,11 @@ function envNames(run = spawnSync("npx", ["convex", "env", "list"], { encoding: 
   }));
 }
 
-function printEnvPosture(names) {
+function printEnvPosture(names, { allowNextTokens = false } = {}) {
   for (const name of ["ALLOW_TOKENLESS_READ", "ALLOW_TOKENLESS_SYNC", "CONVEX_READ_TOKEN_NEXT", "CONVEX_SYNC_TOKEN_NEXT"]) {
     const state = names.has(name) ? "present" : "absent";
     console.log(`${name}: ${state}`);
-    if (state === "present") fail(`${name} must be absent for Gate 0A preflight.`);
+    if (state === "present" && !(allowNextTokens && name.endsWith("_NEXT"))) fail(`${name} must be absent for Gate 0A preflight.`);
   }
   for (const name of ["CONVEX_READ_TOKEN", "CONVEX_SYNC_TOKEN"]) {
     console.log(`${name}: ${names.has(name) ? "present" : "absent"}`);
@@ -70,10 +72,19 @@ export function isAuthRejection({ response, value }, code) {
   return structured === code || /unauthorized/i.test(message);
 }
 
+function isConfigMissing({ response, value }) {
+  return response.ok && value?.status === "error" &&
+    value.errorData !== null && typeof value.errorData === "object" &&
+    !Array.isArray(value.errorData) && value.errorData.code === "CONFIG_MISSING";
+}
+
 async function authProbe(origin, path, args, knownGood, fetchImpl) {
   const anonymous = await call(origin, path, args, undefined, fetchImpl);
   const wrong = await call(origin, path, args, "wave0-preflight-wrong-token", fetchImpl);
   const good = await call(origin, path, args, knownGood, fetchImpl);
+  if (isConfigMissing(anonymous) || isConfigMissing(wrong) || isConfigMissing(good)) {
+    fail(`${path} returned CONFIG_MISSING; read auth is not configured.`);
+  }
   if (
     !isAuthRejection(anonymous, "READ_TOKEN_INVALID") ||
     !isAuthRejection(wrong, "READ_TOKEN_INVALID") ||
@@ -93,21 +104,28 @@ async function syncAuthProbe(origin, fetchImpl) {
   }
 }
 
-export async function runPreflight({ env = process.env, fetchImpl = fetch, runCommand } = {}) {
+export async function runPreflight({ env = process.env, fetchImpl = fetch, runCommand, preWave0 = false, allowNextTokens = false } = {}) {
   const origin = assertApprovedOrigin(env.CONVEX_SELF_HOSTED_URL);
   await versionProbe(origin, fetchImpl);
   const names = envNames(runCommand ? runCommand() : undefined);
-  printEnvPosture(names);
+  printEnvPosture(names, { allowNextTokens });
   const token = env.CONVEX_READ_TOKEN;
   if (!token) fail("CONVEX_READ_TOKEN is required for live probes.");
   await authProbe(origin, "dataFiles:list", {}, token, fetchImpl);
-  await authProbe(origin, "tables:listTodos", { viewer: "victor", limit: 1 }, token, fetchImpl);
+  await authProbe(
+    origin,
+    preWave0 ? "tables:listTodos" : "tables:getOwnerRevisions",
+    preWave0 ? { viewer: "victor", limit: 1 } : { viewer: "victor" },
+    token,
+    fetchImpl,
+  );
   await authProbe(origin, "marketQuotes:getSnapshot", {}, token, fetchImpl);
   await syncAuthProbe(origin, fetchImpl);
   console.log("sync-auth: anonymous and wrong-token mutation probes rejected");
   console.log("MBP preflight: PASS");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  runPreflight().catch((error) => { console.error(`FAIL: ${error instanceof Error ? error.message : "preflight failed"}`); process.exitCode = 1; });
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const cliArgs = new Set(process.argv.slice(2));
+  runPreflight({ preWave0: cliArgs.has("--pre-wave0"), allowNextTokens: cliArgs.has("--allow-next-tokens") }).catch((error) => { console.error(`FAIL: ${error instanceof Error ? error.message : "preflight failed"}`); process.exitCode = 1; });
 }

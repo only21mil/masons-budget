@@ -457,6 +457,9 @@ class VaultViewModel(
                 rowUnauthorized = false,
                 financeUnauthorized = false,
                 rowReadDiagnostics = emptySet(),
+                // A reset phone no longer belongs to the profile it was bound to,
+                // so a child lock must not outlive the pairing in this process.
+                boundProfile = null,
             )
         }
     }

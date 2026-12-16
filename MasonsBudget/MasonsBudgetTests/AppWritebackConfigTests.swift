@@ -273,10 +273,25 @@ final class AppWritebackConfigTests: XCTestCase {
             deviceToken: "device-token",
             boundProfile: .mason,
             readToken: "shared-token",
+            baseURL: ConvexConfig.deploymentURL,
         )
         XCTAssertEqual(args["deviceId"] as? String, "device")
         XCTAssertEqual(args["deviceToken"] as? String, "device-token")
         XCTAssertNil(args["token"])
+    }
+
+    func testChildDiagnosticsArePresenceOnlyAndReadOnly() {
+        let rows = SyncSetupView.diagnosticReadouts(
+            deploymentURL: ConvexConfig.deploymentURL,
+            boundProfile: .mason,
+            hasReadToken: false,
+            hasStoredCredential: true,
+            adminTokenPresent: true,
+        )
+        XCTAssertEqual(rows[0], "Server host: \(ConvexConfig.deploymentURL.host!)")
+        XCTAssertEqual(rows[1], "Read: device credential · read token: none")
+        XCTAssertEqual(rows[2], "Admin token: present")
+        XCTAssertFalse(rows.joined(separator: " ").contains("secret"))
     }
 
     func testTaskCredentialMustHaveAndMatchAProfileBinding() {

@@ -226,6 +226,17 @@ struct AddTransactionView: View {
         return Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) ?? 0
     }
 
+    static func btcBuyFeeCents(from rawValue: String) -> Int64? {
+        let cleaned = rawValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "$", with: "")
+        guard !cleaned.isEmpty else { return 0 }
+        guard !cleaned.hasPrefix("-") else { return nil }
+        guard let dollars = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return try? ExactMoney.manualFeeCents(from: dollars, field: "bitcoinBuy.feeUsdCents")
+    }
+
     private var computedSats: Decimal {
         switch inputUnit {
         case .sats: numericAmount
@@ -857,7 +868,10 @@ struct AddTransactionView: View {
         let btc = Decimal(sats) / 100_000_000
         let price = effectiveBTCBuyPrice
         let usd = inputUnit == .usd ? abs(numericAmount) : btc * price
-        let fee = decimal(from: btcBuyFee)
+        guard let feeCents = Self.btcBuyFeeCents(from: btcBuyFee) else {
+            rejectSave("Enter a valid non-negative fee.")
+            return
+        }
         let satsExact = sats
         let priceCents = (price * 100).clampedInt64
         let usdCents = (usd * 100).clampedInt64
@@ -890,7 +904,7 @@ struct AddTransactionView: View {
             amountSats: sats,
             priceUSD: roundedPrice,
             usd: roundedUSD,
-            feeUsdCents: (fee * 100).clampedInt64,
+            feeUsdCents: feeCents,
             note: note.isEmpty ? "Logged in app" : note,
             loggedBy: "app",
             owner: ledgerOwner,

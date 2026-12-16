@@ -539,11 +539,13 @@ private fun <Dto, Result> ConvexResult<ConvexValue>.decodePagedRows(
     val rows = encodedRows.map { decode(it) ?: return@decode null }.map(map)
     val next = when (val raw = obj["nextCursor"]) {
         null, JsonNull -> null
-        is JsonPrimitive -> raw.contentOrNull
+        is JsonPrimitive -> raw.takeIf { it.isString }?.contentOrNull ?: return@decode null
         else -> return@decode null
     }
-    val isDone = (obj["isDone"] as? JsonPrimitive)?.booleanOrNull ?: return@decode null
-    val revision = (obj["domainRevision"] as? JsonPrimitive)?.doubleOrNull ?: return@decode null
+    val isDoneValue = obj["isDone"] as? JsonPrimitive ?: return@decode null
+    val isDone = isDoneValue.takeUnless { it.isString }?.booleanOrNull ?: return@decode null
+    val revisionValue = obj["domainRevision"] as? JsonPrimitive ?: return@decode null
+    val revision = revisionValue.takeUnless { it.isString }?.doubleOrNull ?: return@decode null
     if (!revision.isFinite() || revision < 0.0) return@decode null
     PagedRows(contractVersion, owner, rows, next, isDone, revision)
 }

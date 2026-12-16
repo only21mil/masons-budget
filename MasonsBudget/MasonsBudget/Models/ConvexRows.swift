@@ -661,7 +661,10 @@ struct ConvexPagedRowReader: Sendable {
                         .todos(viewer: viewer, owner: viewer, done: done, cursor: cursor, pageSize: pageSize),
                         as: ConvexPagedRows<ConvexTodoRow>.self,
                     )
-                    guard page.contractVersion == 1, page.owner == viewer else {
+                    guard page.contractVersion == 1 else {
+                        throw ConvexRowDecodeError.malformedPagedResponse
+                    }
+                    guard page.owner == viewer else {
                         throw ConvexRowDecodeError.ownerOutOfScope
                     }
                     if let fence {
@@ -1149,23 +1152,6 @@ enum CanonicalFinancialProjection {
             usdCents = nextUSD
             spentSats = nextSats
         }
-        return .available(
-            CanonicalBTCBillPayLedger(
-                count: rows.count,
-                totalUSDCents: usdCents,
-                totalSpentSats: spentSats,
-            ),
-        )
-    }
-
-    static func btcBillPays(
-        legacyRows rows: [LegacyBTCBillPayDTO],
-    ) -> RequiredFinancialSource<CanonicalBTCBillPayLedger> {
-        guard !rows.isEmpty else { return .unavailable }
-        let usd = rows.reduce(Decimal(0)) { $0 + $1.amountUsd }
-        let sats = rows.reduce(Decimal(0)) { $0 + $1.btcSpent }
-        let usdCents = NSDecimalNumber(decimal: usd * 100).int64Value
-        let spentSats = NSDecimalNumber(decimal: sats * 100_000_000).int64Value
         return .available(
             CanonicalBTCBillPayLedger(
                 count: rows.count,

@@ -159,7 +159,7 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." });
+    throw new ConvexError({ code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." });
   }
   const matchesCurrent = expected !== undefined && token !== undefined
     ? timingSafeEqualStrings(token, expected) : false;
@@ -592,11 +592,12 @@ function projectTransaction(row: {
   balancePostingVersion?: bigint;
   updatedAtMs: number;
 }) {
-  // CANONICAL SOURCE: shared/domain/src/readModel.ts (spendAmount,
-  // displaySpendAmount, hasOppositeSpendSign), mirrored by
+    // CANONICAL SOURCE: shared/domain/src/readModel.ts (spendAmount,
+    // displaySpendAmount, hasOppositeSpendSign). Income identity is trimmed
+    // and case-insensitive, mirrored by
   // MasonsBudget/MasonsBudget/Models/Transaction.swift.
   //
-  const spendAmount = row.category === "Income" ? 0n : row.amountCents;
+  const spendAmount = row.category.trim().toLocaleLowerCase("en-US") === "income" ? 0n : row.amountCents;
   const displaySpendAmount = spendAmount < 0n ? -spendAmount : spendAmount;
 
   return {
@@ -2929,22 +2930,7 @@ async function upsertBtcBuyRow(
   requireMoneyCentsCap(row.usdCents, "buy.usdCents");
   requireMoneyCentsCap(row.feeUsdCents ?? 0n, "buy.feeUsdCents");
   if (row.balanceAccountKey !== undefined) {
-    if (!postsToHouseholdBitcoinLedger(row.owner)) {
-      deviceFailure(
-        "VALIDATION_FAILED",
-        "Child Bitcoin buys cannot select a balance account.",
-        "btcBuy",
-        row.buyId,
-      );
-    }
-    if (!/^\S(?:.*\S)?$/.test(row.balanceAccountKey) || row.balanceAccountKey.length > 128) {
-      deviceFailure(
-        "VALIDATION_FAILED",
-        "accountKey must be bounded and have no surrounding whitespace.",
-        "btcBuy",
-        row.buyId,
-      );
-    }
+    await requireOwnedAccountKey(ctx, row.owner, row.balanceAccountKey);
   }
   const existing = await ctx.db
     .query("btcBuys")
@@ -3647,7 +3633,6 @@ async function upsertBtcAccountRow(
       existing.custody === row.custody &&
       existing.sats === row.sats &&
       existing.fiatCents === row.fiatCents &&
-      sameFiatValuation(row.fiatValuation, existing.fiatValuation) &&
       sameFiatValuation(existing.fiatValuation, row.fiatValuation) &&
       existing.asOf === row.asOf &&
       existing.schemaVersion === row.schemaVersion &&
@@ -4264,17 +4249,6 @@ export const upsertBtcBuy = mutation({
     const fileOwner = ownerForSourceFile(file, "btcBuys");
     const now = Date.now();
     const date = requireIsoDate(buy.date, "date", now, 30, rejectRowDate);
-    if (
-      buy.accountKey !== undefined &&
-      (!/^\S(?:.*\S)?$/.test(buy.accountKey) || buy.accountKey.length > 128)
-    ) {
-      deviceFailure(
-        "VALIDATION_FAILED",
-        "accountKey must be bounded and have no surrounding whitespace.",
-        "btcBuy",
-        buy.id,
-      );
-    }
     const resolvedOwner = resolveOwner(buy.owner, fileOwner);
     const owner = linkedIncome
       ? canonicalLedgerOwner(resolvedOwner)

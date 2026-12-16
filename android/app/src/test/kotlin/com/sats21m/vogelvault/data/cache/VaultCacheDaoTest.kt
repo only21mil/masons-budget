@@ -169,6 +169,37 @@ class VaultCacheDaoTest {
         }
 
     @Test
+    fun `nine projections share one atomic generation marker`() = runBlocking {
+        val marker = dao.commitCachedRows(
+            viewerKey = "victor",
+            credentialEpoch = 7L,
+            committedAtMs = 900L,
+            transactions = emptyList(),
+            todos = emptyList(),
+            btcBuys = emptyList(),
+            btcAccounts = emptyList(),
+            budget = BudgetCacheRow(null, 900L),
+            income = emptyList(),
+            btcBillPays = emptyList(),
+            btcTransfers = emptyList(),
+            btcBalance = BtcBalanceCacheRow(null, 900L),
+        )
+        val keys = listOf(
+            CacheQueryKeys.transactions("victor"),
+            CacheQueryKeys.todos("victor"),
+            CacheQueryKeys.btcBuys("victor", "visible"),
+            CacheQueryKeys.btcAccounts("victor", "visible"),
+            CacheQueryKeys.budget("victor", "netWorth"),
+            CacheQueryKeys.income("victor"),
+            CacheQueryKeys.btcBillPays("victor", "visible"),
+            CacheQueryKeys.btcTransfers("victor", "visible"),
+            CacheQueryKeys.btcBalance("victor", "netWorth"),
+        )
+        assertEquals(marker, dao.observeLatestGeneration("victor", 7L).first())
+        assertEquals(9, keys.count { dao.snapshots(it).singleOrNull()?.generation == marker.id })
+    }
+
+    @Test
     fun `btc cache stores explicit rounded zero availability and provenance`() =
         runBlocking {
             val key = CacheQueryKeys.btcAccounts(viewer = "victor", scope = "netWorth")

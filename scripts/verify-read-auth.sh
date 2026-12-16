@@ -11,7 +11,9 @@
 set -euo pipefail
 
 readonly DEFAULT_URL="https://victors-macbook-pro.tail69757d.ts.net"
-readonly PROBE_PATH="dataFiles:list"
+probe_name="dataFiles"
+probe_path="dataFiles:list"
+probe_args_json='{}'
 
 url="${CONVEX_URL:-$DEFAULT_URL}"
 timeout="${VERIFY_READ_AUTH_TIMEOUT:-20}"
@@ -39,6 +41,7 @@ Options:
                      fully verified match.
   --timeout SECONDS  Per-request timeout (default 20; env
                      VERIFY_READ_AUTH_TIMEOUT)
+  --probe NAME       Probe dataFiles, tables, or marketQuotes (default dataFiles)
   --verbose, -v      Compatibility no-op; output remains status-only.
   -h, --help         This text.
 
@@ -101,6 +104,15 @@ while [ "$#" -gt 0 ]; do
       timeout="${1#--timeout=}"
       shift
       ;;
+    --probe)
+      [ "$#" -ge 2 ] || { printf '%s\n' "verify-read-auth: --probe needs a value" >&2; exit 2; }
+      probe_name="$2"
+      shift 2
+      ;;
+    --probe=*)
+      probe_name="${1#--probe=}"
+      shift
+      ;;
     --verbose|-v)
       # Kept for CLI compatibility. Server-authored data is never printed.
       shift
@@ -116,6 +128,16 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+case "$probe_name" in
+  dataFiles) probe_path="dataFiles:list"; probe_args_json='{}' ;;
+  tables) probe_path="tables:getOwnerRevisions"; probe_args_json='{"viewer":"victor"}' ;;
+  marketQuotes) probe_path="marketQuotes:getSnapshot"; probe_args_json='{}' ;;
+  *)
+    printf '%s\n' "verify-read-auth: --probe must be dataFiles, tables, or marketQuotes" >&2
+    exit 2
+    ;;
+esac
 
 case "$expect" in
   ""|open|OPEN|enforced|ENFORCED) ;;
@@ -238,9 +260,10 @@ if (json?.status === "error") {
       : undefined;
   const isAuth =
     structuredCode === "READ_TOKEN_INVALID" ||
+    structuredCode === "CONFIG_MISSING" ||
     structuredCode === "DEVICE_UNAUTHORIZED" ||
     /unauthorized/i.test(combined);
-  const unconfigured = /not configured/i.test(combined);
+  const unconfigured = structuredCode === "CONFIG_MISSING" || /not configured/i.test(combined);
   emit(isAuth ? "rejected_auth" : "rejected_other", unconfigured);
   process.exit(0);
 }
@@ -259,21 +282,21 @@ probe() {
   local rc=0
 
   if [ -n "$token_file" ]; then
-    CONVEX_PROBE_PATH="$PROBE_PATH" CONVEX_PROBE_TOKEN_FILE="$token_file" node -e '
+    CONVEX_PROBE_PATH="$probe_path" CONVEX_PROBE_ARGS="$probe_args_json" CONVEX_PROBE_TOKEN_FILE="$token_file" node -e '
       import("node:fs").then((fs) => {
         const token = fs.readFileSync(process.env.CONVEX_PROBE_TOKEN_FILE, "utf8");
         process.stdout.write(JSON.stringify({
           path: process.env.CONVEX_PROBE_PATH,
-          args: { token },
+          args: { ...JSON.parse(process.env.CONVEX_PROBE_ARGS), token },
           format: "json",
         }));
       });
     ' >"$request"
   else
-    CONVEX_PROBE_PATH="$PROBE_PATH" node -e '
+    CONVEX_PROBE_PATH="$probe_path" CONVEX_PROBE_ARGS="$probe_args_json" node -e '
       process.stdout.write(JSON.stringify({
         path: process.env.CONVEX_PROBE_PATH,
-        args: {},
+        args: JSON.parse(process.env.CONVEX_PROBE_ARGS),
         format: "json",
       }));
     ' >"$request"
@@ -356,7 +379,7 @@ elif [ "$anon" = "unknown" ] || [ "$control" = "unknown" ] ||
 fi
 
 printf 'verify-read-auth: %s\n' "$url"
-printf '  probe: %s (metadata-only request; response data suppressed)\n' "$PROBE_PATH"
+printf '  probe: %s (metadata-only request; response data suppressed)\n' "$probe_path"
 printf '  anonymous: %s\n' "$(status_word anonymous)"
 printf '  wrong credential: %s\n' "$(status_word control)"
 if [ "$have_token" -eq 1 ]; then

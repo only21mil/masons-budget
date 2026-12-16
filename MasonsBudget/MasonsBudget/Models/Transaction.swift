@@ -86,11 +86,11 @@ final class Transaction {
     }
 
     var isIncome: Bool {
-        category.caseInsensitiveCompare("Income") == .orderedSame
+        BudgetSpendContract.categoryIdentity(category) == "income"
     }
 
     var isSpend: Bool {
-        !isIncome && amount != 0
+        !BudgetSpendContract.isExcluded(category) && amount != 0
     }
 
     /// Signed budget contribution: spend is positive and credits reduce spend.

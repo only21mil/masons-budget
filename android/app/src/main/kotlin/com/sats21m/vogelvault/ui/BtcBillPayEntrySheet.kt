@@ -281,7 +281,7 @@ internal fun BtcBillPayEntrySheet(
                 }
                 VaultButton(
                     label = if (submitting) stringResource(R.string.add_transaction_saving) else stringResource(R.string.write_save),
-                    enabled = !submitting,
+                    enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                     onClick = retrySave,
                 )
             }

@@ -190,6 +190,12 @@ extension ConvexWriteResult {
                 return .failed(.invalidAmount(field: "transaction.amount"))
             }
 
+        case let exact as ExactMoneyError:
+            switch exact {
+            case let .fractionalCent(field), let .negative(field), let .overflow(field):
+                return .failed(.invalidAmount(field: field))
+            }
+
         case let writeback as AppWritebackError:
             switch writeback {
             case .notConfigured:

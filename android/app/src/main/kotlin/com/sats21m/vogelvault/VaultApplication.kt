@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.sats21m.vogelvault.data.DeviceCapabilities
+import com.sats21m.vogelvault.data.DeviceCapability
 import com.sats21m.vogelvault.data.ConvexConfig
 import com.sats21m.vogelvault.data.ConvexDeviceMutationClient
 import com.sats21m.vogelvault.data.ConvexReadBootstrapRepository
@@ -369,7 +370,7 @@ open class VaultApplication : Application() {
                 runCatching { deleteDatabase(VaultDatabase.DATABASE_NAME) }
                 return@withContext
             }
-            runCatching { opened.clearAllTables() }.onFailure { error ->
+            runCatching { opened.cacheDao().clearAllCachedRows() }.onFailure { error ->
                 applicationLog.warning("Ledger cache clear failed: ${error.javaClass.simpleName}")
             }
         }
@@ -395,9 +396,9 @@ open class VaultApplication : Application() {
      * The in-process epoch never moves backward or repeats: when the durable
      * write fails it still advances past its current value.
      */
-    private fun advanceCredentialEpoch(publishConfig: () -> Unit): Long =
+    private fun advanceCredentialEpoch(publishConfig: () -> Unit) {
         synchronized(convexConfigLock) {
-            val next = advanceCredentialEpochInOrder(
+            advanceCredentialEpochInOrder(
                 currentEpoch = { credentialEpochState.value },
                 persistEpoch = storedConvexConfigSource::persistCredentialEpoch,
                 enqueuePurge = { epoch ->
@@ -405,9 +406,10 @@ open class VaultApplication : Application() {
                 },
                 publishConfig = publishConfig,
                 publishEpoch = { epoch -> credentialEpochState.value = epoch },
+                onPersistFailure = { convexConfigSource.update(ConvexConfig()) },
             )
-            next
         }
+    }
 
     /**
      * Publishes configuration through the credential-transition cache fence.
@@ -566,7 +568,8 @@ open class VaultApplication : Application() {
     /** Whether a backend-bound capability-scoped todo credential exists. */
     internal open fun hasTodoWriteCredential(): Boolean =
         synchronized(convexConfigLock) {
-            storedConvexConfigSource.hasDeviceCredential()
+            val credential = storedConvexConfigSource.currentDeviceCredential() ?: return@synchronized false
+            DeviceCapability.TODOS.wire in credential.capabilities
         }
 
     /** Revokes this device before removing its local connection. Failed requests retain access for retry. */
@@ -589,9 +592,21 @@ open class VaultApplication : Application() {
     internal open fun removeTodoWriteCredential(): Result<Unit> =
         synchronized(convexConfigLock) {
             runCatching {
-                storedConvexConfigSource.clearDeviceCredential()
-                check(!storedConvexConfigSource.hasDeviceCredential()) {
-                    "the removed todo device credential was still readable"
+                try {
+                    storedConvexConfigSource.clearDeviceCredential()
+                    check(!storedConvexConfigSource.hasDeviceCredential()) {
+                        "the removed todo device credential was still readable"
+                    }
+                } catch (error: IOException) {
+                    // A failed durable clear must still close the in-memory
+                    // read path and advance the cache fence.
+                    runCatching {
+                        publishConfigBeforeEpoch { convexConfigSource.update(ConvexConfig()) }
+                    }
+                    throw error
+                }
+                publishConfigBeforeEpoch {
+                    convexConfigSource.update(storedConvexConfigSource.current())
                 }
             }
         }
@@ -620,14 +635,14 @@ open class VaultApplication : Application() {
         }
 
     private fun enableRemoteRows(readToken: String) {
-        val next =
-            ConvexConfig(
-                deploymentUrl = PRODUCTION_DEPLOYMENT,
-                readToken = readToken,
-                deviceCredential = storedConvexConfigSource.currentDeviceCredential(),
-                remoteReadEnabled = true,
-            )
         synchronized(convexConfigLock) {
+            val next =
+                ConvexConfig(
+                    deploymentUrl = PRODUCTION_DEPLOYMENT,
+                    readToken = readToken,
+                    deviceCredential = storedConvexConfigSource.currentDeviceCredential(),
+                    remoteReadEnabled = true,
+                )
             storedConvexConfigSource.update(next)
             publishConfigBeforeEpoch { convexConfigSource.update(next) }
         }
@@ -639,7 +654,7 @@ open class VaultApplication : Application() {
      * later read-config commit fails. Repeating reset on empty storage succeeds.
      *
      * The reset contract removes the household's data, not only the credentials
-     * that could read it: a successful reset also purges the plaintext Room
+     * that could read it: a successful reset also purges the encrypted ledger
      * cache so the ledger does not outlive its keys on device.
      */
     internal open fun removeStoredConvexCredential(): Boolean =
@@ -678,6 +693,9 @@ open class VaultApplication : Application() {
                 publishConfigBeforeEpoch { convexConfigSource.update(updated) }
                 updated.allowsRemoteRead
             } catch (_: IOException) {
+                if (convexConfigSource.current().hasSameCredentialAs(rejected)) {
+                    runCatching { publishConfigBeforeEpoch { convexConfigSource.update(ConvexConfig()) } }
+                }
                 false
             }
         }
@@ -706,9 +724,17 @@ internal fun advanceCredentialEpochInOrder(
     enqueuePurge: (Long) -> Unit,
     publishConfig: () -> Unit,
     publishEpoch: (Long) -> Unit,
+    onPersistFailure: () -> Unit = {},
 ): Long {
     val next = Math.addExact(currentEpoch(), 1L)
-    runCatching { persistEpoch(next) }
+    try {
+        persistEpoch(next)
+    } catch (error: Exception) {
+        enqueuePurge(next)
+        onPersistFailure()
+        publishEpoch(next)
+        throw error
+    }
     enqueuePurge(next)
     publishConfig()
     publishEpoch(next)
@@ -743,11 +769,11 @@ internal fun recoverRejectedStoredConvexConfig(
             false
         } catch (_: IOException) {
             if (storedMatched || effective.current().hasSameCredentialAs(rejected)) {
-                publishEffectiveConfig {
+                runCatching { publishEffectiveConfig {
                     if (effective.current().hasSameCredentialAs(rejected)) {
                         effective.update(ConvexConfig())
                     }
-                }
+                } }.onFailure { effective.update(ConvexConfig()) }
             }
             false
         }
@@ -761,7 +787,8 @@ internal fun recoverRejectedStoredConvexConfig(
             // removal attempt after restart, but this process still fails
             // closed instead of retrying a rejected credential.
             if (effective.current().hasSameCredentialAs(rejected)) {
-                publishEffectiveConfig { effective.update(ConvexConfig()) }
+                runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
+                    .onFailure { effective.update(ConvexConfig()) }
             }
             return false
         }
@@ -813,8 +840,10 @@ internal fun resetStoredConvexBootstrap(
         publishEffectiveConfig { effective.update(ConvexConfig()) }
         true
     } catch (_: IOException) {
+        runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
         false
     } catch (_: IllegalStateException) {
+        runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
         false
     }
 

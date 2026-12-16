@@ -1,6 +1,6 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
-import { familyMemberValidator, revisionDomainsValidator } from "./schema";
+import { familyMemberValidator } from "./schema";
 
 export const REVISION_DOMAINS = [
   "transactions", "income", "todos", "btcBuys", "btcBillPays",
@@ -8,11 +8,6 @@ export const REVISION_DOMAINS = [
 ] as const;
 export type RevisionDomain = (typeof REVISION_DOMAINS)[number];
 export const CAP_TRIPWIRE = 1850;
-
-const emptyDomains = () => ({
-  transactions: 0, income: 0, todos: 0, btcBuys: 0, btcBillPays: 0,
-  btcTransfers: 0, btcAccounts: 0, budget: 0, btcBalance: 0, balances: 0, finance: 0,
-});
 
 export const backfillOwnerRevisionState = internalMutation({
   args: {},
@@ -33,6 +28,50 @@ export const backfillOwnerRevisionState = internalMutation({
       }
     }
     return { owners: 4, inserted };
+  },
+});
+
+/** Repair revision fences after a rollback whose older writers skipped bumps. */
+export const bumpAllDomains = internalMutation({
+  args: {},
+  returns: v.object({ owners: v.float64() }),
+  handler: async (ctx) => {
+    for (const owner of ["victor", "rachel", "mason", "maddox"] as const) {
+      const existing = await ctx.db.query("ownerRevisionState")
+        .withIndex("by_owner", (q) => q.eq("owner", owner)).unique();
+      if (existing) {
+        // revision-exempt: ownerRevisionState
+        await ctx.db.patch(existing._id, {
+          revision: existing.revision + 1,
+          domains: {
+            transactions: existing.domains.transactions + 1,
+            income: existing.domains.income + 1,
+            todos: existing.domains.todos + 1,
+            btcBuys: existing.domains.btcBuys + 1,
+            btcBillPays: existing.domains.btcBillPays + 1,
+            btcTransfers: existing.domains.btcTransfers + 1,
+            btcAccounts: existing.domains.btcAccounts + 1,
+            budget: existing.domains.budget + 1,
+            btcBalance: existing.domains.btcBalance + 1,
+            balances: existing.domains.balances + 1,
+            finance: existing.domains.finance + 1,
+          },
+          updatedAtMs: Date.now(),
+        });
+      } else {
+        // revision-exempt: ownerRevisionState
+        await ctx.db.insert("ownerRevisionState", {
+          owner,
+          revision: 1,
+          domains: {
+            transactions: 1, income: 1, todos: 1, btcBuys: 1, btcBillPays: 1,
+            btcTransfers: 1, btcAccounts: 1, budget: 1, btcBalance: 1, balances: 1, finance: 1,
+          },
+          updatedAtMs: Date.now(),
+        });
+      }
+    }
+    return { owners: 4 };
   },
 });
 
@@ -67,4 +106,3 @@ export const capTripwire = internalQuery({
     return { threshold: 1850 as const, tables, anyTripped: tables.some((table) => table.tripped) };
   },
 });
-

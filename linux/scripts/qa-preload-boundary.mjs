@@ -685,8 +685,28 @@ require_(
       errorMessage: "[Request ID: test] Server Error",
       errorData: "Unauthorized: CONVEX_READ_TOKEN is not configured (fail-closed).",
     }),
-  ).status === "unauthorized",
-  "convex: the fail-closed rejection is also unauthorized",
+  ).status === "unavailable",
+  "convex: the fail-closed misconfiguration is unavailable, never a credential rejection",
+)
+
+require_(
+  envelope(
+    JSON.stringify({
+      status: "error",
+      errorData: { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    }),
+  ).status === "unavailable",
+  "convex: structured CONFIG_MISSING is unavailable, not unauthorized",
+)
+
+require_(
+  envelope(
+    JSON.stringify({
+      status: "error",
+      errorData: { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+    }),
+  ).status === "unavailable",
+  "convex: a structured non-auth code wins over Unauthorized-looking text",
 )
 
 // Trap 2 in the runbook: before the gated code is deployed, a `token` argument

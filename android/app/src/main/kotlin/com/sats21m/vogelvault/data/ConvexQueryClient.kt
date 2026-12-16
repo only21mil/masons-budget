@@ -40,7 +40,6 @@ internal class ConvexQueryClient(
             ReadReadiness.NO_DEPLOYMENT_URL,
             ReadReadiness.INSECURE_DEPLOYMENT_URL,
             -> return ConvexResult.NotConfigured
-            ReadReadiness.NO_READ_TOKEN,
             ReadReadiness.NO_READ_CREDENTIAL,
             -> return ConvexResult.Unauthorized
             ReadReadiness.READY -> Unit
@@ -138,12 +137,18 @@ internal class ConvexQueryClient(
             else -> null
         }
         val code = data?.get("code").stringOrNull()?.uppercase()
+        val message = data?.get("message").stringOrNull()
         return when (code) {
+            "CONFIG_MISSING" -> ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured)
             "DEVICE_UNAUTHORIZED" -> ConvexResult.Unauthorized
             "PROFILE_BINDING_REQUIRED" -> ConvexResult.Failed(ConvexFailure.ProfileBindingRequired)
             "VIEWER_NOT_ALLOWED" -> ConvexResult.Failed(ConvexFailure.ViewerNotAllowed)
             "READ_FORBIDDEN" -> ConvexResult.Failed(ConvexFailure.Forbidden)
-            "READ_TOKEN_INVALID" -> ConvexResult.Failed(ConvexFailure.ReadTokenInvalid)
+            "READ_TOKEN_INVALID" -> if (message?.contains("is not configured", ignoreCase = true) == true) {
+                ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured)
+            } else {
+                ConvexResult.Failed(ConvexFailure.ReadTokenInvalid)
+            }
             "PAGE_SIZE_INVALID", "CURSOR_INVALID", "VALIDATION_FAILED" ->
                 ConvexResult.Failed(ConvexFailure.ServerRejected(code = code))
             else -> if (data == null) {

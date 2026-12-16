@@ -18,6 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.sats21m.vogelvault.R
 import com.sats21m.vogelvault.VaultApplication
 import com.sats21m.vogelvault.data.BitcoinDeleteKind
 import com.sats21m.vogelvault.data.PendingBtcAccount
@@ -78,6 +80,11 @@ internal fun BitcoinDeleteAction(
         .unavailableReason(viewer, DeviceCapability.BITCOIN)
         ?: if (viewer.ledgerOwner != owner.ledgerOwner || (kind == BitcoinDeleteKind.BILL_PAY && !owner.isAdult)) "This Bitcoin record cannot be changed from this profile." else null
         ?: if (updatedAtMs <= 0L) "Refresh this record before deleting it." else null
+        ?: if (LocalOffTailnetWrites.current) {
+            stringResource(R.string.convex_row_failure_off_tailnet_write_detail)
+        } else {
+            null
+        }
     var confirming by rememberSaveable(entityId) { mutableStateOf(false) }
     var working by remember(entityId) { mutableStateOf(false) }
     var failure by rememberSaveable(entityId) { mutableStateOf<String?>(null) }
@@ -184,7 +191,7 @@ internal fun BtcAccountEntrySheet(
         actions = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VaultSpace.sm)) {
                 TextButton(onClick = onDismiss, enabled = !working) { Text("Cancel") }
-                VaultButton(label = if (working) "Saving…" else "Save", enabled = !working && validation == null && viewer.isAdult && restored.isSuccess && readFailure == null && application?.deviceCapabilities?.unavailableReason(viewer, DeviceCapability.BITCOIN) == null, onClick = retrySave)
+                VaultButton(label = if (working) "Saving…" else "Save", enabled = writeControlEnabled(!working && validation == null && viewer.isAdult && restored.isSuccess && readFailure == null && application?.deviceCapabilities?.unavailableReason(viewer, DeviceCapability.BITCOIN) == null, LocalOffTailnetWrites.current), onClick = retrySave)
             }
         },
     ) {

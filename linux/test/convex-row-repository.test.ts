@@ -1321,7 +1321,7 @@ describe("main-process row repository", () => {
       configuration: () => ({ generation: 1, settings }),
       post: async () => ({
         httpStatus: 200,
-        body: JSON.stringify({ status: "error", errorData: `Unauthorized: ${SECRET}` }),
+        body: JSON.stringify({ status: "error", errorData: `Unauthorized: invalid read token ${SECRET}` }),
       }),
     })
     await expect(unauthorized.query({ kind: "transactions" }, "victor")).resolves.toEqual({
@@ -1359,6 +1359,31 @@ describe("main-process row repository", () => {
       }),
     })
     await expect(nonAuth.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+      status: "error",
+      code: "invalid-response",
+    })
+
+    for (const errorData of [
+      { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+      { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    ]) {
+      const repository = createConvexRowRepository({
+        configuration: () => ({ generation: 1, settings }),
+        post: async () => ({ httpStatus: 200, body: JSON.stringify({ status: "error", errorData }) }),
+      })
+      await expect(repository.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+        status: "error",
+        code: "invalid-response",
+      })
+    }
+    const notConfigured = createConvexRowRepository({
+      configuration: () => ({ generation: 1, settings }),
+      post: async () => ({
+        httpStatus: 200,
+        body: JSON.stringify({ status: "error", errorData: "read auth is not configured (fail-closed)." }),
+      }),
+    })
+    await expect(notConfigured.query({ kind: "transactions" }, "victor")).resolves.toEqual({
       status: "error",
       code: "invalid-response",
     })

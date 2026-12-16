@@ -27,14 +27,14 @@
       "convex/tables.ts"
     ],
     "sha256": {
-      "getBudgetDocument": "aabe30f3b52511ab9fc41ac0320df83b501d746dee8524c529169ee345335b00",
-      "listBtcAccounts": "1a7fead88a2864389b9f841c3a27b72b5751ce8ca44bae0e9214545e2903edb7",
-      "listBtcBillPays": "429533959ba08013a212d9b7078c3760622c219cfba8cda98e656f81b33b332c",
-      "listBtcBuys": "a95ec12698d0661cf56fa3397dfcd03407dbaa485a820821771eb129b91a3f60",
-      "listIncome": "9048bf8acbd3374a8389e8c8ed519388dd2d0ebfac0fcf5403c6f237f700f05f",
-      "listTodos": "958600472e7f642b920ed47dfa8fce6dec01af2b973a4f1bae81753370d42fdc",
-      "listTransactions": "6bb0e315c6b6838c07262e3999fda82005238181fe693b347921b4234402e874",
-      "rowCounts": "6e96953740d98f092f53cf66feac3ce481089b980194a19b0e818bba98f6acbf"
+      "getBudgetDocument": "403b2eaa299df1620096f273d740fc171b9dcd669605952a2446ed158ccad36d",
+      "listBtcAccounts": "20ea4c449cc51bc3942c66900c4ad4fa6950dccaa2244d8df0075d1ecca25c17",
+      "listBtcBillPays": "97cb8ea9b3196a8887d7dfada65eb90c9b49aef55c5dff18177cdc65ddd26716",
+      "listBtcBuys": "a4ba083cc1aa3b0e0ebe240bf514f5d2cd4b31bf165a1e964e15a3977c621686",
+      "listIncome": "7621ab71cc96367e53fb27a00a39562f6d5111e49aaa7e8d57b318a1931881c5",
+      "listTodos": "30b51b655e85357db6d46286527032bcc26373d60021017ecd350854765b35f4",
+      "listTransactions": "afe6d30710946e0693de44ce720bddb2be9bae03301ccd318f36e9cfd74661fb",
+      "rowCounts": "857b2fd9de773cb5e1a11cdb3dbe92b517e15e6ffa33bb55aea5e838e0fcdc32"
     },
     "reattestedNote": "Query shape digests re-derived from the committed contract (convex/tables.ts, 2026-12-15) after the read-auth change added the readAuth { mode: \"shared-token\", deprecated: true } deprecation marker to every shared-token row-query envelope (commit a248216). The envelope shapes of the 2026-08-22 production captures this file previously carried over are superseded by that contract change; shape parity with the old captures deliberately no longer holds."
   },

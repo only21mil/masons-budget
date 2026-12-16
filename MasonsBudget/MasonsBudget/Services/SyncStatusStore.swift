@@ -125,6 +125,7 @@ final class SyncStatusStore: ObservableObject {
         let result: ConvexWriteResult?
         let localFailure: LocalSaveFailure?
         let retryAction: (@MainActor @Sendable () -> Void)?
+        let onDismiss: (@MainActor @Sendable () -> Void)?
     }
 
     private var activeOperationIDs: Set<UUID> = []
@@ -158,6 +159,7 @@ final class SyncStatusStore: ObservableObject {
         id: UUID,
         result: ConvexWriteResult,
         retry: (@MainActor @Sendable () -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         activeOperationIDs.remove(id)
         pendingCount = activeOperationIDs.count
@@ -173,6 +175,7 @@ final class SyncStatusStore: ObservableObject {
                 result: result,
                 localFailure: nil,
                 retry: result.isRetryable ? retry : nil,
+                onDismiss: result.isRetryable ? onDismiss : nil,
             )
         }
     }
@@ -187,6 +190,7 @@ final class SyncStatusStore: ObservableObject {
             result: nil,
             localFailure: failure,
             retry: nil,
+            onDismiss: nil,
         )
     }
 
@@ -201,7 +205,7 @@ final class SyncStatusStore: ObservableObject {
 
     func dismissFailure() {
         guard let id = displayedFailureID else { return }
-        removeFailure(id: id)
+        removeFailure(id: id, invokeDismiss: true)
         refreshPresentation()
     }
 
@@ -209,7 +213,7 @@ final class SyncStatusStore: ObservableObject {
     /// that happens to share its user-facing operation label.
     func dismissFailure(id: UUID) {
         guard retainedFailures[id] != nil else { return }
-        removeFailure(id: id)
+        removeFailure(id: id, invokeDismiss: true)
         refreshPresentation()
     }
 
@@ -218,6 +222,7 @@ final class SyncStatusStore: ObservableObject {
     }
 
     func resetForTesting() {
+        retainedFailures.values.forEach { $0.onDismiss?() }
         activeOperationIDs.removeAll()
         retainedFailures.removeAll()
         failureOrder.removeAll()
@@ -238,6 +243,7 @@ final class SyncStatusStore: ObservableObject {
         result: ConvexWriteResult?,
         localFailure: LocalSaveFailure?,
         retry: (@MainActor @Sendable () -> Void)?,
+        onDismiss: (@MainActor @Sendable () -> Void)?,
     ) {
         if retainedFailures[id] == nil {
             failureOrder.append(id)
@@ -248,6 +254,7 @@ final class SyncStatusStore: ObservableObject {
             result: result,
             localFailure: localFailure,
             retryAction: retry,
+            onDismiss: onDismiss,
         )
         if displayedFailureID == nil {
             displayedFailureID = id
@@ -255,12 +262,13 @@ final class SyncStatusStore: ObservableObject {
         refreshPresentation()
     }
 
-    private func removeFailure(id: UUID) {
-        retainedFailures.removeValue(forKey: id)
+    private func removeFailure(id: UUID, invokeDismiss: Bool = false) {
+        let failure = retainedFailures.removeValue(forKey: id)
         failureOrder.removeAll { $0 == id }
         if displayedFailureID == id {
             displayedFailureID = nil
         }
+        if invokeDismiss { failure?.onDismiss?() }
     }
 
     private func refreshPresentation(fallbackOperation: String? = nil) {

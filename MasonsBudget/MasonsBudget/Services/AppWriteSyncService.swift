@@ -192,6 +192,7 @@ enum AppWriteSyncService {
         attempt: @escaping @MainActor @Sendable () async throws -> Double?,
         onAcceptedRevision: (@MainActor @Sendable (Double) -> Void)? = nil,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         onAttemptStart?()
         let operationID = reportSyncStart(label, statusStore: statusStore)
@@ -209,6 +210,7 @@ enum AppWriteSyncService {
                 attempt: attempt,
                 onAcceptedRevision: onAcceptedRevision,
                 onResult: onResult,
+                onDismiss: onDismiss,
             )
         }
         if let blocked = preflight() {
@@ -219,6 +221,7 @@ enum AppWriteSyncService {
                 retry: attemptAgain,
                 onResult: onResult,
                 statusStore: statusStore,
+                onDismiss: onDismiss,
             )
             return
         }
@@ -242,6 +245,7 @@ enum AppWriteSyncService {
                 retry: attemptAgain,
                 onResult: onResult,
                 statusStore: statusStore,
+                onDismiss: onDismiss,
             )
         }
     }
@@ -590,12 +594,14 @@ enum AppWriteSyncService {
     static func deleteTodo(
         _ todo: TodoItem,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         deleteTodo(
             id: todo.id,
             owner: todo.ownerMember,
             baseUpdatedAtMs: todo.updatedAtMs,
             onResult: onResult,
+            onDismiss: onDismiss,
         )
     }
 
@@ -604,6 +610,7 @@ enum AppWriteSyncService {
         owner: FamilyMember? = nil,
         baseUpdatedAtMs: Double? = nil,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         let activeProfile = AppWritebackConfig.activeProfile
         runWriteOperation(
@@ -633,6 +640,7 @@ enum AppWriteSyncService {
                 return nil
             },
             onResult: onResult,
+            onDismiss: onDismiss,
         )
     }
 
@@ -907,6 +915,7 @@ enum AppWriteSyncService {
         retry: (@MainActor @Sendable () -> Void)?,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)?,
         statusStore: SyncStatusStore? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         let statusStore = statusStore ?? .shared
         // A Retry button that cannot change the outcome is worse than none: it
@@ -917,6 +926,7 @@ enum AppWriteSyncService {
             id: operationID,
             result: result,
             retry: retryAction,
+            onDismiss: onDismiss,
         )
         onResult?(result)
     }

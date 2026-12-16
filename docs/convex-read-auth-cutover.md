@@ -79,20 +79,24 @@ desktop client must understand that response shape before the gate is enabled.
 
 ## Incident rollback
 
-Every production config change is approval-gated. If an enforcing deployment
-locks out a legitimate reader, rollback is a function redeploy that restores
-the last known-good behavior. Both hatch env vars stay unset on the deployment. Run the
-preflight verification before treating the rollback as complete.
+Every production config change is approval-gated. Once Gate 0A has backfilled
+pairing proofs or any Android v2 bootstrap row exists, Convex schema validation
+rejects the pre-Wave-0 `convex/schema.ts`. Rollback therefore redeploys the
+previous functions while keeping the additive Wave 0 schema, or uses a
+fix-forward repair. Both hatch env vars stay unset.
 
 ```bash
-git checkout <last-known-good-tag> in a clean worktree
+git checkout <last-known-good-tag> in a clean worktree, retaining the Wave 0 additive convex/schema.ts
 npx convex deploy
 CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scripts/vv-deploy-preflight.mjs
+npx convex run revisions:bumpAllDomains '{}'
 ```
-The redeploy does not change environment credentials or reopen tokenless reads.
-After it completes, run the preflight, then run the read-auth verification with
-the approved known-good token and confirm both hatch env vars are absent from
-the deployment environment.
+The revision repair is required after any rollback window in which older
+functions could write without revision bumps, before Wave 0 mobile clients
+resume. The redeploy does not change environment credentials or reopen
+tokenless reads. After it completes, run the preflight, then run the read-auth
+verification with the approved known-good token and confirm both hatch env vars
+are absent from the deployment environment.
 
 ---
 
@@ -110,6 +114,9 @@ Rotation uses dual acceptance and never opens a tokenless window:
 ---
 
 ## Client failure symptoms
+
+Under Gate 0B, re-pair any pre-Wave-0 child iPhone whose saved local profile
+does not agree with its server-bound profile.
 
 - **Swift:** Convex returns HTTP 200 with a function error; the app may show empty
   or stale screens rather than a network failure. The current `MC2Reader` name is

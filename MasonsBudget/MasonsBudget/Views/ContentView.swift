@@ -789,9 +789,6 @@ struct ContentView: View {
             formatter.unitsStyle = .full
             return " (saved \(formatter.localizedString(for: Date(timeIntervalSince1970: lastReadSuccess), relativeTo: Date())))"
         }()
-        if lastError.localizedCaseInsensitiveContains("READ_TOKEN_INVALID") {
-            return "The read access token is invalid. Re-enter it in Sync Setup."
-        }
         if lastError.localizedCaseInsensitiveContains("OFF_TAILNET") {
             // With no successful read there is no saved snapshot to view.
             return lastReadSuccess == 0
@@ -803,7 +800,13 @@ struct ContentView: View {
                 ? "You're offline — connect to load your household data."
                 : "You're offline — viewing last saved snapshot\(savedTime)."
         }
+        if lastError.localizedCaseInsensitiveContains("CONFIG_MISSING") {
+            return "The server is temporarily missing its sync configuration. Your saved connection was kept."
+        }
         if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
+        if lastError.localizedCaseInsensitiveContains("READ_TOKEN_INVALID") {
+            return "The read access token is invalid. Re-enter it in Sync Setup."
+        }
         if !lastError.isEmpty { return "Some household data could not refresh. Your last downloaded data is still available." }
         return nil
     }

@@ -12,7 +12,7 @@
     <string name="convex_row_failure_transport_title">Could not reach household sync</string>
     <string name="convex_row_failure_transport_detail">%1$s could not refresh. Check the network connection and retry. Other available data remains visible.</string>
     <string name="convex_row_failure_off_tailnet_title">Connect Tailscale to sync</string>
-    <string name="convex_row_failure_off_tailnet_detail">Connect Tailscale to sync — viewing last saved snapshot (saved %1$s). Open Tailscale.</string>
+    <string name="convex_row_failure_off_tailnet_detail">Connect Tailscale to sync — viewing last saved snapshot (saved %1$s).</string>
     <string name="convex_row_failure_off_tailnet_no_snapshot_detail">Connect Tailscale to load your household data.</string>
     <string name="convex_row_failure_off_tailnet_write_detail">Saving needs a Tailscale connection.</string>
     <string name="convex_row_failure_open_tailscale">Open Tailscale</string>

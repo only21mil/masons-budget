@@ -228,7 +228,8 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
                             // row-refresh trigger without resetting profile-scoped
                             // navigation state as a real profile switch does.
                             onWriteSucceeded = model::refreshActiveProfile,
-                            onOpenTailscale = ::openTailscale,
+                            // Hidden unless the Tailscale app can actually be launched.
+                            onOpenTailscale = if (tailscaleLaunchIntent() != null) ::openTailscale else null,
                             displayUnit = displayUnit,
                             onDisplayUnitChange = { next ->
                                 displayUnit = next
@@ -286,10 +287,11 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
 
+    private fun tailscaleLaunchIntent(): Intent? =
+        runCatching { packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE) }.getOrNull()
+
     private fun openTailscale() {
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setPackage("com.tailscale.ipn")
+        val intent = tailscaleLaunchIntent() ?: return
         runCatching { startActivity(intent) }
     }
 
@@ -354,6 +356,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     }
 
     private companion object {
+        const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         const val DISPLAY_PREFERENCES = "display_preferences"
         const val DISPLAY_UNIT_KEY = "display_unit"
     }

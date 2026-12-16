@@ -5,8 +5,10 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +20,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class LedgerCachePurgerTest {
+    @Test
+    fun `failed epoch persistence closes config and still queues purge`() {
+        val events = mutableListOf<String>()
+        assertFailsWith<IOException> {
+            advanceCredentialEpochInOrder(
+                currentEpoch = { 4L },
+                persistEpoch = { throw IOException("commit failed") },
+                enqueuePurge = { events += "purge" },
+                publishConfig = { events += "new-config" },
+                publishEpoch = { events += "epoch-$it" },
+                onPersistFailure = { events += "closed" },
+            )
+        }
+        assertEquals(listOf("purge", "closed", "epoch-5"), events)
+    }
+
     @Test
     fun `epoch advance publishes persist purge config and epoch in order`() {
         val events = mutableListOf<String>()

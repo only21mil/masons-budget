@@ -44,4 +44,3 @@ export const invariantUnboundActiveDevices = internalQuery({
   args: {}, returns: v.float64(),
   handler: async (ctx) => (await ctx.db.query("mobileDevices").collect()).filter((device) => device.revokedAt === undefined && device.profile === undefined).length,
 });
-

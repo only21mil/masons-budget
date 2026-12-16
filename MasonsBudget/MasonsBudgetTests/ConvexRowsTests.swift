@@ -61,85 +61,89 @@ final class ConvexRowsTests: XCTestCase {
             let owner: String
             let date: String
             let category: String
-            let budgetEffect: BTCBillPayBudgetEffect
+            let budgetEffect: String?
             let amountUsdCents: String
             let feeUsdCents: String
         }
-        struct Expected: Decodable { let adultTotalSpendCents: String; let adultUncategorisedCents: String; let masonTotalSpendCents: String }
+        struct ExpectedCategory: Decodable { let name: String; let spent: String; let remaining: String; let isOverBudget: Bool }
+        struct ExpectedBudget: Decodable {
+            let categories: [ExpectedCategory]
+            let planned: String
+            let actual: String
+            let remaining: String
+            let uncategorised: String
+            let totalSpend: String
+            let overBudgetCount: Int
+        }
+        struct ExpectedOwner: Decodable {
+            let budget: ExpectedBudget?
+            let moneyOutByDay: [String: String]?
+            let moneyOutMonthSum: String?
+            let sameAs: String?
+        }
         struct Fixture: Decodable {
             let month: String
             let budgets: [String: Budget]
             let transactions: [TransactionFixture]
             let billPays: [BillPayFixture]
-            let expect: Expected
+            let expect: [String: ExpectedOwner]
         }
         let fixture: Fixture = try loadSharedFixture("budget-moneyout-parity-cases")
-        let adult = try XCTUnwrap(fixture.budgets["adult"])
-        let transactions = try fixture.transactions.map {
-            BudgetSpendContract.TransactionInput(category: $0.category, amountCents: try XCTUnwrap(Int64($0.amountCents)))
+        func monthRows(_ date: String) -> Bool { date.hasPrefix(fixture.month) }
+        func ownerMatches(_ viewer: FamilyMember, _ owner: FamilyMember) -> Bool {
+            viewer.isAdult ? viewer.sharesNetWorth(with: owner) : viewer == owner
         }
-        let billPays = try fixture.billPays.map {
+        func cents(_ value: String) throws -> Int64 { try XCTUnwrap(Int64(value)) }
+        func billInput(_ row: BillPayFixture) throws -> BudgetSpendContract.BillPayInput {
             BudgetSpendContract.BillPayInput(
-                category: $0.category,
-                budgetEffect: $0.budgetEffect,
-                amountUsdCents: try XCTUnwrap(Int64($0.amountUsdCents)),
-                feeUsdCents: try XCTUnwrap(Int64($0.feeUsdCents)),
+                category: row.category,
+                budgetEffect: row.budgetEffect.flatMap(BTCBillPayBudgetEffect.init(rawValue:)),
+                amountUsdCents: try cents(row.amountUsdCents),
+                feeUsdCents: try cents(row.feeUsdCents),
             )
         }
-        let total = BudgetSpendContract.totalSpend(
-            categories: adult.categories.map(\.name),
-            transactions: transactions,
-            billPays: billPays,
-        )
-        XCTAssertEqual(total, try XCTUnwrap(Int64(fixture.expect.adultTotalSpendCents)))
-        let categorizedTransactions = fixture.transactions.filter { $0.owner == "victor" }.reduce(Int64(0)) { sum, row in
-            let included = !BudgetSpendContract.isExcluded(row.category)
-                && adult.categories.contains { BudgetSpendContract.categoryIdentity($0.name) == BudgetSpendContract.categoryIdentity(row.category) }
-            return included ? sum + (Int64(row.amountCents) ?? 0) : sum
-        }
-        let categorizedBillPays = fixture.billPays.filter { $0.owner == "victor" }.reduce(Int64(0)) { sum, row in
-            let included = adult.categories.contains { BudgetSpendContract.categoryIdentity($0.name) == BudgetSpendContract.categoryIdentity(row.category) }
-            return included ? sum + (Int64(row.amountUsdCents) ?? 0) + (Int64(row.feeUsdCents) ?? 0) : sum
-        }
-        XCTAssertEqual(total - categorizedTransactions - categorizedBillPays, try XCTUnwrap(Int64(fixture.expect.adultUncategorisedCents)))
-        let mason = try XCTUnwrap(fixture.budgets["mason"])
-        let masonTransactions = try fixture.transactions.filter { $0.owner == "mason" }.map {
-            BudgetSpendContract.TransactionInput(category: $0.category, amountCents: try XCTUnwrap(Int64($0.amountCents)))
-        }
-        let masonTotal = BudgetSpendContract.totalSpend(
-            categories: mason.categories.map(\.name),
-            transactions: masonTransactions,
-            billPays: [],
-        )
-        XCTAssertEqual(masonTotal, try XCTUnwrap(Int64(fixture.expect.masonTotalSpendCents)))
+        for (key, expected) in fixture.expect {
+            let resolved = expected.sameAs.flatMap { fixture.expect[$0] } ?? expected
+            let viewer: FamilyMember = key == "mason" ? .mason : .victor
+            let budgetKey = key == "mason" ? "mason" : "adult"
+            let budget = try XCTUnwrap(fixture.budgets[budgetKey])
+            let txRows = fixture.transactions.filter { monthRows($0.date) && (FamilyMember(rawValue: $0.owner).map { ownerMatches(viewer, $0) } ?? false) }
+            let billRows = fixture.billPays.filter { monthRows($0.date) && (FamilyMember(rawValue: $0.owner).map { ownerMatches(viewer, $0) } ?? false) }
+            let transactions = try txRows.map { BudgetSpendContract.TransactionInput(category: $0.category, amountCents: try cents($0.amountCents)) }
+            let billPays = try billRows.map(billInput)
+            let total = BudgetSpendContract.totalSpend(categories: budget.categories.map(\.name), transactions: transactions, billPays: billPays)
+            let expectedBudget = try XCTUnwrap(resolved.budget)
+            XCTAssertEqual(total, try cents(expectedBudget.totalSpend), key)
+            let planned = budget.categories.reduce(Int64(0)) { $0 + (Int64($1.budgetCents) ?? 0) }
+            XCTAssertEqual(planned, try cents(expectedBudget.planned), key)
+            var actual: Int64 = 0
+            var overBudgetCount = 0
+            for expectedCategory in expectedBudget.categories {
+                let categoryID = BudgetSpendContract.categoryIdentity(expectedCategory.name)
+                let spent = transactions.compactMap { item in BudgetSpendContract.categoryIdentity(item.category) == categoryID ? item.amountCents : nil }.reduce(0, +)
+                    + billPays.compactMap { item in BudgetSpendContract.categoryIdentity(item.category) == categoryID && item.budgetEffect == .budgetCategory ? item.amountUsdCents + item.feeUsdCents : nil }.reduce(0, +)
+                actual += spent
+                if spent > (Int64(budget.categories.first { BudgetSpendContract.categoryIdentity($0.name) == categoryID }?.budgetCents ?? "0") ?? 0) { overBudgetCount += 1 }
+                XCTAssertEqual(spent, try cents(expectedCategory.spent), "\(key).\(expectedCategory.name)")
+                let remaining = (Int64(budget.categories.first { BudgetSpendContract.categoryIdentity($0.name) == categoryID }?.budgetCents ?? "0") ?? 0) - spent
+                XCTAssertEqual(remaining, try cents(expectedCategory.remaining), "\(key).\(expectedCategory.name)")
+                XCTAssertEqual(remaining < 0, expectedCategory.isOverBudget, "\(key).\(expectedCategory.name)")
+            }
+            XCTAssertEqual(actual, try cents(expectedBudget.actual), key)
+            XCTAssertEqual(planned - actual, try cents(expectedBudget.remaining), key)
+            XCTAssertEqual(total - actual, try cents(expectedBudget.uncategorised), key)
+            XCTAssertEqual(overBudgetCount, expectedBudget.overBudgetCount, key)
 
-        var moneyOut: Int64 = 0
-        for day in Set(fixture.transactions.map(\.date) + fixture.billPays.map(\.date)) {
-            let dayTransactions = try fixture.transactions.filter { $0.date == day }.map {
-                try MoneyOutTodayTransaction(
-                    owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)),
-                    day: day,
-                    amountCents: XCTUnwrap(Int64($0.amountCents)),
-                    category: $0.category,
-                )
+            var byDay: [String: Int64] = [:]
+            for day in Set(txRows.map(\.date) + billRows.map(\.date)) {
+                let dayTransactions = try txRows.filter { $0.date == day }.map { try MoneyOutTodayTransaction(owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)), day: day, amountCents: cents($0.amountCents), category: $0.category) }
+                let dayBillPays = try billRows.filter { $0.date == day }.map { try MoneyOutTodayBillPay(owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)), day: day, principalUsdCents: cents($0.amountUsdCents), feeUsdCents: cents($0.feeUsdCents), budgetEffect: $0.budgetEffect.flatMap(BTCBillPayBudgetEffect.init(rawValue:)) ?? .creditCardPayment) }
+                byDay[day] = try MoneyOutTodayContract.deriveCents(viewer: viewer, day: day, transactions: dayTransactions, billPays: dayBillPays)
             }
-            let dayBillPays = try fixture.billPays.filter { $0.date == day }.map {
-                try MoneyOutTodayBillPay(
-                    owner: XCTUnwrap(FamilyMember(rawValue: $0.owner)),
-                    day: day,
-                    principalUsdCents: XCTUnwrap(Int64($0.amountUsdCents)),
-                    feeUsdCents: XCTUnwrap(Int64($0.feeUsdCents)),
-                    budgetEffect: $0.budgetEffect,
-                )
-            }
-            moneyOut += try MoneyOutTodayContract.deriveCents(
-                viewer: .victor,
-                day: day,
-                transactions: dayTransactions,
-                billPays: dayBillPays,
-            )
+            let expectedByDay = try (resolved.moneyOutByDay ?? [:]).mapValues { try cents($0) }
+            XCTAssertEqual(byDay, expectedByDay, key)
+            XCTAssertEqual(byDay.values.reduce(0, +), try cents(resolved.moneyOutMonthSum ?? "0"), key)
         }
-        XCTAssertEqual(moneyOut, total)
     }
 
     func testOwnerRevisionAggregationDetectsSmallerOwnerAdvanceAndAliasesBalanceDomains() throws {
@@ -176,6 +180,15 @@ final class ConvexRowsTests: XCTestCase {
                 ?? bundle.url(forResource: "over-cap-ledger", withExtension: "json", subdirectory: "fixtures")
         )
         let fixture = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        struct ExpectedRow: Decodable {
+            let rowCount: Int
+            let firstId: String?
+            let lastId: String?
+            let sumCents: String?
+            let sumSats: String?
+        }
+        let expectedData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(fixture["expect"]))
+        let expected = try JSONDecoder().decode([String: [String: ExpectedRow]].self, from: expectedData)
         func rows(_ key: String) throws -> [[String: Any]] { try XCTUnwrap(fixture[key] as? [[String: Any]], key) }
         func int(_ row: [String: Any], _ key: String) -> Int64 { Int64(row[key] as? String ?? "") ?? 0 }
         func month(_ row: [String: Any]) -> String { String((row["date"] as? String ?? "").prefix(7)) }
@@ -186,6 +199,10 @@ final class ConvexRowsTests: XCTestCase {
             ["txId": row["txId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
              "merchant": "Synthetic", "amountCents": wire(int(row, "amountCents")),
              "category": row["category"] ?? "Other", "updatedAtMs": 1]
+        }
+        let incomeRows = try rows("income").map { row -> [String: Any] in
+            ["incomeId": row["incomeId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
+             "amountCents": wire(int(row, "amountCents")), "source": "Synthetic"]
         }
         let buys = try rows("btcBuys").map { row -> [String: Any] in
             ["buyId": row["buyId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
@@ -202,12 +219,18 @@ final class ConvexRowsTests: XCTestCase {
             ["transferId": row["transferId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
              "fromAccountKey": "cold", "toAccountKey": "hot", "sats": wire(int(row, "sats"))]
         }
+        let accountRows = try rows("btcAccounts").map { row -> [String: Any] in
+            ["key": row["key"] ?? "", "owner": row["owner"] ?? "", "label": "Synthetic", "custody": "exchange",
+             "sats": wire(int(row, "sats")), "asOf": "2027-01-01", "schemaVersion": 1]
+        }
         let log = PagedRequestLog()
         let client = pagedFixtureClient([
             "tables:listTransactionsPage": transactions,
+            "tables:listIncomePage": incomeRows,
             "tables:listBtcBuysPage": buys,
             "tables:listBtcBillPaysPage": billPays,
             "tables:listBtcTransfersPage": transfers,
+            "tables:listBtcAccountsPage": accountRows,
         ], log: log)
 
         // One owner through the pager itself: 1,400 Victor rows in six pages.
@@ -226,6 +249,20 @@ final class ConvexRowsTests: XCTestCase {
         let expectedCents = transactionRows.reduce(Int64(0)) { $0 + int($1, "amountCents") }
         XCTAssertEqual(merged.reduce(Decimal(0)) { $0 + $1.amount }, Decimal(expectedCents) / 100)
         XCTAssertTrue(isDateIDDescending(merged.map { ($0.date, $0.id) }))
+        func assertExpected(_ row: ExpectedRow, ids: [String], sum: Int64?, _ label: String) throws {
+            XCTAssertEqual(ids.count, row.rowCount, label)
+            XCTAssertEqual(ids.first, row.firstId, label)
+            XCTAssertEqual(ids.last, row.lastId, label)
+            if let sum {
+                let expectedSum = try XCTUnwrap(Int64(row.sumCents ?? row.sumSats ?? ""), label)
+                XCTAssertEqual(sum, expectedSum, label)
+            }
+        }
+        let victorExpected = try XCTUnwrap(expected["victor"])
+        try assertExpected(try XCTUnwrap(victorExpected["transactions"]), ids: merged.map(\.id), sum: transactionRows.reduce(0) { $0 + int($1, "amountCents") }, "victor.transactions")
+        let incomeResult = try await reader.canonicalIncome(viewer: .victor)
+        let income = try XCTUnwrap(incomeResult.value?.rows)
+        try assertExpected(try XCTUnwrap(victorExpected["income"]), ids: income.map(\.incomeId), sum: income.reduce(0) { $0 + $1.amountCents }, "victor.income")
 
         let child = try await reader.transactions(viewer: .mason)
         XCTAssertEqual(child.count, 700)
@@ -236,14 +273,20 @@ final class ConvexRowsTests: XCTestCase {
         XCTAssertEqual(buyRows.count, 2_010)
         XCTAssertEqual(Set(buyRows.map(\.owner)), [.victor, .mason])
         XCTAssertTrue(isDateIDDescending(buyRows.map { ($0.date, $0.buyId) }))
+        try assertExpected(try XCTUnwrap(victorExpected["btcBuys"]), ids: buyRows.map(\.buyId), sum: buyRows.reduce(0) { $0 + $1.sats }, "victor.btcBuys")
 
         let transferRows = try await reader.btcTransferRows(viewer: .victor, scope: .visible)
         XCTAssertEqual(transferRows.count, 2_001)
         XCTAssertTrue(isDateIDDescending(transferRows.map { ($0.date, $0.transferId) }))
+        try assertExpected(try XCTUnwrap(victorExpected["btcTransfers"]), ids: transferRows.map(\.transferId), sum: transferRows.reduce(0) { $0 + $1.sats }, "victor.btcTransfers")
 
+        let assembledBillPays = try await reader.btcBillPays(viewer: .victor, scope: .netWorth)
         let ledger = try await reader.canonicalBTCBillPayLedger(viewer: .victor, scope: .netWorth)
         XCTAssertEqual(ledger.value?.count, 2_005)
         XCTAssertEqual(ledger.value?.totalUSDCents, billPayRows.reduce(Int64(0)) { $0 + int($1, "amountUsdCents") })
+        try assertExpected(try XCTUnwrap(victorExpected["btcBillPays"]), ids: assembledBillPays.map(\.id), sum: ledger.value?.totalUSDCents, "victor.btcBillPays")
+        let accounts = try await reader.btcAccounts(viewer: .victor, scope: .visible)
+        try assertExpected(try XCTUnwrap(victorExpected["btcAccounts"]), ids: accounts.map(\.key), sum: accounts.reduce(0) { $0 + $1.sats }, "victor.btcAccounts")
     }
 
     func testPagedReaderRejectsAContinuationThatContradictsIsDone() async throws {

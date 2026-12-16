@@ -77,6 +77,11 @@ enum ConvexConfig {
         url.host?.lowercased() == deploymentURL.host && isBareHTTPSOrigin(url)
     }
 
+    static func hasStoredDeviceCredential(baseURL: URL?, deviceID: String, deviceToken: String) -> Bool {
+        guard let baseURL, isHouseholdDeployment(baseURL) else { return false }
+        return !deviceID.isEmpty && !deviceToken.isEmpty
+    }
+
     /// An HTTPS origin on the default port with nothing else in the URL.
     static func isBareHTTPSOrigin(_ url: URL) -> Bool {
         url.scheme == "https" && (url.port == nil || url.port == 443)
@@ -548,7 +553,7 @@ enum AppWritebackConfig {
     /// not silently claim or use a different credential. This local value is a
     /// consistency check only; the server-stored credential profile is authority.
     static var hasStoredCredential: Bool {
-        baseURL != nil && !deviceID.isEmpty && hasDeviceToken
+        ConvexConfig.hasStoredDeviceCredential(baseURL: baseURL, deviceID: deviceID, deviceToken: deviceToken)
     }
 
     static var isConfigured: Bool {
@@ -1585,6 +1590,10 @@ enum ConvexError: LocalizedError {
         structuredCode == "READ_TOKEN_INVALID"
     }
 
+    var isConfigMissing: Bool {
+        structuredCode == "CONFIG_MISSING"
+    }
+
 }
 
 /// Strictly converts Convex's tagged int64 wire values into Swift `Int64` values.
@@ -2228,6 +2237,7 @@ final class ConvexClient: Sendable {
                     deviceToken: AppWritebackConfig.deviceToken,
                     boundProfile: AppWritebackConfig.boundProfile,
                     readToken: ConvexConfig.readToken,
+                    baseURL: AppWritebackConfig.baseURL,
                 )
                 : Self.authenticatedArguments(
                     endpoint: endpoint,
@@ -2342,9 +2352,11 @@ final class ConvexClient: Sendable {
         deviceToken: String,
         boundProfile: FamilyMember?,
         readToken: String,
+        baseURL: URL? = nil,
     ) -> [String: Any] {
         var result = args
-        let hasBoundDevice = boundProfile != nil && !deviceID.isEmpty && !deviceToken.isEmpty
+        let hasBoundDevice = boundProfile != nil
+            && ConvexConfig.hasStoredDeviceCredential(baseURL: baseURL, deviceID: deviceID, deviceToken: deviceToken)
         if hasBoundDevice {
             result["deviceId"] = deviceID
             result["deviceToken"] = deviceToken

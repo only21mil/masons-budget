@@ -347,7 +347,7 @@ function transaction(value: unknown, viewer: VogelVaultMember): VogelVaultTransa
   ) {
     throw new InvalidValue()
   }
-  const spendAmount = category === "Income"
+  const spendAmount = category.trim().toLowerCase() === "income"
     ? 0n
     : amountCents
   const displaySpendAmount = spendAmount < 0n ? -spendAmount : spendAmount
@@ -1270,7 +1270,7 @@ function convexErrorKind(envelope: Record<string, unknown>): ConvexErrorKind {
   const code = structuredErrorCode(errorData)
   if (code === "READ_TOKEN_INVALID" || code === "DEVICE_UNAUTHORIZED") return "unauthorized"
   if (code === "FUNCTION_NOT_FOUND") return "function-not-found"
-  if (code !== null) return "invalid"
+  if (code !== null && code !== "") return "invalid"
   const text = [
     typeof errorData === "string" ? errorData : "",
     typeof errorMessage === "string" ? errorMessage : "",
@@ -1278,7 +1278,7 @@ function convexErrorKind(envelope: Record<string, unknown>): ConvexErrorKind {
   if (/(?:could not|cannot) find(?:\s+public)?\s+function/i.test(text) || /function(?:\s+[^\s]+)*\s+(?:not found|does not exist)|unknown function/i.test(text)) {
     return "function-not-found"
   }
-  if (typeof text === "string" && /unauthorized/i.test(text)) return "unauthorized"
+  if (/Unauthorized: invalid (?:read|sync) token/i.test(text)) return "unauthorized"
   return "invalid"
 }
 
@@ -1336,15 +1336,17 @@ function pagedSuccess(request: PagedRequest, rows: PagedRow[]): VogelVaultRowRes
     : rows
   filtered.sort((left, right) => comparePagedRows(request.kind, left, right))
   const requestedLimit = "limit" in request ? request.limit : undefined
+  // A limit-bounded read is a truncated prefix, never a complete set.
+  const complete = requestedLimit === undefined
   const limited = requestedLimit === undefined ? filtered : filtered.slice(0, requestedLimit)
   switch (request.kind) {
-    case "transactions": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTransactionRow[], complete: true }
-    case "income": return { status: "ok", kind: request.kind, rows: limited as VogelVaultIncomeRow[], complete: true }
-    case "todos": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTodoRow[], complete: true }
-    case "btcBuys": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBuyRow[], complete: true }
-    case "btcBillPays": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBillPayRow[], complete: true }
-    case "btcTransfers": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcTransferRow[], complete: true }
-    case "btcAccounts": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcAccountRow[], complete: true }
+    case "transactions": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTransactionRow[], complete }
+    case "income": return { status: "ok", kind: request.kind, rows: limited as VogelVaultIncomeRow[], complete }
+    case "todos": return { status: "ok", kind: request.kind, rows: limited as VogelVaultTodoRow[], complete }
+    case "btcBuys": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBuyRow[], complete }
+    case "btcBillPays": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcBillPayRow[], complete }
+    case "btcTransfers": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcTransferRow[], complete }
+    case "btcAccounts": return { status: "ok", kind: request.kind, rows: limited as VogelVaultBtcAccountRow[], complete }
   }
 }
 

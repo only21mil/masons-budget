@@ -159,6 +159,7 @@ final class TaskUndoStore: ObservableObject {
 
     private init() {}
 
+    /// Test seam for clearing a delete fence after an isolated callback check.
     func clearDeleteInFlight(_ id: String) {
         inFlightDeleteTokens.removeValue(forKey: id)
     }
@@ -184,6 +185,9 @@ final class TaskUndoStore: ObservableObject {
                     } else if !result.isRetryable {
                         self.finishDeleteFailure(snapshot, token: deleteToken, in: modelContext)
                     }
+                },
+                onDismiss: {
+                    self.finishDeleteSuccess(id: snapshot.id, token: deleteToken)
                 },
             )
         }
@@ -248,7 +252,7 @@ final class TaskUndoStore: ObservableObject {
         }
     }
 
-    /// Test seam for starting delete tracking with a known snapshot.
+    /// Production and test seam for starting delete tracking with a known snapshot.
     @discardableResult
     func beginDeleteTracking(_ snapshot: DeletedTodoSnapshot) -> UInt64 {
         let token = beginDeleteToken(for: snapshot.id)

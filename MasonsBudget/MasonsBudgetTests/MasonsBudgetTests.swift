@@ -511,6 +511,10 @@ final class MasonsBudgetTests: XCTestCase {
             .failed(.credentialStorage),
         )
         XCTAssertEqual(ConvexWriteResult.classify(URLError(.timedOut)), .failed(.transport))
+        XCTAssertEqual(
+            ConvexWriteResult.classify(ExactMoneyError.negative(field: "bitcoinBuy.feeUsdCents")),
+            .failed(.invalidAmount(field: "bitcoinBuy.feeUsdCents")),
+        )
         XCTAssertEqual(ConvexWriteResult.classify(CancellationError()), .failed(.cancelled))
     }
 
@@ -530,6 +534,20 @@ final class MasonsBudgetTests: XCTestCase {
         XCTAssertFalse(ConvexWriteResult.failed(.http(status: 400)).isRetryable)
         XCTAssertTrue(ConvexWriteResult.failed(.http(status: 429)).isRetryable)
         XCTAssertTrue(ConvexWriteResult.failed(.http(status: 503)).isRetryable)
+    }
+
+    func testTransactionSpendExclusionsUseTrimmedBudgetContractCategories() {
+        let income = Transaction(id: "income", date: .now, merchant: "Payroll", amount: 100, category: " income ", createdBy: "test")
+        let cardPayment = Transaction(id: "card", date: .now, merchant: "Card", amount: 100, category: "Credit Card Payment", createdBy: "test")
+        let spend = Transaction(id: "spend", date: .now, merchant: "Grocer", amount: 100, category: " groceries ", createdBy: "test")
+        XCTAssertFalse(income.isSpend)
+        XCTAssertFalse(cardPayment.isSpend)
+        XCTAssertTrue(spend.isSpend)
+    }
+
+    func testBudgetOtherRowAmountClosesMonthSpentTotal() {
+        XCTAssertEqual(BudgetView.uncategorisedSpend(monthSpent: 183.45, categorySpends: [113.45, 30]), 40)
+        XCTAssertNotEqual(BudgetView.uncategorisedSpend(monthSpent: 0, categorySpends: []), 1)
     }
 
     @MainActor

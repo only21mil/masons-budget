@@ -524,7 +524,7 @@ final class ConvexSyncService {
             guard !Task.isCancelled, selectedMember == member else { return false }
             if !sameMember { metadataStore.removeObject(forKey: Self.dataVersionsKey) }
             metadataStore.set(member.rawValue, forKey: Self.versionsMemberKey)
-            Self.recordFailure("Could not check for updates", at: now, to: metadataStore)
+            Self.recordFailure("Updates: \(Self.syncDiagnostic(error))", at: now, to: metadataStore)
             return false
         }
     }
@@ -569,6 +569,7 @@ final class ConvexSyncService {
             default: break
             }
             if convex.isReadTokenInvalid { return "READ_TOKEN_INVALID" }
+            if convex.isConfigMissing { return "CONFIG_MISSING" }
         }
         return "UNAVAILABLE"
     }

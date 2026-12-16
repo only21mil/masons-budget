@@ -418,11 +418,15 @@ export function parseSnapshotEnvelope(
       }
     })()
     const message = errorData ?? fields["errorMessage"]
-    if (
-      structuredCode === "READ_TOKEN_INVALID" ||
-      structuredCode === "DEVICE_UNAUTHORIZED" ||
-      (typeof message === "string" && /unauthorized/i.test(message))
-    ) {
+    // A structured code is authoritative: only the two credential-invalid
+    // codes are `unauthorized`; any other code (VALIDATION_FAILED,
+    // CONFIG_MISSING, ...) never invalidates credentials, whatever its text
+    // says. The legacy string match applies only with no structured code.
+    if (structuredCode !== null && structuredCode !== "") {
+      if (structuredCode === "READ_TOKEN_INVALID" || structuredCode === "DEVICE_UNAUTHORIZED") {
+        return { status: "unauthorized" }
+      }
+    } else if (typeof message === "string" && /Unauthorized: invalid (?:read|sync) token/i.test(message)) {
       return { status: "unauthorized" }
     }
     return { status: "unavailable", reason: "The deployment refused the query." }

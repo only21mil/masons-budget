@@ -5,6 +5,7 @@ import com.sats21m.vogelvault.data.ConvexFailure
 import com.sats21m.vogelvault.data.BtcBillPayRow
 import com.sats21m.vogelvault.data.BtcBalanceDocumentRow
 import com.sats21m.vogelvault.data.BtcSnapshotMetadataRow
+import com.sats21m.vogelvault.data.BudgetDocumentRow
 import com.sats21m.vogelvault.data.BudgetDocumentSnapshot
 import com.sats21m.vogelvault.data.BudgetQueryScope
 import com.sats21m.vogelvault.data.ConvexConfig
@@ -16,8 +17,11 @@ import com.sats21m.vogelvault.data.RowReadModelLoader
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
 import com.sats21m.vogelvault.domain.BtcAccount
+import com.sats21m.vogelvault.domain.BtcBalance
+import com.sats21m.vogelvault.domain.BtcBillPay
 import com.sats21m.vogelvault.domain.BtcTransfer
 import com.sats21m.vogelvault.domain.BtcBuy
+import com.sats21m.vogelvault.domain.Budget
 import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.FiatValuation
@@ -26,6 +30,9 @@ import com.sats21m.vogelvault.domain.ReadModel
 import com.sats21m.vogelvault.domain.Slice
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
+import com.sats21m.vogelvault.domain.IncomeEntry
+import com.sats21m.vogelvault.domain.BudgetCategory
+import com.sats21m.vogelvault.domain.BudgetIncome
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 import kotlin.coroutines.cancellation.CancellationException
@@ -68,14 +75,27 @@ private class CacheBatch {
     var todos: List<TodoCacheRow>? = null
     var btcBuys: List<BtcBuyCacheRow>? = null
     var btcAccounts: List<BtcAccountCacheRow>? = null
+    var budget: BudgetCacheRow? = null
+    var income: List<IncomeCacheRow>? = null
+    var btcBillPays: List<BtcBillPayCacheRow>? = null
+    var btcTransfers: List<BtcTransferCacheRow>? = null
+    var btcBalance: BtcBalanceCacheRow? = null
     var completeTransactions = false
     var completeTodos = false
     var completeBtcBuys = false
     var completeBtcAccounts = false
+    var completeBudget = false
+    var completeIncome = false
+    var completeBtcBillPays = false
+    var completeBtcTransfers = false
+    var completeBtcBalance = false
 
     fun complete(): Boolean =
         completeTransactions && completeTodos && completeBtcBuys && completeBtcAccounts &&
-            transactions != null && todos != null && btcBuys != null && btcAccounts != null
+            completeBudget && completeIncome && completeBtcBillPays && completeBtcTransfers &&
+            completeBtcBalance && transactions != null && todos != null && btcBuys != null &&
+            btcAccounts != null && budget != null && income != null && btcBillPays != null &&
+            btcTransfers != null && btcBalance != null
 }
 
 /**
@@ -127,6 +147,11 @@ class CachedRowDataSource(
         val todosKey = CacheQueryKeys.todos(viewer.key)
         val btcBuysKey = CacheQueryKeys.btcBuys(viewer.key, RowVisibilityScope.VISIBLE.cacheKey)
         val btcAccountsKey = CacheQueryKeys.btcAccounts(viewer.key, RowVisibilityScope.VISIBLE.cacheKey)
+        val budgetKey = CacheQueryKeys.budget(viewer.key, BudgetQueryScope.NET_WORTH.wireValue)
+        val incomeKey = CacheQueryKeys.income(viewer.key)
+        val btcBillPaysKey = CacheQueryKeys.btcBillPays(viewer.key, RowVisibilityScope.VISIBLE.cacheKey)
+        val btcTransfersKey = CacheQueryKeys.btcTransfers(viewer.key, RowVisibilityScope.VISIBLE.cacheKey)
+        val btcBalanceKey = CacheQueryKeys.btcBalance(viewer.key, RowVisibilityScope.NET_WORTH.cacheKey)
 
         val transactions =
             combine(
@@ -150,30 +175,70 @@ class CachedRowDataSource(
             ) { rows, snapshot ->
                 cachedSlice(rows.map { it.toDomain() }, snapshot, "Convex rows · bitcoin accounts")
             }
+        val budget = combine(dao.observeBudget(budgetKey), dao.observeSnapshotState(budgetKey)) { row, snapshot ->
+            cachedValue(CachePayloadCodec.decodeBudget(row?.payload), snapshot, "Convex rows · budget")
+        }
+        val income = combine(dao.observeIncome(incomeKey), dao.observeSnapshotState(incomeKey)) { rows, snapshot ->
+            cachedSlice(rows.mapNotNull { CachePayloadCodec.decodeIncome(it.payload) }, snapshot, "Convex rows · income")
+        }
+        val btcBillPays = combine(dao.observeBtcBillPays(btcBillPaysKey), dao.observeSnapshotState(btcBillPaysKey)) { rows, snapshot ->
+            cachedSlice(rows.mapNotNull { CachePayloadCodec.decodeBillPay(it.payload) }, snapshot, "Convex rows · bitcoin bill pays")
+        }
+        val btcTransfers = combine(dao.observeBtcTransfers(btcTransfersKey), dao.observeSnapshotState(btcTransfersKey)) { rows, snapshot ->
+            cachedSlice(rows.mapNotNull { CachePayloadCodec.decodeTransfer(it.payload) }, snapshot, "Convex rows · bitcoin transfers")
+        }
+        val btcBalance = combine(dao.observeBtcBalance(btcBalanceKey), dao.observeSnapshotState(btcBalanceKey)) { row, snapshot ->
+            cachedValue(CachePayloadCodec.decodeBalance(row?.payload), snapshot, "Convex rows · bitcoin balance")
+        }
 
         val epochs = credentialEpochState ?: MutableStateFlow(credentialEpoch())
         return epochs.flatMapLatest { epoch ->
             val generation = dao.observeLatestGeneration(viewer.key, epoch)
-            combine(transactions, todos, btcBuys, btcAccounts, generation) { tx, task, buys, accounts, committed ->
+            @Suppress("UNCHECKED_CAST")
+            val slices: List<Flow<Any?>> = listOf(
+                transactions, todos, btcBuys, btcAccounts, budget, income,
+                btcBillPays, btcTransfers, btcBalance, generation,
+            ).map { it as Flow<Any?> }
+            combine(slices) { values ->
+            val tx = values[0] as CachedSlice<Transaction>
+            val task = values[1] as CachedSlice<TodoItem>
+            val buys = values[2] as CachedSlice<BtcBuy>
+            val accounts = values[3] as CachedSlice<BtcAccount>
+            val budgetSlice = values[4] as CachedValue<Budget?>
+            val incomeSlice = values[5] as CachedSlice<IncomeEntry>
+            val billPaySlice = values[6] as CachedSlice<BtcBillPay>
+            val transferSlice = values[7] as CachedSlice<BtcTransfer>
+            val balanceSlice = values[8] as CachedValue<BtcBalance?>
+            val committed = values[9] as CacheGeneration?
             if (committed == null) {
                 return@combine CachedReadModel(
                     data = unavailableReadModel(NO_GENERATION),
                     staleAuthorization = false,
                 )
             }
-            val slices = listOf(tx, task, buys, accounts)
+            val trustSlices = listOf(tx, task, buys, accounts, budgetSlice, incomeSlice, billPaySlice, transferSlice, balanceSlice)
+            val staleAuthorization = trustSlices.any {
+                when (it) {
+                    is CachedSlice<*> -> it.unauthorized
+                    is CachedValue<*> -> it.unauthorized
+                    else -> false
+                }
+            }
             CachedReadModel(
                 data =
                     ReadModel(
                         transactions = tx.slice,
-                        budget = Slice(Freshness.EMPTY, null, null, "Convex rows · budget not cached"),
+                        budget = budgetSlice.slice,
                         btcAccounts = accounts.slice,
                         btcBuys = buys.slice,
                         todos = task.slice,
-                        // Snapshot metadata/price is outside the Room cache landed in #58.
                         btcPriceCents = 0L,
+                        income = incomeSlice.slice,
+                        btcBalance = balanceSlice.slice,
+                        btcBillPays = billPaySlice.slice,
+                        btcTransfers = transferSlice.slice,
                     ),
-                staleAuthorization = slices.any { it.unauthorized },
+                staleAuthorization = staleAuthorization,
             )
             }
         }
@@ -208,6 +273,11 @@ class CachedRowDataSource(
                         todos = requireNotNull(attempt.batch.todos),
                         btcBuys = requireNotNull(attempt.batch.btcBuys),
                         btcAccounts = requireNotNull(attempt.batch.btcAccounts),
+                        budget = requireNotNull(attempt.batch.budget),
+                        income = requireNotNull(attempt.batch.income),
+                        btcBillPays = requireNotNull(attempt.batch.btcBillPays),
+                        btcTransfers = requireNotNull(attempt.batch.btcTransfers),
+                        btcBalance = requireNotNull(attempt.batch.btcBalance),
                     )
                 }
             } catch (cancellation: CancellationException) {
@@ -266,11 +336,7 @@ class CachedRowDataSource(
 
 private fun ReadModel.isCompleteCacheGeneration(): Boolean =
     listOf(
-        // Only these projections are persisted by VaultCacheDao. Budget,
-        // income, balance, bill-pay, and transfer reads remain live-only, so
-        // their disabled/error state must not prevent publishing a complete
-        // Room generation for the cacheable ledger rows.
-        transactions, btcAccounts, btcBuys, todos,
+        transactions, budget, income, todos, btcBuys, btcAccounts, btcBillPays, btcTransfers, btcBalance,
     ).all { it.status == Freshness.LIVE || it.status == Freshness.EMPTY }
 
 private const val NO_GENERATION = "unavailable"
@@ -393,8 +459,21 @@ private class CachingRowQueryRepository(
         viewer: FamilyMember,
         month: String?,
         limit: Int?,
-    ): ConvexResult<RowSnapshot<IncomeRow>> =
-        reportUnauthorized(remote.listIncome(viewer, month, limit))
+    ): ConvexResult<RowSnapshot<IncomeRow>> {
+        val result = remote.listIncome(viewer, month, limit)
+        when (result) {
+            is ConvexResult.Ok -> {
+                batch.income = result.value.rows.map { IncomeCacheRow(it.toDomain(), clock()) }
+                batch.completeIncome = result.value.complete
+            }
+            ConvexResult.Unauthorized -> markUnauthorized(CacheQueryKeys.income(viewer.key))
+            is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
+                onReadTokenInvalid(); markUnauthorizedSafely(CacheQueryKeys.income(viewer.key))
+            }
+            else -> Unit
+        }
+        return result
+    }
 
     override suspend fun listBtcBuys(
         viewer: FamilyMember,
@@ -479,22 +558,61 @@ private class CachingRowQueryRepository(
 
     override suspend fun listBtcTransfers(
         viewer: FamilyMember, scope: RowVisibilityScope, month: String?, limit: Int?,
-    ): ConvexResult<RowSnapshot<BtcTransfer>> =
-        reportUnauthorized(remote.listBtcTransfers(viewer, scope, month, limit))
+    ): ConvexResult<RowSnapshot<BtcTransfer>> {
+        val result = remote.listBtcTransfers(viewer, scope, month, limit)
+        when (result) {
+            is ConvexResult.Ok -> {
+                batch.btcTransfers = result.value.rows.map { BtcTransferCacheRow(it, clock()) }
+                batch.completeBtcTransfers = result.value.complete
+            }
+            ConvexResult.Unauthorized -> markUnauthorized(CacheQueryKeys.btcTransfers(viewer.key, scope.cacheKey))
+            is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
+                onReadTokenInvalid(); markUnauthorizedSafely(CacheQueryKeys.btcTransfers(viewer.key, scope.cacheKey))
+            }
+            else -> Unit
+        }
+        return result
+    }
 
     override suspend fun listBtcBillPays(
         viewer: FamilyMember,
         scope: RowVisibilityScope,
         month: String?,
         limit: Int?,
-    ): ConvexResult<RowSnapshot<BtcBillPayRow>> =
-        reportUnauthorized(remote.listBtcBillPays(viewer, scope, month, limit))
+    ): ConvexResult<RowSnapshot<BtcBillPayRow>> {
+        val result = remote.listBtcBillPays(viewer, scope, month, limit)
+        when (result) {
+            is ConvexResult.Ok -> {
+                batch.btcBillPays = result.value.rows.map { BtcBillPayCacheRow(it.toDomain(), clock()) }
+                batch.completeBtcBillPays = result.value.complete
+            }
+            ConvexResult.Unauthorized -> markUnauthorized(CacheQueryKeys.btcBillPays(viewer.key, scope.cacheKey))
+            is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
+                onReadTokenInvalid(); markUnauthorizedSafely(CacheQueryKeys.btcBillPays(viewer.key, scope.cacheKey))
+            }
+            else -> Unit
+        }
+        return result
+    }
 
     override suspend fun getBudgetDocument(
         viewer: FamilyMember,
         scope: BudgetQueryScope,
-    ): ConvexResult<BudgetDocumentSnapshot> =
-        reportUnauthorized(remote.getBudgetDocument(viewer, scope))
+    ): ConvexResult<BudgetDocumentSnapshot> {
+        val result = remote.getBudgetDocument(viewer, scope)
+        when (result) {
+            is ConvexResult.Ok -> {
+                batch.budget = BudgetCacheRow(result.value.document?.toDomain(), clock())
+                batch.completeBudget = result.value.complete
+            }
+            ConvexResult.Unauthorized -> markUnauthorized(CacheQueryKeys.budget(viewer.key, scope.wireValue))
+            is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
+                onReadTokenInvalid(); markUnauthorizedSafely(CacheQueryKeys.budget(viewer.key, scope.wireValue))
+            }
+            else -> Unit
+        }
+        return result
+    }
 
     override suspend fun getBtcSnapshotMetadata(
         viewer: FamilyMember,
@@ -505,8 +623,22 @@ private class CachingRowQueryRepository(
     override suspend fun listBtcBalanceDocuments(
         viewer: FamilyMember,
         scope: RowVisibilityScope,
-    ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> =
-        reportUnauthorized(remote.listBtcBalanceDocuments(viewer, scope))
+    ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> {
+        val result = remote.listBtcBalanceDocuments(viewer, scope)
+        when (result) {
+            is ConvexResult.Ok -> {
+                val value = result.value.rows.singleOrNull()?.toDomain()
+                batch.btcBalance = BtcBalanceCacheRow(value, clock())
+                batch.completeBtcBalance = result.value.complete && result.value.rows.size <= 1
+            }
+            ConvexResult.Unauthorized -> markUnauthorized(CacheQueryKeys.btcBalance(viewer.key, scope.cacheKey))
+            is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
+                onReadTokenInvalid(); markUnauthorizedSafely(CacheQueryKeys.btcBalance(viewer.key, scope.cacheKey))
+            }
+            else -> Unit
+        }
+        return result
+    }
 
     private suspend fun markUnauthorized(queryKey: String) {
         onUnauthorized()
@@ -541,12 +673,82 @@ private val RowVisibilityScope.cacheKey: String
             RowVisibilityScope.NET_WORTH -> "netWorth"
         }
 
-private fun RowSnapshot<*>.expectedCount(): Long? = if (complete) rows.size.toLong() else null
+private fun IncomeRow.toDomain() = IncomeEntry(
+    id = id, date = date, month = month, amountCents = amountCents,
+    sourceName = source, note = note, owner = owner,
+)
+
+private fun BtcBillPayRow.toDomain() = BtcBillPay(
+    id = id, date = date, merchant = merchant, category = category,
+    budgetEffect = budgetEffect, amountUsdCents = amountUsdCents,
+    btcSpentSats = btcSpentSats, btcPriceCents = btcPriceCents,
+    feeUsdCents = feeUsdCents, platform = platform, note = note,
+    reference = reference, owner = owner, updatedAtMs = updatedAtMs,
+)
+
+private fun BudgetDocumentRow.toDomain(): Budget? {
+    val canonicalMonth = month.takeIf { it.matches(Regex("^\\d{4}-(0[1-9]|1[0-2])$")) }
+        ?: return null
+    return Budget(
+        month = canonicalMonth,
+        categories = categories.map { BudgetCategory(it.name, it.budgetCents, 0L, it.icon) },
+        income = income?.let {
+            BudgetIncome(
+                weeklyGrossCents = it.weeklyGrossCents,
+                monthlyGrossCents = it.monthlyGrossCents,
+                mtdIncomeCents = it.mtdIncomeCents,
+                ytdIncomeCents = it.ytdIncomeCents,
+                payFrequency = it.payFrequency,
+            )
+        },
+        strategyNote = strategyNote,
+        owner = owner,
+        updatedAtMs = updatedAtMs,
+    )
+}
+
+private fun BtcBalanceDocumentRow.toDomain() = BtcBalance(
+    owner = owner,
+    asOf = asOf,
+    accounts = accounts.map {
+        BtcAccount(
+            key = it.key, label = it.label, custody = it.custody,
+            sats = it.sats, fiatCents = it.fiatCents, owner = owner,
+            fiatValuation = it.fiatValuation,
+        )
+    },
+    totalSats = totals.sats,
+    fiatCents = totals.fiatCents,
+    exchangeSats = totals.exchangeSats,
+    selfCustodySats = totals.selfCustodySats,
+    fiatValuation = totals.fiatValuation,
+    balanceConfidence = balanceConfidence,
+    updatedAtMs = updatedAtMs,
+)
 
 private data class CachedSlice<T>(
     val slice: Slice<List<T>>,
     val unauthorized: Boolean,
 )
+
+private data class CachedValue<T>(
+    val slice: Slice<T>,
+    val unauthorized: Boolean,
+)
+
+private fun <T> cachedValue(value: T, snapshot: QuerySnapshotEntity?, source: String): CachedValue<T> {
+    val unauthorized = snapshot?.authorization == SnapshotAuthorization.UNAUTHORIZED ||
+        snapshot?.freshness == SnapshotFreshness.STALE_AUTH
+    val freshness = when {
+        snapshot == null -> Freshness.EMPTY
+        value == null -> Freshness.EMPTY
+        else -> Freshness.STALE
+    }
+    return CachedValue(
+        slice = Slice(freshness, value, snapshot?.activatedAtMs, "$source · cached"),
+        unauthorized = unauthorized,
+    )
+}
 
 private fun <T> cachedSlice(
     rows: List<T>,

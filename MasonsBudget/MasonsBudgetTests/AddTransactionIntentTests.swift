@@ -2,6 +2,11 @@ import Foundation
 import XCTest
 
 final class AddTransactionIntentTests: XCTestCase {
+    func testBTCBuyFeeRejectsNegativeAndMalformedInput() {
+        XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: "-0.01"))
+        XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: "not-a-fee"))
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: "1.25"), 125)
+    }
     func testDefaultsShareAdultsButIsolateChildrenAndPaymentMethods() throws {
         let suite = "entry-default-tests.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))

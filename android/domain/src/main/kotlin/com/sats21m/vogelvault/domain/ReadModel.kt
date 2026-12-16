@@ -516,9 +516,6 @@ fun spendContribution(
     null
 }
 
-fun totalSpend(actualCents: Long, uncategorisedCents: Long): Long =
-    Math.addExact(actualCents, uncategorisedCents)
-
 /**
  * Derive a month's spend for [budget] from [transactions].
  *

@@ -34,4 +34,3 @@ export const invariantNoLegacyPairingProofs = internalQuery({
   returns: v.float64(),
   handler: async (ctx) => (await ctx.db.query("mobilePairings").collect()).filter((row) => row.proofHash !== undefined).length,
 });
-

@@ -107,19 +107,31 @@ internal class ConvexDeviceMutationClient(
     }
 
     private fun parse(response: HttpTextResponse): ConvexResult<ConvexValue> {
-        if (response.code == 401 || response.code == 403) return ConvexResult.Unauthorized
-        if (response.code != HTTP_OK) return ConvexResult.Failed("http ${response.code}")
+        // A bare status has no proof that the paired device credential was
+        // rejected. Only the structured DEVICE_UNAUTHORIZED envelope below
+        // may trigger credential recovery.
+        if (response.code != HTTP_OK && response.code != 401 && response.code != 403) {
+            return ConvexResult.Failed(ConvexFailure.Http(response.code))
+        }
         val envelope = try {
             JSON.parseToJsonElement(response.body) as? JsonObject
         } catch (error: SerializationException) {
             null
-        } ?: return ConvexResult.Failed("malformed response envelope")
+        } ?: return if (response.code == 401 || response.code == 403) {
+            ConvexResult.Failed(ConvexFailure.Http(response.code))
+        } else {
+            ConvexResult.Failed(ConvexFailure.MalformedResponse)
+        }
 
         return when (envelope.string("status")) {
-            "success" -> envelope["value"]
-                ?.takeUnless { it is JsonNull }
-                ?.let { ConvexResult.Ok(ConvexValue(it, response.body)) }
-                ?: ConvexResult.Missing
+            "success" -> if (response.code != HTTP_OK) {
+                ConvexResult.Failed(ConvexFailure.Http(response.code))
+            } else {
+                envelope["value"]
+                    ?.takeUnless { it is JsonNull }
+                    ?.let { ConvexResult.Ok(ConvexValue(it, response.body)) }
+                    ?: ConvexResult.Missing
+            }
             "error" -> classifyDeviceError(envelope["errorData"])
             else -> ConvexResult.Failed("unrecognised response envelope")
         }

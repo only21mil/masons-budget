@@ -730,7 +730,7 @@ internal fun AddTransactionSheet(
                     }
                 },
                 enabled = !saving && if (detailsStep) {
-                    writeUnavailableReason == null
+                    writeControlEnabled(writeUnavailableReason == null, LocalOffTailnetWrites.current)
                 } else {
                     quickAddAmountError(amount, inputUnit) == null
                 },

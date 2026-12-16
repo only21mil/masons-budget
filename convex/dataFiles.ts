@@ -57,7 +57,11 @@ declare const process: { env: Record<string, string | undefined> };
 //
 // Cutover is complete (2026-07-26). ALLOW_TOKENLESS_{READ,SYNC} must stay ABSENT
 // in production. Rollback is a FUNCTION REDEPLOY of the last known-good bundle,
-// never re-setting a hatch. Token rotation uses CONVEX_*_TOKEN_NEXT (dual
+// never re-setting a hatch. Once pairing backfill or an Android v2 bootstrap
+// exists, the pre-Wave-0 schema cannot validate. Rollback keeps the additive
+// Wave 0 schema or fix-forwards. After an older rollback writer, run
+// `npx convex run revisions:bumpAllDomains '{}'` before Wave 0 clients resume.
+// Token rotation uses CONVEX_*_TOKEN_NEXT (dual
 // acceptance), never a tokenless window. docs/convex-read-auth-cutover.md is
 // authoritative; scripts/vv-deploy-preflight.mjs fails if a hatch is present.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -145,7 +149,7 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." });
+    throw new ConvexError({ code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." });
   }
   const matchesCurrent = expected !== undefined && token !== undefined
     ? timingSafeEqualStrings(token, expected)
@@ -628,10 +632,6 @@ export const claimAndroidReadBootstrap = mutation({
       };
     }
     if (deviceId !== undefined || deviceToken !== undefined) {
-      androidReadBootstrapFailure("VALIDATION_FAILED");
-    }
-
-    if (bootstrap.contract === 2) {
       androidReadBootstrapFailure("VALIDATION_FAILED");
     }
 

@@ -125,6 +125,7 @@ internal fun AddTaskSheet(
     onSaved: (String) -> Unit,
     onWriteSucceeded: () -> Unit,
     onCredentialRejected: () -> String?,
+    isOffTailnet: Boolean = LocalOffTailnetWrites.current,
 ) {
     val application = LocalContext.current.applicationContext as? VaultApplication
     val gateway = remember(application) { application?.todoMutationGateway }
@@ -164,6 +165,7 @@ internal fun AddTaskSheet(
     LedgerSheet(
         title = stringResource(R.string.tasks_add_title),
         onDismissRequest = { if (!saving) onDismiss() },
+        isOffTailnet = isOffTailnet,
         actions = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -240,7 +242,7 @@ internal fun AddTaskSheet(
                             }
                         }
                     },
-                    enabled = !saving && !credentialRejected,
+                    enabled = writeControlEnabled(!saving && !credentialRejected, isOffTailnet),
                     modifier = Modifier.weight(1f),
                 )
             }

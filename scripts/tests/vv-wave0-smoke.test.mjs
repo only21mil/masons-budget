@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { APPROVED_CONVEX_ORIGIN } from "../vv-deploy-preflight.mjs";
@@ -28,6 +32,16 @@ test("smoke refuses every origin except the approved MBP origin", () => {
   assert.throws(() => assertSmokeOrigin("https://framework-desktop.tail69757d.ts.net"), /Smoke checks require/);
 });
 
+test("a symlinked smoke entrypoint does not silently skip execution", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "vv-smoke-link-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const link = path.join(root, "smoke.mjs");
+  await symlink(path.resolve(import.meta.dirname, "../vv-wave0-smoke.mjs"), link);
+  const result = spawnSync(process.execPath, [link], { encoding: "utf8", env: { ...process.env } });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FAIL:/);
+});
+
 test("offline smoke runs only real read probes and emits no row content", async () => {
   const requests = [];
   const checks = await runSmoke({
@@ -35,7 +49,7 @@ test("offline smoke runs only real read probes and emits no row content", async 
     readToken: "synthetic-read-token",
     fetchImpl: fakeFetch(requests),
   });
-  assert.deepEqual(checks, ["A1", "A2", "A3"]);
+  assert.deepEqual(checks, ["A1", "dataFiles:list", "tables:getOwnerRevisions", "marketQuotes:getSnapshot"]);
   assert.equal(requests.length, 4);
   assert.ok(requests.every(({ init }) => init.redirect === "error" || init.body === undefined));
   assert.ok(requests.filter(({ url }) => url.includes("/api/query")).every(({ init }) => !String(init.body).includes("synthetic-row")));
@@ -63,7 +77,7 @@ test("A16 is opt-in and performs a synthetic create then immediate delete", asyn
       return response({});
     },
   });
-  assert.deepEqual(checks, ["A1", "A2", "A3", "A16"]);
+  assert.deepEqual(checks, ["A1", "dataFiles:list", "tables:getOwnerRevisions", "marketQuotes:getSnapshot", "A16"]);
   const paths = requests.filter(({ url }) => url.includes("/api/")).map(({ init }) => JSON.parse(init.body).path);
   assert.deepEqual(paths, ["dataFiles:list", "tables:getOwnerRevisions", "marketQuotes:getSnapshot", "tables:getOwnerRevisions", "tables:upsertTodoFromDevice", "tables:getOwnerRevisions", "tables:deleteTodoFromDevice", "tables:getOwnerRevisions"]);
   const deleteBody = JSON.parse(requests.find(({ init }) => init?.body && JSON.parse(init.body).path === "tables:deleteTodoFromDevice").init.body);
@@ -221,4 +235,3 @@ test("A16 reports a cleanup failure when the create half passed", async () => {
     /A16 delete did not advance todos revision by one \(expected 12\)/,
   );
 });
-

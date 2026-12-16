@@ -172,6 +172,29 @@ describe("Linux paged row transport", () => {
     expect(todoRead.calls.filter((call) => call.path === "tables:listTodosPage")).not.toHaveLength(0)
   })
 
+  it("marks limit-bounded paged reads incomplete with the exact truncated count, and unbounded reads complete", async () => {
+    const rows = Array.from({ length: 12 }, (_, index) => transaction("mason", index))
+    const bounded = await repositoryForPages(() => rows).repository.query({ kind: "transactions", limit: 5 }, "mason")
+    expect(bounded.status).toBe("ok")
+    if (bounded.status !== "ok" || bounded.kind !== "transactions") throw new Error("bounded read failed")
+    expect(bounded.rows).toHaveLength(5)
+    expect(bounded.complete).toBe(false)
+
+    const unbounded = await repositoryForPages(() => rows).repository.query({ kind: "transactions" }, "mason")
+    expect(unbounded.status).toBe("ok")
+    if (unbounded.status !== "ok" || unbounded.kind !== "transactions") throw new Error("unbounded read failed")
+    expect(unbounded.rows).toHaveLength(12)
+    expect(unbounded.complete).toBe(true)
+
+    const todoRows = Array.from({ length: 6 }, (_, index) => todo("mason", false, index))
+    const boundedTodos = await repositoryForPages((args) => args.owner === "mason" && args.done === false ? todoRows : [])
+      .repository.query({ kind: "todos", done: false, limit: 2 }, "mason")
+    expect(boundedTodos.status).toBe("ok")
+    if (boundedTodos.status !== "ok" || boundedTodos.kind !== "todos") throw new Error("bounded todos failed")
+    expect(boundedTodos.rows).toHaveLength(2)
+    expect(boundedTodos.complete).toBe(false)
+  })
+
   it("restarts from the first owner when a page revision changes", async () => {
     const rows = Array.from({ length: 501 }, (_, index) => transaction("mason", index))
     let injected = false

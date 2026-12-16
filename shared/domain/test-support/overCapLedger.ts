@@ -25,7 +25,48 @@ export function generateOverCapLedger() {
   const btcBillPays = Array.from({ length: 2005 }, (_, i) => ({ billPayId: `syn-btcBillPays-victor-${pad(i, 5)}`, owner: "victor" as Owner, date: dateFor(i), amountUsdCents: String(amountFor(i)) }))
   const btcTransfers = Array.from({ length: 2001 }, (_, i) => ({ transferId: `syn-btcTransfers-victor-${pad(i, 5)}`, owner: "victor" as Owner, date: dateFor(i), sats: String(amountFor(i)) }))
   const btcAccounts = ["victor", "mason"].flatMap((owner) => Array.from({ length: owner === "victor" ? 5 : 2 }, (_, i) => ({ key: `synthetic-${owner}-${i}`, owner, sats: String(amountFor(i)) })))
-  return { contractVersion: 1, seed: OVER_CAP_SEED, transactions, income, todos, btcBuys, btcBillPays, btcTransfers, btcAccounts }
+  const tables = { transactions, income, todos, btcBuys, btcBillPays, btcTransfers, btcAccounts }
+  const rules = {
+    transactions: ["date", "txId", "amountCents", "sumCents"],
+    income: ["date", "incomeId", "amountCents", "sumCents"],
+    todos: ["updatedAtMs", "todoId", undefined, undefined],
+    btcBuys: ["date", "buyId", "sats", "sumSats"],
+    btcBillPays: ["date", "billPayId", "amountUsdCents", "sumCents"],
+    btcTransfers: ["date", "transferId", "sats", "sumSats"],
+    btcAccounts: ["owner", "key", "sats", "sumSats"],
+  } as const
+  const expect = Object.fromEntries(owners.map((viewer) => {
+    const visibleOwners = viewer === "victor" || viewer === "rachel" ? owners : [viewer]
+    const byTable = Object.fromEntries(Object.entries(tables).map(([table, rows]) => {
+      const [sortKey, idKey, amountKey, sumKey] = rules[table as keyof typeof rules]
+      const visible = rows.filter((row) => visibleOwners.includes(row.owner))
+      const ordered = [...visible].sort((left, right) => {
+        const leftValue = left[sortKey as keyof typeof left]
+        const rightValue = right[sortKey as keyof typeof right]
+        const l = typeof leftValue === "number" && typeof rightValue === "number" ? leftValue : String(leftValue)
+        const r = typeof leftValue === "number" && typeof rightValue === "number" ? rightValue : String(rightValue)
+        const idL = String(left[idKey as keyof typeof left])
+        const idR = String(right[idKey as keyof typeof right])
+        const sign = table === "btcAccounts" ? 1 : -1
+        const primary = typeof l === "number" && typeof r === "number" ? l - r : l.localeCompare(r)
+        return sign * (primary || idL.localeCompare(idR))
+      })
+      const result: Record<string, unknown> = {
+        rowCount: ordered.length,
+        firstId: ordered[0]?.[idKey as keyof typeof ordered[number]] ?? null,
+        lastId: ordered.at(-1)?.[idKey as keyof typeof ordered[number]] ?? null,
+      }
+      if (amountKey !== undefined && sumKey !== undefined) {
+        result[sumKey] = ordered.reduce((sum, row) => sum + BigInt(String(row[amountKey as keyof typeof row])), 0n).toString()
+      }
+      return [table, result]
+    }))
+    return [viewer, byTable]
+  }))
+  for (const table of Object.keys(tables)) {
+    expect[table] = Object.fromEntries(owners.map((viewer) => [viewer, expect[viewer][table]]))
+  }
+  return { contractVersion: 1, seed: OVER_CAP_SEED, transactions, income, todos, btcBuys, btcBillPays, btcTransfers, btcAccounts, expect }
 }
 
 if (process.argv[1]?.endsWith("overCapLedger.ts")) {

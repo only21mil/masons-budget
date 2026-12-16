@@ -588,7 +588,7 @@ class CachedRowDataSourceTest {
                                 }
                             }
                         }
-                assertEquals(5, oldDatabase.openHelper.readableDatabase.version)
+                assertEquals(6, oldDatabase.openHelper.readableDatabase.version)
                 assertTrue("amount_cents" in columns)
                 assertTrue("amount_sats" in columns)
                 assertFalse("spend_amount" in columns)
@@ -610,7 +610,7 @@ class CachedRowDataSourceTest {
                         }
                 val transaction = cached.data.transactions.value.single()
 
-                assertEquals(5, reopenedDatabase.openHelper.readableDatabase.version)
+                assertEquals(6, reopenedDatabase.openHelper.readableDatabase.version)
                 assertEquals(3_750L, transaction.amount)
                 assertEquals(3_750L, transaction.spendAmount)
                 assertEquals(3_750L, transaction.displaySpendAmount)
@@ -687,6 +687,11 @@ private class FakeRows : RowQueryRepository {
     var todos: ConvexResult<RowSnapshot<TodoItem>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
     var buys: ConvexResult<RowSnapshot<BtcBuy>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
     var accounts: ConvexResult<RowSnapshot<BtcAccount>>? = null
+    var income: ConvexResult<RowSnapshot<IncomeRow>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
+    var transfers: ConvexResult<RowSnapshot<com.sats21m.vogelvault.domain.BtcTransfer>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
+    var billPays: ConvexResult<RowSnapshot<BtcBillPayRow>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
+    var budget: ConvexResult<BudgetDocumentSnapshot> = ConvexResult.Ok(BudgetDocumentSnapshot(null, true))
+    var balanceDocuments: ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> = ConvexResult.Ok(RowSnapshot(emptyList(), true))
 
     override suspend fun listTransactions(
         viewer: FamilyMember,
@@ -724,13 +729,19 @@ private class FakeRows : RowQueryRepository {
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
-            else -> ConvexResult.Disabled
+            offline -> ConvexResult.Failed("transport failure")
+            else -> income
         }
 
     override suspend fun listBtcTransfers(
         viewer: FamilyMember, scope: RowVisibilityScope, month: String?, limit: Int?,
     ): ConvexResult<RowSnapshot<com.sats21m.vogelvault.domain.BtcTransfer>> =
-        ConvexResult.Ok(RowSnapshot(emptyList(), true))
+        when {
+            unauthorized -> ConvexResult.Unauthorized
+            failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
+            offline -> ConvexResult.Failed("transport failure")
+            else -> transfers
+        }
 
     override suspend fun listBtcBuys(
         viewer: FamilyMember,
@@ -754,7 +765,8 @@ private class FakeRows : RowQueryRepository {
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
-            else -> ConvexResult.Disabled
+            offline -> ConvexResult.Failed("transport failure")
+            else -> billPays
         }
 
     override suspend fun listBtcAccounts(
@@ -784,7 +796,8 @@ private class FakeRows : RowQueryRepository {
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
-            else -> ConvexResult.Disabled
+            offline -> ConvexResult.Failed("transport failure")
+            else -> budget
         }
 
     override suspend fun getBtcSnapshotMetadata(
@@ -794,6 +807,7 @@ private class FakeRows : RowQueryRepository {
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
+            offline -> ConvexResult.Failed("transport failure")
             else -> ConvexResult.Disabled
         }
 
@@ -804,7 +818,8 @@ private class FakeRows : RowQueryRepository {
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
-            else -> ConvexResult.Disabled
+            offline -> ConvexResult.Failed("transport failure")
+            else -> balanceDocuments
         }
 }
 
@@ -815,10 +830,26 @@ private class ThrowingAuthorizationMarkerDao : VaultCacheDao() {
     override suspend fun insertCacheGeneration(generation: CacheGeneration) = error("unused")
     override suspend fun nextCacheGeneration(): Long = error("unused")
     override suspend fun deleteOtherCredentialGenerations(viewerKey: String, credentialEpoch: Long): Int = error("unused")
+    override suspend fun clearCachedTransactions() = error("unused")
+    override suspend fun clearCachedTodos() = error("unused")
+    override suspend fun clearCachedBtcBuys() = error("unused")
+    override suspend fun clearCachedBtcAccounts() = error("unused")
+    override suspend fun clearCachedBudgets() = error("unused")
+    override suspend fun clearCachedIncome() = error("unused")
+    override suspend fun clearCachedBtcBillPays() = error("unused")
+    override suspend fun clearCachedBtcTransfers() = error("unused")
+    override suspend fun clearCachedBtcBalances() = error("unused")
+    override suspend fun clearQuerySnapshots() = error("unused")
+    override suspend fun clearCacheGenerations() = error("unused")
     override fun observeTransactions(queryKey: String): Flow<List<CachedTransactionEntity>> = flowOf(emptyList())
     override fun observeTodos(queryKey: String): Flow<List<CachedTodoEntity>> = flowOf(emptyList())
     override fun observeBtcBuys(queryKey: String): Flow<List<CachedBtcBuyEntity>> = flowOf(emptyList())
     override fun observeBtcAccounts(queryKey: String): Flow<List<CachedBtcAccountEntity>> = flowOf(emptyList())
+    override fun observeBudget(queryKey: String): Flow<CachedBudgetEntity?> = flowOf(null)
+    override fun observeIncome(queryKey: String): Flow<List<CachedIncomeEntity>> = flowOf(emptyList())
+    override fun observeBtcBillPays(queryKey: String): Flow<List<CachedBtcBillPayEntity>> = flowOf(emptyList())
+    override fun observeBtcTransfers(queryKey: String): Flow<List<CachedBtcTransferEntity>> = flowOf(emptyList())
+    override fun observeBtcBalance(queryKey: String): Flow<CachedBtcBalanceEntity?> = flowOf(null)
     override fun observeActiveSnapshot(queryKey: String): Flow<QuerySnapshotEntity?> = flowOf(null)
     override fun observeSnapshotState(queryKey: String): Flow<QuerySnapshotEntity?> = flowOf(null)
     override suspend fun snapshots(queryKey: String): List<QuerySnapshotEntity> = error("unused")
@@ -828,10 +859,20 @@ private class ThrowingAuthorizationMarkerDao : VaultCacheDao() {
     override suspend fun insertTodos(rows: List<CachedTodoEntity>) = error("unused")
     override suspend fun insertBtcBuys(rows: List<CachedBtcBuyEntity>) = error("unused")
     override suspend fun insertBtcAccounts(rows: List<CachedBtcAccountEntity>) = error("unused")
+    override suspend fun insertBudgets(rows: List<CachedBudgetEntity>) = error("unused")
+    override suspend fun insertIncome(rows: List<CachedIncomeEntity>) = error("unused")
+    override suspend fun insertBtcBillPays(rows: List<CachedBtcBillPayEntity>) = error("unused")
+    override suspend fun insertBtcTransfers(rows: List<CachedBtcTransferEntity>) = error("unused")
+    override suspend fun insertBtcBalances(rows: List<CachedBtcBalanceEntity>) = error("unused")
     override suspend fun countTransactions(queryKey: String, generation: Long): Long = error("unused")
     override suspend fun countTodos(queryKey: String, generation: Long): Long = error("unused")
     override suspend fun countBtcBuys(queryKey: String, generation: Long): Long = error("unused")
     override suspend fun countBtcAccounts(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBudgets(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countIncome(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBtcBillPays(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBtcTransfers(queryKey: String, generation: Long): Long = error("unused")
+    override suspend fun countBtcBalances(queryKey: String, generation: Long): Long = error("unused")
     override suspend fun finishSnapshot(
         queryKey: String,
         generation: Long,

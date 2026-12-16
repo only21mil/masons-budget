@@ -179,12 +179,13 @@ class VaultDatabaseMigrationTest {
                 VaultDatabase.MIGRATION_2_3,
                 VaultDatabase.MIGRATION_3_4,
                 VaultDatabase.MIGRATION_4_5,
+                VaultDatabase.MIGRATION_5_6,
             )
             .build()
     }
 
     @Test
-    fun `v2 cache upgrades through v5 without losing rows`() {
+    fun `v2 cache upgrades through v6 without losing rows`() {
         val databaseName = "migration-v2-v5.db"
         createVersionDatabase(databaseName, 2)
         seedLegacyTransaction(databaseName, "tx-legacy")
@@ -205,7 +206,7 @@ class VaultDatabaseMigrationTest {
                 assertTrue(it.isNull(4), "bitcoin_account_key is absent on pre-upgrade rows")
                 assertEquals(1, it.count)
             }
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
         } finally {
             migrated.close()
         }
@@ -238,7 +239,7 @@ class VaultDatabaseMigrationTest {
     }
 
     @Test
-    fun `v3 Bitcoin row survives through v5 and gains a nullable account key`() {
+    fun `v3 Bitcoin row survives through v6 and gains a nullable account key`() {
         val databaseName = "migration-v3-v5-bitcoin.db"
         createVersionDatabase(databaseName, 3)
         seedVersion3BitcoinTransaction(databaseName)
@@ -246,7 +247,7 @@ class VaultDatabaseMigrationTest {
         val context: Application = RuntimeEnvironment.getApplication()
         val migrated =
             Room.databaseBuilder(context, VaultDatabase::class.java, databaseName)
-                .addMigrations(VaultDatabase.MIGRATION_3_4, VaultDatabase.MIGRATION_4_5)
+                .addMigrations(VaultDatabase.MIGRATION_3_4, VaultDatabase.MIGRATION_4_5, VaultDatabase.MIGRATION_5_6)
                 .build()
         try {
             val cursor = migrated.openHelper.readableDatabase.query(
@@ -273,7 +274,7 @@ class VaultDatabaseMigrationTest {
                 assertTrue(it.isNull(14), "pre-v4 rows gain an absent account key")
                 assertEquals(1, it.count)
             }
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
         } finally {
             migrated.close()
         }
@@ -288,7 +289,7 @@ class VaultDatabaseMigrationTest {
         val context: Application = RuntimeEnvironment.getApplication()
         val migrated =
             Room.databaseBuilder(context, VaultDatabase::class.java, databaseName)
-                .addMigrations(VaultDatabase.MIGRATION_4_5)
+                .addMigrations(VaultDatabase.MIGRATION_4_5, VaultDatabase.MIGRATION_5_6)
                 .build()
         try {
             val cursor = migrated.openHelper.readableDatabase.query(
@@ -301,7 +302,7 @@ class VaultDatabaseMigrationTest {
                 assertEquals(0L, it.getLong(2))
                 assertEquals(1, it.count)
             }
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
         } finally {
             migrated.close()
         }

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import { APPROVED_CONVEX_ORIGIN, assertApprovedOrigin, isAuthRejection, runPreflight } from "../vv-deploy-preflight.mjs";
@@ -112,3 +116,46 @@ test("sync probe fails closed on HTTP 500 even with a SYNC_UNAUTHORIZED body", a
   }), /sync-auth probe did not reject/);
 });
 
+test("default probe uses owner revisions, with an explicit pre-Wave-0 fallback", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith("/version")) return new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } });
+    const body = JSON.parse(init.body);
+    calls.push(body.path);
+    if (body.path === "tables:upsertTodo") return json({ status: "error", errorData: { code: "SYNC_UNAUTHORIZED" } });
+    return body.args.token === "good-read-token"
+      ? json({ status: "success", value: {} })
+      : json({ status: "error", errorData: { code: "READ_TOKEN_INVALID" } });
+  };
+  const options = {
+    env: { CONVEX_SELF_HOSTED_URL: APPROVED_CONVEX_ORIGIN, CONVEX_READ_TOKEN: "good-read-token" },
+    fetchImpl,
+    runCommand: () => ({ status: 0, stdout: "CONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\nCONVEX_READ_TOKEN_NEXT=x2\n", stderr: "" }),
+  };
+  await assert.rejects(runPreflight(options), /CONVEX_READ_TOKEN_NEXT/);
+  await runPreflight({ ...options, allowNextTokens: true });
+  assert.equal(calls.includes("tables:getOwnerRevisions"), true);
+  calls.length = 0;
+  await runPreflight({ ...options, preWave0: true, allowNextTokens: true });
+  assert.equal(calls.includes("tables:listTodos"), true);
+});
+
+test("structured CONFIG_MISSING fails the preflight", async () => {
+  await assert.rejects(runPreflight({
+    env: { CONVEX_SELF_HOSTED_URL: APPROVED_CONVEX_ORIGIN, CONVEX_READ_TOKEN: "good-read-token" },
+    runCommand: () => ({ status: 0, stdout: "CONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\n", stderr: "" }),
+    fetchImpl: async (url) => url.endsWith("/version")
+      ? new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } })
+      : json({ status: "error", errorData: { code: "CONFIG_MISSING" } }),
+  }), /CONFIG_MISSING/);
+});
+
+test("a symlinked entrypoint does not silently skip execution", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "vv-preflight-link-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const link = path.join(root, "preflight.mjs");
+  await symlink(path.resolve(import.meta.dirname, "../vv-deploy-preflight.mjs"), link);
+  const result = spawnSync(process.execPath, [link], { encoding: "utf8", env: { ...process.env } });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FAIL:/);
+});

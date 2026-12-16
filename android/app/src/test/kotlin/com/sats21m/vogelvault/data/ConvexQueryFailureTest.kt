@@ -1,6 +1,10 @@
 package com.sats21m.vogelvault.data
 
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -11,6 +15,21 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** Query failure classification tests. All transports are in-memory fakes. */
 class ConvexQueryFailureTest {
+    @Test
+    fun `off tailnet socket exceptions share one closed failure`() {
+        val exceptions = listOf(
+            UnknownHostException("host"),
+            ConnectException("connect"),
+            NoRouteToHostException("route"),
+            SocketTimeoutException("timeout"),
+        )
+        for (exception in exceptions) {
+            assertEquals(
+                ConvexResult.Failed(ConvexFailure.OffTailnet),
+                queryWith(poster { throw exception }),
+            )
+        }
+    }
     @Test
     fun `transport failures discard exception text`() {
         val secret = "https://deployment.example/query?token=secret"
@@ -67,6 +86,35 @@ class ConvexQueryFailureTest {
             ),
         )
         assertEquals(ConvexResult.Failed(ConvexFailure.ReadTokenInvalid), result)
+    }
+
+    @Test
+    fun `wave zero config missing envelopes never clear credentials`() {
+        for (message in listOf(
+            "read auth is not configured (fail-closed).",
+            "device auth pepper is not configured (fail-closed).",
+        )) {
+            val result = queryWith(
+                response(
+                    200,
+                    """{"status":"error","errorData":{"code":"CONFIG_MISSING","message":"$message"}}""",
+                ),
+            )
+            assertEquals(ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured), result)
+        }
+    }
+
+    @Test
+    fun `read token invalid with deployment configuration message is deployment failure`() {
+        assertEquals(
+            ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured),
+            queryWith(
+                response(
+                    200,
+                    """{"status":"error","errorData":{"code":"READ_TOKEN_INVALID","message":"read auth is not configured"}}""",
+                ),
+            ),
+        )
     }
 
     @Test

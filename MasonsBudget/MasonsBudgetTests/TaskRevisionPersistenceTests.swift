@@ -468,6 +468,55 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
     }
 
+    func testRetryableDeleteDismissReleasesExactTokenBeforeServerReplacement() throws {
+        let (_, context, service) = try makeSyncFixture()
+        let todo = TodoItem(
+            id: "dismiss-delete", title: "Server survives", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        let snapshot = DeletedTodoSnapshot(todo: todo)
+        let token = TaskUndoStore.shared.beginDeleteTracking(snapshot)
+        let status = SyncStatusStore()
+        let operation = status.begin("Delete todo")
+        status.complete(
+            "Delete todo",
+            id: operation,
+            result: .failed(.transport),
+            retry: {},
+            onDismiss: {
+                TaskUndoStore.shared.finishDeleteSuccess(id: snapshot.id, token: token)
+            },
+        )
+        context.delete(todo)
+        try context.save()
+        defer {
+            status.resetForTesting()
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(snapshot.id)
+        }
+
+        try service.replaceTodos(
+            visibleTo: .mason,
+            with: [serverCopy(id: snapshot.id, title: snapshot.title, revision: 2)],
+            replacementOwners: [.mason],
+        )
+        XCTAssertNil(try context.fetch(FetchDescriptor<TodoItem>()).first(where: { $0.id == snapshot.id }))
+
+        status.dismissFailure()
+        XCTAssertNil(TaskUndoStore.shared.inFlightDeleteTokens[snapshot.id])
+        // The undo banner independently blocks reinsertion until its window
+        // closes; model that expiry so only the delete fence is under test.
+        TaskUndoStore.shared.dismiss()
+        try service.replaceTodos(
+            visibleTo: .mason,
+            with: [serverCopy(id: snapshot.id, title: snapshot.title, revision: 2)],
+            replacementOwners: [.mason],
+        )
+        XCTAssertNotNil(try context.fetch(FetchDescriptor<TodoItem>()).first(where: { $0.id == snapshot.id }))
+    }
+
     func testReplaceTodosPreservesPostFetchLocalEditOnMC2TodoWithOlderTimestamp() throws {
         let (_, context, service) = try makeSyncFixture()
         let restored = TodoItem(

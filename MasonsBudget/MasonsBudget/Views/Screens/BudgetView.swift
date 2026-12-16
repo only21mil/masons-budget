@@ -63,6 +63,14 @@ struct BudgetView: View {
         myCategories.reduce(Decimal(0)) { $0 + $1.monthlyBudget }
     }
 
+    private var uncategorisedSpend: Decimal {
+        Self.uncategorisedSpend(monthSpent: monthSpent, categorySpends: myCategories.map { spentInCategory($0) })
+    }
+
+    static func uncategorisedSpend(monthSpent: Decimal, categorySpends: [Decimal]) -> Decimal {
+        monthSpent - categorySpends.reduce(Decimal(0), +)
+    }
+
     private var isCurrent: Bool {
         selectedMonthOffset == 0
     }
@@ -335,6 +343,9 @@ struct BudgetView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if uncategorisedSpend != 0 {
+                    uncategorisedCard
+                }
             }
             .padding(.horizontal, ledgerTokens.metrics.screenGutter)
         }
@@ -413,6 +424,19 @@ struct BudgetView: View {
             }
             .reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
         return txSpend + billSpend
+    }
+
+    private var uncategorisedCard: some View {
+        HStack {
+            Text("Other")
+                .ledgerType(.rowPrimary)
+                .foregroundStyle(theme.text)
+            Spacer()
+            Text(AppFormatter.formatCurrency(uncategorisedSpend))
+                .ledgerType(.rowFigure)
+                .foregroundStyle(theme.text)
+        }
+        .glassCard(padding: AppLayout.paddingCompact, radius: AppLayout.radiusMedium)
     }
 
 }

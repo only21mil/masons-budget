@@ -34,6 +34,7 @@ internal fun LedgerSheet(
     title: String,
     onDismissRequest: () -> Unit,
     actions: @Composable () -> Unit,
+    isOffTailnet: Boolean = LocalOffTailnetWrites.current,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val region = LocalLedgerSheetRegion.current
@@ -58,6 +59,7 @@ internal fun LedgerSheet(
                 content = content,
             )
             Column(Modifier.fillMaxWidth().padding(vertical = VaultSpace.md).testTag("ledger-sheet-actions")) {
+                OffTailnetWriteNote(isOffTailnet, Modifier.padding(bottom = VaultSpace.sm))
                 actions()
             }
         }

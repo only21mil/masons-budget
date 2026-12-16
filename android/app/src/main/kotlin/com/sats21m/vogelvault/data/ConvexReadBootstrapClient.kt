@@ -143,8 +143,6 @@ internal class ProductionReadBootstrapPoster : ReadBootstrapPoster {
 /** Holds credentials only long enough for the repository to persist them. */
 internal class BootstrapCredential(
     val deviceCredential: ConvexDeviceCredential,
-    @Deprecated("Wave 0 bootstrap responses never contain a read token")
-    val readToken: String? = null,
 ) {
     override fun toString(): String = "BootstrapCredential(redacted)"
 }
@@ -211,10 +209,8 @@ internal class ConvexReadBootstrapClient(
             "pairId" to JsonPrimitive(claim.pairId),
             "proof" to JsonPrimitive(claim.proof),
         ).apply {
-            requestedDeviceCredential?.let { credential ->
-                put("deviceId", JsonPrimitive(credential.deviceId))
-                put("deviceToken", JsonPrimitive(credential.deviceToken))
-            }
+            put("deviceId", JsonPrimitive(requestedDeviceCredential.deviceId))
+            put("deviceToken", JsonPrimitive(requestedDeviceCredential.deviceToken))
             put("clientContract", JsonPrimitive(2))
         }
         val body = JsonObject(
@@ -248,13 +244,20 @@ internal class ConvexReadBootstrapClient(
             null
         } ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
 
+        val errorStatus = if ((envelope["status"] as? JsonPrimitive)?.contentOrNull == "error") {
+            parseError(envelope)
+        } else {
+            null
+        }
         return when ((envelope["status"] as? JsonPrimitive)?.contentOrNull) {
             "success" -> parseSuccess(envelope, requestedDeviceCredential)
-            "error" -> when (parseError(envelope)) {
+            "error" -> when (errorStatus) {
                 ReadBootstrapStatus.DEVICE_ID_CONFLICT ->
                     if (retryOnConflict) claimInternal(claim, retryOnConflict = false)
                     else BootstrapClientResult.Failure(ReadBootstrapStatus.NETWORK_ERROR)
-                else -> BootstrapClientResult.Failure(parseError(envelope))
+                else -> BootstrapClientResult.Failure(
+                    errorStatus ?: ReadBootstrapStatus.INVALID_RESPONSE,
+                )
             }
             else -> BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         }

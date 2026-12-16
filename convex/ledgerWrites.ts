@@ -166,4 +166,3 @@ export async function ledgerDelete<T extends TrackedTable>(
   await ctx.db.delete(existing._id);
   await bumpForRows(ctx, table, [existing]);
 }
-

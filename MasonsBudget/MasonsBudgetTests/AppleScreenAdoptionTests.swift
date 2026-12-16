@@ -284,6 +284,14 @@ final class AppleScreenAdoptionTests: XCTestCase {
             "Connect this device to load your household data.",
         )
         XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, lastError: "READ_TOKEN_INVALID"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+        XCTAssertEqual(
             HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
             "Unavailable until this device is connected.",
         )

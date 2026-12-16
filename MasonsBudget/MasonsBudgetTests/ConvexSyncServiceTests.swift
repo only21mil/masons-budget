@@ -15,6 +15,77 @@ final class ConvexSyncServiceTests: XCTestCase {
             "The read access token is invalid. Re-enter it in Sync Setup.",
         )
     }
+
+    @MainActor
+    func testSyncDiagnosticsPreserveReachabilityAndServerConfigurationCodes() {
+        let cases: [(ConvexError, String)] = [
+            (.offTailnetOrUnreachable, "OFF_TAILNET"),
+            (.offline, "OFFLINE"),
+            (.structured(path: "tables:listTodos", code: "READ_TOKEN_INVALID"), "READ_TOKEN_INVALID"),
+            (.structured(path: "tables:listTodos", code: "CONFIG_MISSING"), "CONFIG_MISSING"),
+        ]
+        for (error, diagnostic) in cases {
+            XCTAssertEqual(ConvexSyncService.syncDiagnostic(error), diagnostic)
+        }
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: false, lastError: "READ_TOKEN_INVALID"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+    }
+
+    @MainActor
+    func testConvexClientMapsOfflineURLErrorToConvexError() async throws {
+        let client = ConvexClient(
+            deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+            requestExecutor: { _ in throw URLError(.notConnectedToInternet) },
+        )
+        do {
+            _ = try await client.fetchVersions()
+            XCTFail("offline read must fail")
+        } catch {
+            guard let convex = error as? ConvexError, case .offline = convex else {
+                return XCTFail("expected ConvexError.offline, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testHasUpdatesPersistsDiagnosticForReachabilityAndConfigurationFailures() async throws {
+        let schema = Schema([TodoItem.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let cases: [(kind: String, diagnostic: String)] = [
+            ("offTailnet", "OFF_TAILNET"),
+            ("offline", "OFFLINE"),
+            ("READ_TOKEN_INVALID", "READ_TOKEN_INVALID"),
+            ("CONFIG_MISSING", "CONFIG_MISSING"),
+        ]
+        for (kind, diagnostic) in cases {
+            let store = RecordingSyncMetadataStore()
+            store.set("victor", forKey: ConvexSyncService.selectedMemberKey)
+            let client = ConvexClient(
+                deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+                requestExecutor: { request in
+                    if kind == "READ_TOKEN_INVALID" || kind == "CONFIG_MISSING" {
+                        let code = kind
+                        let data = try JSONSerialization.data(withJSONObject: [
+                            "status": "error", "errorData": ["code": code], "errorMessage": code,
+                        ])
+                        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+                        return (data, response)
+                    }
+                    throw kind == "offline" ? ConvexError.offline : ConvexError.offTailnetOrUnreachable
+                },
+            )
+            let reader = ConvexDataReader(client: client, rowReadsEnabled: { false })
+            let service = ConvexSyncService(reader: reader, context: ModelContext(container), metadataStore: store)
+            _ = await service.hasUpdates()
+            XCTAssertEqual(store.string(forKey: ConvexSyncService.lastSyncErrorKey), "Updates: \(diagnostic)")
+        }
+    }
     #if os(iOS)
     @MainActor
     func testActivityRetrySurvivesUnavailableButtonDisappearingAfterPartialRows() async throws {

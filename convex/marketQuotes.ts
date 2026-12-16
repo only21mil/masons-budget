@@ -97,7 +97,7 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." });
+    throw new ConvexError({ code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." });
   }
   const matchesCurrent = expected !== undefined && token !== undefined
     ? timingSafeEqualStrings(token, expected) : false;

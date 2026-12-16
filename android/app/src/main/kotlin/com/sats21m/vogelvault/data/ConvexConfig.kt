@@ -160,11 +160,6 @@ enum class ReadReadiness {
     /** Enabled with a non-HTTPS deployment URL. Refused rather than downgraded. */
     INSECURE_DEPLOYMENT_URL,
 
-    /** Enabled and pointed at HTTPS, but no credential is present. No socket may open. */
-    /** Legacy name retained for source compatibility with pre-Wave 0 callers. */
-    @Deprecated("Use NO_READ_CREDENTIAL")
-    NO_READ_TOKEN,
-
     /** Enabled and pointed at HTTPS, but neither a bound device nor token exists. */
     NO_READ_CREDENTIAL,
 

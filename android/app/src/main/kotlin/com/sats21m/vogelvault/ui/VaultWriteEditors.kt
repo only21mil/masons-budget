@@ -572,7 +572,7 @@ internal fun BudgetCategoryEditorSheet(
                     seed.budget.updatedAtMs > 0L
                 ) {
                     TextButton(
-                        enabled = !submitting,
+                        enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                         onClick = {
                             if (!confirmingDelete) {
                                 confirmingDelete = true
@@ -627,7 +627,7 @@ internal fun BudgetCategoryEditorSheet(
                 }
                 VaultButton(
                     label = stringResource(R.string.write_save),
-                    enabled = !submitting,
+                    enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                     onClick = {
                         when (val draft = budgetCategoryWriteRequest(seed, dollars)) {
                             is WriteDraftResult.Invalid -> {
@@ -727,7 +727,7 @@ internal fun launchBtcBuySave(
                 usdCents = request.usdCents,
                 feeUsdCents = request.feeUsdCents,
                 owner = request.owner.ledgerOwner,
-                    accountKey = request.bitcoinAccountKey,
+                accountKey = request.bitcoinAccountKey,
             ),
             sourceFile = sourceFile,
         ),
@@ -858,7 +858,7 @@ internal fun BtcBuyEntrySheet(
                 }
                 VaultButton(
                     label = stringResource(R.string.write_save),
-                    enabled = !submitting,
+                    enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                     onClick = retrySave,
                 )
             }
@@ -1005,7 +1005,7 @@ internal fun BtcBuyFromIncomeEntrySheet(
                 }
                 VaultButton(
                     label = stringResource(R.string.write_save),
-                    enabled = !submitting,
+                    enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                     onClick = retrySave,
                 )
             }

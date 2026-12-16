@@ -319,7 +319,7 @@ try {
 } catch {
   // Contract 1 §1.6: print only the cancellation summary (from cancelPairings),
   // never the failure message, then exit 1.
-  try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { /* summary unavailable; print nothing else */ }
+  try { await cancelPairings(slots.map((slot) => slot.pairId)); } catch { console.log("cancellation=unverified"); }
   for (const output of createdOutputs) {
     try { fs.unlinkSync(output); } catch { /* best effort */ }
   }

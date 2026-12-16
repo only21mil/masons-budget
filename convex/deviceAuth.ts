@@ -107,9 +107,12 @@ export async function verifyDeviceToken(
   if (storedHash.startsWith(PEPPERED_HASH_PREFIX)) {
     const pepper = deviceTokenPepper();
     if (!pepper) {
-      // Fail closed: a peppered credential cannot be verified without the
-      // pepper, and there is nothing to fall back to.
-      return { ok: false };
+      // Fail closed without treating a server outage as a bad client token.
+      // Clients must retain the credential so a later repair can recover it.
+      throw new ConvexError({
+        code: "CONFIG_MISSING",
+        message: "device auth pepper is not configured (fail-closed).",
+      });
     }
     const candidate = await sha256Hex(`${pepper}${deviceToken}`);
     return { ok: equalSha256Hex(candidate, storedHash.slice(PEPPERED_HASH_PREFIX.length)) };

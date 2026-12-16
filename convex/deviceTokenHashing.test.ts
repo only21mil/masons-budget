@@ -135,7 +135,7 @@ describe("peppered device-token storage", () => {
     delete process.env.DEVICE_TOKEN_PEPPER;
     await expect(
       t.mutation(api.upsertTodo, todoWrite(device, "pepper-todo-5")),
-    ).rejects.toThrow(/Unauthorized mobile device/);
+    ).rejects.toThrow(/CONFIG_MISSING/);
   });
 
   it("keeps self-revocation working across the migration", async () => {
