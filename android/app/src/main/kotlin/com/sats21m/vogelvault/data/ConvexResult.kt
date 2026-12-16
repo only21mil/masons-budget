@@ -11,6 +11,9 @@ sealed interface ConvexFailure {
     /** The request did not produce an HTTP response. */
     data object Transport : ConvexFailure
 
+    /** The host or route could not be reached before an HTTP response existed. */
+    data object OffTailnet : ConvexFailure
+
     /** Convex or an intermediary returned a non-success HTTP status. */
     data class Http(val statusCode: Int) : ConvexFailure
 
@@ -47,6 +50,7 @@ sealed interface ConvexFailure {
     val safeReason: String
         get() = when (this) {
             Transport -> "transport failure (IOException)"
+            OffTailnet -> "household network is unreachable"
             is Http -> "http $statusCode"
             DeploymentMisconfigured -> "convex deployment misconfigured"
             is ServerRejected -> kind.safeReason

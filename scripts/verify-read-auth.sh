@@ -232,7 +232,14 @@ if (json?.status === "error") {
   const messageText =
     typeof json.errorMessage === "string" ? json.errorMessage : "";
   const combined = `${dataText}\n${messageText}`;
-  const isAuth = /unauthorized/i.test(combined);
+  const structuredCode =
+    data !== null && typeof data === "object" && !Array.isArray(data)
+      ? data.code
+      : undefined;
+  const isAuth =
+    structuredCode === "READ_TOKEN_INVALID" ||
+    structuredCode === "DEVICE_UNAUTHORIZED" ||
+    /unauthorized/i.test(combined);
   const unconfigured = /not configured/i.test(combined);
   emit(isAuth ? "rejected_auth" : "rejected_other", unconfigured);
   process.exit(0);

@@ -214,7 +214,7 @@ final class AppleScreenAdoptionTests: XCTestCase {
         for lastError in ["Offline"] {
             XCTAssertEqual(
                 ContentView.readSyncMessage(hasReadToken: false, lastError: lastError),
-                "You're offline — viewing last saved snapshot (saved …).",
+                "You're offline — viewing last saved snapshot.",
             )
         }
         // Once reads are configured, absent balances or prices can request refresh.

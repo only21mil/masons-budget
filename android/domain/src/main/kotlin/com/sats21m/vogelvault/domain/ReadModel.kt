@@ -283,7 +283,7 @@ data class BtcBillPay(
     val date: String,
     val merchant: String,
     val category: String,
-    val budgetEffect: BillPayBudgetEffect = BillPayBudgetEffect.CREDIT_CARD_PAYMENT,
+    val budgetEffect: BillPayBudgetEffect? = null,
     val amountUsdCents: Long,
     val btcSpentSats: Long,
     val btcPriceCents: Long = 0L,

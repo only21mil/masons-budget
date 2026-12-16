@@ -46,6 +46,48 @@ abstract class VaultCacheDao {
     @Query("DELETE FROM cache_generations WHERE viewer_key = :viewerKey AND credential_epoch <> :credentialEpoch")
     abstract suspend fun deleteOtherCredentialGenerations(viewerKey: String, credentialEpoch: Long): Int
 
+    /** Atomically replaces all four Room-backed projections and publishes one marker. */
+    @Transaction
+    open suspend fun commitCachedRows(
+        viewerKey: String,
+        credentialEpoch: Long,
+        committedAtMs: Long,
+        transactions: List<TransactionCacheRow>,
+        todos: List<TodoCacheRow>,
+        btcBuys: List<BtcBuyCacheRow>,
+        btcAccounts: List<BtcAccountCacheRow>,
+    ): CacheGeneration {
+        replaceTransactions(
+            queryKey = CacheQueryKeys.transactions(viewerKey),
+            rows = transactions,
+            fetchedAtMs = committedAtMs,
+            expectedRowCount = transactions.size.toLong(),
+            receivedComplete = true,
+        )
+        replaceTodos(
+            queryKey = CacheQueryKeys.todos(viewerKey),
+            rows = todos,
+            fetchedAtMs = committedAtMs,
+            expectedRowCount = todos.size.toLong(),
+            receivedComplete = true,
+        )
+        replaceBtcBuys(
+            queryKey = CacheQueryKeys.btcBuys(viewerKey, "visible"),
+            rows = btcBuys,
+            fetchedAtMs = committedAtMs,
+            expectedRowCount = btcBuys.size.toLong(),
+            receivedComplete = true,
+        )
+        replaceBtcAccounts(
+            queryKey = CacheQueryKeys.btcAccounts(viewerKey, "visible"),
+            rows = btcAccounts,
+            fetchedAtMs = committedAtMs,
+            expectedRowCount = btcAccounts.size.toLong(),
+            receivedComplete = true,
+        )
+        return commitCacheGeneration(viewerKey, credentialEpoch, committedAtMs)
+    }
+
     /** Publish one complete read-model marker only after every projection has committed. */
     @Transaction
     open suspend fun commitCacheGeneration(

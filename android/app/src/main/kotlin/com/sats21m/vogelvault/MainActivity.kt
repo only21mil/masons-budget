@@ -46,6 +46,7 @@ import com.sats21m.vogelvault.ui.deviceAuthenticationPromptInfo
 import com.sats21m.vogelvault.ui.purgeExportedCsvFiles
 import com.sats21m.vogelvault.ui.requiresOnboarding
 import com.sats21m.vogelvault.ui.pollOwnerRevisionsPeriodically
+import com.sats21m.vogelvault.ui.refreshMarketQuotesPeriodically
 import com.sats21m.vogelvault.ui.theme.LedgerPalettes
 import com.sats21m.vogelvault.ui.theme.LedgerTheme
 import com.sats21m.vogelvault.ui.theme.LedgerTreatment
@@ -124,7 +125,12 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
         model = ViewModelProvider(this, app.viewModelFactory)[VaultViewModel::class.java]
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                pollOwnerRevisionsPeriodically(poll = { model.pollOwnerRevisionsAndRefresh() })
+                launch {
+                    refreshMarketQuotesPeriodically(refresh = { model.refreshActiveProfile() })
+                }
+                launch {
+                    pollOwnerRevisionsPeriodically(poll = { model.pollOwnerRevisionsAndRefresh() })
+                }
             }
         }
         authenticationCoordinator = VaultAuthenticationCoordinator(
@@ -222,6 +228,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
                             // row-refresh trigger without resetting profile-scoped
                             // navigation state as a real profile switch does.
                             onWriteSucceeded = model::refreshActiveProfile,
+                            onOpenTailscale = ::openTailscale,
                             displayUnit = displayUnit,
                             onDisplayUnitChange = { next ->
                                 displayUnit = next
@@ -278,6 +285,13 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     private fun systemIsDark(): Boolean =
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
+
+    private fun openTailscale() {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage("com.tailscale.ipn")
+        runCatching { startActivity(intent) }
+    }
 
     private fun applyLedgerSystemBars(treatment: LedgerTreatment) {
         val appearance = ledgerSystemBarAppearance(treatment)

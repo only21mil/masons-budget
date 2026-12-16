@@ -635,7 +635,7 @@ struct ContentView: View {
 
     private var syncBanner: some View {
         VStack(spacing: 6) {
-            if profileSyncPending && ConvexConfig.hasReadToken && lastReadError.isEmpty {
+            if profileSyncPending && ConvexConfig.hasReadCredential && lastReadError.isEmpty {
                 ProgressView("Syncing profile…")
                     .ledgerType(.rowMeta)
                     .frame(maxWidth: .infinity)
@@ -650,9 +650,10 @@ struct ContentView: View {
     @ViewBuilder
     private var syncFailureBanner: some View {
         if let message = Self.readSyncMessage(
-            hasReadToken: ConvexConfig.hasReadToken,
+            hasReadToken: ConvexConfig.hasReadCredential,
             hasBoundDevice: AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil,
             lastError: lastReadError,
+            lastReadSuccess: lastReadSuccess,
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(message)
@@ -674,7 +675,7 @@ struct ContentView: View {
                         Button("Open Sync Setup") { showSyncSetup = true }
                         .frame(minHeight: 44)
                     }
-                    if ConvexConfig.hasReadToken {
+                    if ConvexConfig.hasReadCredential {
                         Button(retryingRead ? "Refreshing…" : "Retry") {
                             retryRead()
                         }
@@ -767,15 +768,26 @@ struct ContentView: View {
         retryingRead = false
     }
 
-    static func readSyncMessage(hasReadToken: Bool, hasBoundDevice: Bool = false, lastError: String) -> String? {
+    static func readSyncMessage(
+        hasReadToken: Bool,
+        hasBoundDevice: Bool = false,
+        lastError: String,
+        lastReadSuccess: Double = 0,
+    ) -> String? {
+        let savedTime: String = {
+            guard lastReadSuccess > 0 else { return "" }
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .full
+            return " (saved \(formatter.localizedString(for: Date(timeIntervalSince1970: lastReadSuccess), relativeTo: Date())))"
+        }()
         if lastError.localizedCaseInsensitiveContains("READ_TOKEN_INVALID") {
             return "The read access token is invalid. Re-enter it in Sync Setup."
         }
         if lastError.localizedCaseInsensitiveContains("OFF_TAILNET") {
-            return "Connect Tailscale to sync — viewing last saved snapshot (saved …)."
+            return "Connect Tailscale to sync — viewing last saved snapshot\(savedTime)."
         }
         if lastError.localizedCaseInsensitiveContains("OFFLINE") {
-            return "You're offline — viewing last saved snapshot (saved …)."
+            return "You're offline — viewing last saved snapshot\(savedTime)."
         }
         if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
         if !lastError.isEmpty { return "Some household data could not refresh. Your last downloaded data is still available." }
@@ -788,7 +800,7 @@ struct ContentView: View {
     private func screenForTab(_ tab: AppTab, selection: Binding<AppTab>) -> some View {
         switch tab {
         case .home: HomeDashboardView(
-            hasReadToken: ConvexConfig.hasReadToken || AppWritebackConfig.hasStoredCredential,
+            hasReadToken: ConvexConfig.hasReadCredential,
             selectedTab: selection,
         )
         case .budget: BudgetView()

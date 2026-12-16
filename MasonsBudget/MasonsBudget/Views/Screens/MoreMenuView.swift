@@ -146,13 +146,17 @@ struct SyncSetupView: View {
                 } else {
                     try await AppWritebackClient().claimPairing(pairingURL: rawURL, deviceName: deviceName)
                 }
+                let childScrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded()
+                _ = await CredentialScrubber.scrubIfDeviceAuthenticated()
                 await MainActor.run {
                     baseURL = AppWritebackConfig.baseURL?.absoluteString ?? ""
                     deviceID = AppWritebackConfig.deviceID
                     deviceTokenEntry = ""
                     hasDeviceToken = AppWritebackConfig.hasDeviceToken
                     pairingURL = ""
-                    statusMessage = "Device pairing saved."
+                    statusMessage = childScrubbed && ConvexConfig.syncToken.isEmpty
+                        ? "Device pairing saved."
+                        : "Device pairing saved. Admin token still present."
                     isClaiming = false
                 }
             } catch {
@@ -195,7 +199,7 @@ struct SyncSetupView: View {
 
             HStack(spacing: 8) {
                 Circle()
-                    .fill(hasReadToken ? theme.success : theme.warn)
+                    .fill(ConvexConfig.hasReadCredential ? theme.success : theme.warn)
                     .frame(width: 8, height: 8)
                 Text(readTokenStatusText)
                     .ledgerType(.body)
@@ -244,7 +248,9 @@ struct SyncSetupView: View {
     private var readTokenStatusText: String {
         hasReadToken
             ? "A read token is stored on this device."
-            : "No read token. Connect this device to load your data."
+            : (ConvexConfig.hasReadCredential
+                ? "Read: device credential · read token: none"
+                : "No read token. Connect this device to load your data.")
     }
 
     private func saveReadToken() {

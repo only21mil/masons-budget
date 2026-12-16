@@ -33,7 +33,7 @@ class ConvexQueryFailureTest {
 
     @Test
     fun `http unauthorized remains distinct`() {
-        assertEquals(ConvexResult.Unauthorized, queryWith(response(401, "ignored")))
+        assertEquals(ConvexResult.Failed(ConvexFailure.Http(401)), queryWith(response(401, "ignored")))
     }
 
     @Test

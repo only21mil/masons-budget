@@ -35,6 +35,7 @@ enum class RowReadFailure(
     READ_TOKEN_INVALID("read_token_invalid"),
     SERVER_REJECTED("server_rejected"),
     VIEWER_NOT_ALLOWED("viewer_not_allowed"),
+    PROFILE_BINDING_REQUIRED("profile_binding_required"),
     MALFORMED_PAYLOAD("malformed_payload"),
     ;
 
@@ -117,7 +118,13 @@ class RowReadModelLoader(
     private val repository: RowQueryRepository,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun load(viewer: FamilyMember): ReadModel = coroutineScope {
+    internal var lastOwnerRevisions: OwnerRevisions? = null
+
+    suspend fun load(viewer: FamilyMember): ReadModel {
+        val scoped = repository as? RevisionScopeController
+        scoped?.beginRevisionScope(viewer)
+        return try {
+            coroutineScope {
         val transactions = async { repository.listTransactions(viewer) }
         val todos = async { repository.listTodos(viewer) }
         // VISIBLE is intentional for the oversight surfaces. Net-worth totals
@@ -193,7 +200,12 @@ class RowReadModelLoader(
             btcBillPays = billPaySlice,
             btcTransfers = btcTransfers.await().toMappedSlice(emptyList(),
                 RowReadProjection.BITCOIN_TRANSFERS.sourceName, stamp, { it }, completeEmptyIsLive = true),
-        )
+            )
+        }
+        } finally {
+            lastOwnerRevisions = scoped?.revisionSnapshot(viewer)
+            scoped?.endRevisionScope(viewer)
+        }
     }
 }
 
@@ -412,7 +424,8 @@ internal fun ConvexResult<*>.toRowReadFailure(): RowReadFailure =
         ConvexResult.Disabled -> RowReadFailure.DISABLED
         ConvexResult.NotConfigured -> RowReadFailure.NOT_CONFIGURED
         is ConvexResult.Failed -> when (failure) {
-            ConvexFailure.Transport -> RowReadFailure.OFF_TAILNET
+            ConvexFailure.OffTailnet -> RowReadFailure.OFF_TAILNET
+            ConvexFailure.Transport -> RowReadFailure.TRANSPORT
             is ConvexFailure.Http -> RowReadFailure.HTTP
             ConvexFailure.DeploymentMisconfigured -> RowReadFailure.DEPLOYMENT_MISCONFIGURED
             ConvexFailure.ReadTokenInvalid -> RowReadFailure.READ_TOKEN_INVALID
@@ -420,7 +433,7 @@ internal fun ConvexResult<*>.toRowReadFailure(): RowReadFailure =
             ConvexFailure.MalformedResponse,
             ConvexFailure.InvalidResponse,
             -> RowReadFailure.MALFORMED_PAYLOAD
-            ConvexFailure.ProfileBindingRequired -> RowReadFailure.SERVER_REJECTED
+            ConvexFailure.ProfileBindingRequired -> RowReadFailure.PROFILE_BINDING_REQUIRED
             ConvexFailure.ViewerNotAllowed -> RowReadFailure.VIEWER_NOT_ALLOWED
             ConvexFailure.Forbidden -> RowReadFailure.SERVER_REJECTED
             ConvexFailure.AccountImmutable,

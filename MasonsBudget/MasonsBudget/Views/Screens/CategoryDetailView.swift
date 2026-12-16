@@ -48,11 +48,11 @@ struct CategoryDetailView: View {
     }
 
     private var categoryBillPays: [BTCBillPay] {
-        let id = category.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let id = BudgetSpendContract.categoryIdentity(category.displayName)
         return billPays.filter {
             activeMember.isSpendingScope(of: $0.ownerMember) &&
                 Calendar.current.isDate($0.date, equalTo: selectedMonth, toGranularity: .month) &&
-                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == id &&
+                BudgetSpendContract.categoryIdentity($0.category) == id &&
                 (try? $0.validatedBudgetEffect()) == .budgetCategory
         }
     }
@@ -71,8 +71,8 @@ struct CategoryDetailView: View {
     ) -> [Transaction] {
         transactions.filter {
             member.sharesNetWorth(with: $0.ownerMember) &&
-                LedgerMapper.wireBudgetCategoryName(from: $0.category, owner: $0.ownerMember) ==
-                LedgerMapper.wireBudgetCategoryName(from: category, owner: member) &&
+                BudgetSpendContract.categoryIdentity(LedgerMapper.wireBudgetCategoryName(from: $0.category, owner: $0.ownerMember)) ==
+                BudgetSpendContract.categoryIdentity(LedgerMapper.wireBudgetCategoryName(from: category, owner: member)) &&
                 calendar.isDate($0.date, equalTo: selectedMonth, toGranularity: .month)
         }
     }
@@ -84,7 +84,7 @@ struct CategoryDetailView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     let spent = categoryTransactions
-                        .filter { $0.isSpend && !Self.isExcludedSpendCategory($0.category) }
+                        .filter { $0.isSpend && !BudgetSpendContract.isExcluded($0.category) }
                         .reduce(Decimal(0)) { $0 + $1.amount } +
                         categoryBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
                     Text("Spent \(AppFormatter.formatCurrency(spent))")
@@ -254,11 +254,6 @@ struct CategoryDetailView: View {
                     deletion.failLocal(error)
                 }
             }
-    }
-
-    private static func isExcludedSpendCategory(_ category: String) -> Bool {
-        let id = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return id == "income" || id == "credit card payment"
     }
 
     private func save() {

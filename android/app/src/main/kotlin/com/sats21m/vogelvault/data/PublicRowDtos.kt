@@ -31,7 +31,7 @@ data class BtcBillPayRow(
     val month: String,
     val merchant: String,
     val category: String,
-    val budgetEffect: BillPayBudgetEffect = BillPayBudgetEffect.CREDIT_CARD_PAYMENT,
+    val budgetEffect: BillPayBudgetEffect? = null,
     val amountUsdCents: Long,
     val btcSpentSats: Long,
     val btcPriceCents: Long,
@@ -452,7 +452,7 @@ internal data class PublicBtcBillPayDto(
     val month: String,
     val merchant: String,
     val category: String,
-    val budgetEffect: BillPayBudgetEffect,
+    val budgetEffect: BillPayBudgetEffect?,
     val amountUsdCents: Long,
     val btcSpentSats: Long,
     val btcPriceCents: Long,
@@ -488,7 +488,7 @@ internal data class PublicBtcBillPayDto(
             val note = row.decodedOptionalString("note") ?: return null
             val reference = row.decodedOptionalString("reference") ?: return null
             val parsedBudgetEffect = if (budgetEffect.value == null) {
-                BillPayBudgetEffect.CREDIT_CARD_PAYMENT
+                null
             } else {
                 BillPayBudgetEffect.fromWireOrNull(budgetEffect.value) ?: return null
             }

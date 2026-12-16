@@ -71,7 +71,11 @@ test("defaults new iPhone slots to todos:write and allows explicit none", async 
     request.on("end", () => {
       requests.push(JSON.parse(body));
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ status: "success", value: {} }));
+      const payload = JSON.parse(body);
+      response.end(JSON.stringify({ status: "success", value: {
+        pairIds: payload.args.slots?.map((slot) => slot.pairId) ?? [],
+        expiresAt: payload.args.expiresAt,
+      } }));
     });
   });
   server.listen(0, "127.0.0.1");
@@ -207,7 +211,10 @@ test("writes two distinct new private outputs and never replaces existing ones",
       requests += 1;
       const { args } = JSON.parse(body);
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ status: "success", value: { pairId: args.pairId } }));
+      response.end(JSON.stringify({ status: "success", value: {
+        pairIds: args.slots?.map((slot) => slot.pairId) ?? [],
+        expiresAt: args.expiresAt,
+      } }));
     });
   });
   server.listen(0, "127.0.0.1");
@@ -268,6 +275,54 @@ test("writes two distinct new private outputs and never replaces existing ones",
     assert.equal((await stat(out)).mode & 0o777, 0o600);
     assert.equal((await stat(manifest)).mode & 0o777, 0o600);
     assert.equal(requests, 1);
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("rejects malformed batch results before writing either private output", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-mobile-pair-schema-"));
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const payload = JSON.parse(body);
+      requests.push(payload.path);
+      response.writeHead(200, { "Content-Type": "application/json" });
+      if (payload.path === "dataFiles:cancelMobilePairings") {
+        response.end(JSON.stringify({ status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } }));
+      } else {
+        response.end(JSON.stringify({ status: "success", value: { pairIds: ["wrong-pair-id"], expiresAt: payload.args.expiresAt } }));
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const preload = path.join(directory, "route-fetch.mjs");
+  await writeFile(preload, "const realFetch = globalThis.fetch; globalThis.fetch = (_url, init) => realFetch(process.env.VV_TEST_ROUTE, init);\n");
+  const output = path.join(directory, "pairing-urls.json");
+  try {
+    const child = spawn(
+      process.execPath,
+      ["--import", preload, script, "--build", "999", "--count", "1", "--profile", "victor", "--out", output],
+      {
+        cwd: repoRoot,
+        env: {
+          PATH: process.env.PATH,
+          HOME: directory,
+          CONVEX_SYNC_TOKEN: "synthetic-sync-token",
+          VV_TEST_ROUTE: `http://127.0.0.1:${server.address().port}/api/mutation`,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const [status] = await once(child, "close");
+    assert.notEqual(status, 0);
+    assert.deepEqual(requests, ["dataFiles:createMobilePairings", "dataFiles:cancelMobilePairings"]);
+    await assert.rejects(access(output), /ENOENT/);
+    await assert.rejects(access(output.replace(/\.json$/, "-slots.json")), /ENOENT/);
   } finally {
     server.close();
     await rm(directory, { recursive: true, force: true });

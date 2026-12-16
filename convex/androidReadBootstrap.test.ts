@@ -146,7 +146,7 @@ describe("createAndroidReadBootstrap", () => {
       ).rejects.toThrow(
         token !== undefined && token.length < 16
           ? /VALIDATION_FAILED/
-          : /DEVICE_UNAUTHORIZED/,
+          : /SYNC_UNAUTHORIZED/,
       );
     }
     await expect(storedBootstrap(base.pairId)).resolves.toBeNull();

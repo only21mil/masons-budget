@@ -225,12 +225,24 @@ class VaultViewModel(
 
     private val observeEffectiveReadReady = effectiveReadReady != null
     private val readReady = effectiveReadReady ?: MutableStateFlow(remoteInitiallyEnabled)
+    private val initialBoundProfile = boundProfileProvider?.invoke()
+    private val initialProfile = initialBoundProfile ?: FamilyMember.VICTOR
 
     private val _state = MutableStateFlow(
         if (!readReady.value) {
-            VaultUiState(now = clock())
+            VaultUiState(
+                activeProfile = initialProfile,
+                boundProfile = initialBoundProfile,
+                data = Fixtures.envelope(initialProfile),
+                now = clock(),
+            )
         } else {
-            VaultUiState(data = loadingModel(FamilyMember.VICTOR), now = clock())
+            VaultUiState(
+                activeProfile = initialProfile,
+                boundProfile = initialBoundProfile,
+                data = loadingModel(initialProfile),
+                now = clock(),
+            )
         },
     )
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
@@ -246,7 +258,7 @@ class VaultViewModel(
 
     init {
         if (readReady.value && (rowSource != null || financeSource != null)) {
-            connectRows(FamilyMember.VICTOR)
+            connectRows(initialProfile)
         }
         if (observeEffectiveReadReady) {
             viewModelScope.launch {
@@ -275,6 +287,7 @@ class VaultViewModel(
     internal fun switchAuthorizedProfile(next: FamilyMember) = switchProfile(next, authorized = true)
 
     private fun switchProfile(next: FamilyMember, authorized: Boolean) {
+        ownerRevisionTracker.clear()
         _state.update { current ->
             val targets = if (authorized) {
                 current.activeProfile.gatedSwitchTargets
@@ -331,7 +344,8 @@ class VaultViewModel(
         val profile = _state.value.activeProfile
         val result = source.probeOwnerRevisions(profile)
         if (result !is ConvexResult.Ok) return@withLock false
-        if (ownerRevisionTracker.update(result.value)) {
+        val returningOnline = _state.value.primaryRowReadFailure == RowReadFailure.OFF_TAILNET
+        if (ownerRevisionTracker.update(result.value) || returningOnline) {
             refreshActiveProfile()
             true
         } else {
@@ -390,15 +404,17 @@ class VaultViewModel(
     fun enableStoredRemoteRows() {
         if (!readReady.value) return
         appliedReadReady = true
-        boundProfileProvider?.invoke()?.let(::adoptBoundProfile)
         activateRemoteRows()
     }
 
     private fun activateRemoteRows() {
         loadedProfile = null
-        val profile = _state.value.activeProfile
+        val bound = boundProfileProvider?.invoke()
+        val profile = bound ?: _state.value.activeProfile
         _state.update {
             it.copy(
+                activeProfile = profile,
+                boundProfile = bound ?: it.boundProfile,
                 data = loadingModel(profile),
                 financeDocument = null,
                 financeStatus = Freshness.LOADING,
@@ -483,18 +499,20 @@ class VaultViewModel(
                         }
                         val loaded = withContext(Dispatchers.Default) { source.load(profile) }
                         if (!isCurrentLoad(profile, generation)) return@supervisorScope
+                        val bound = boundProfileProvider?.invoke() ?: _state.value.boundProfile
                         if (
                             loaded.data.rowReadDiagnostics.any {
                                 it.failure == RowReadFailure.VIEWER_NOT_ALLOWED
                             } &&
-                            _state.value.boundProfile != null &&
-                            _state.value.boundProfile != profile
+                            bound != null &&
+                            bound != profile
                         ) {
-                            adoptBoundProfile(requireNotNull(_state.value.boundProfile))
+                            adoptBoundProfile(bound)
                             return@supervisorScope
                         }
                         liveModel = loaded.data
                         liveUnauthorized = loaded.unauthorized
+                        if (!loaded.unauthorized) loaded.ownerRevisions?.let(ownerRevisionTracker::seed)
                         _state.update { current ->
                             if (!isCurrentLoad(current, profile, generation)) {
                                 current
@@ -521,7 +539,7 @@ class VaultViewModel(
                     _state.update { current ->
                         current.copy(
                             data = current.data.markRowsError("row refresh failed"),
-                            staleAuthorization = true,
+                            staleAuthorization = current.rowUnauthorized || current.financeUnauthorized,
                             rowReadDiagnostics = setOf(
                                 RowReadDiagnostic(RowReadProjection.TRANSACTIONS, RowReadFailure.MALFORMED_PAYLOAD),
                             ),
@@ -662,6 +680,7 @@ private val FAILURE_DISPLAY_ORDER =
         RowReadFailure.READ_TOKEN_INVALID,
         RowReadFailure.SERVER_REJECTED,
         RowReadFailure.VIEWER_NOT_ALLOWED,
+        RowReadFailure.PROFILE_BINDING_REQUIRED,
         RowReadFailure.MALFORMED_PAYLOAD,
         RowReadFailure.HTTP,
         RowReadFailure.OFF_TAILNET,
@@ -681,6 +700,7 @@ private val RowReadFailure.titleRes: Int
         RowReadFailure.READ_TOKEN_INVALID -> R.string.convex_row_failure_unauthorized_title
         RowReadFailure.SERVER_REJECTED -> R.string.convex_row_failure_server_rejected_title
         RowReadFailure.VIEWER_NOT_ALLOWED -> R.string.convex_row_failure_server_rejected_title
+        RowReadFailure.PROFILE_BINDING_REQUIRED -> R.string.convex_row_failure_profile_binding_required_title
         RowReadFailure.MALFORMED_PAYLOAD -> R.string.convex_row_failure_malformed_payload_title
     }
 
@@ -697,6 +717,7 @@ private val RowReadFailure.detailRes: Int
         RowReadFailure.READ_TOKEN_INVALID -> R.string.convex_row_failure_unauthorized_detail
         RowReadFailure.SERVER_REJECTED -> R.string.convex_row_failure_server_rejected_detail
         RowReadFailure.VIEWER_NOT_ALLOWED -> R.string.convex_row_failure_server_rejected_detail
+        RowReadFailure.PROFILE_BINDING_REQUIRED -> R.string.convex_row_failure_profile_binding_required_detail
         RowReadFailure.MALFORMED_PAYLOAD -> R.string.convex_row_failure_malformed_payload_detail
     }
 

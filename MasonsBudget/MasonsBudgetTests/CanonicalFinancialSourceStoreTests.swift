@@ -122,7 +122,7 @@ final class CanonicalFinancialSourceStoreTests: XCTestCase {
 /// Holds one request even after cancellation, as a transport that has already
 /// received its response may do. The request's value is captured before waiting.
 private actor FinancialResponseGate {
-    static let paths = ["tables:listBtcBalanceDocuments", "tables:listIncome", "tables:listBtcBillPaysPage"]
+    static let paths = ["tables:listBtcBalanceDocuments", "tables:listIncomePage", "tables:listBtcBillPaysPage"]
 
     private let heldPath: String?
     private let failsWhenReleased: Bool
@@ -191,8 +191,10 @@ private actor FinancialResponseGate {
         default:
             throw URLError(.unsupportedURL)
         }
-        let pageRows: [[String: Any]] = path == Self.paths[2] && viewer != "mason" && owner != "victor" ? [] : [row]
-        let value: [String: Any] = path == Self.paths[2]
+        let pageRows: [[String: Any]] = (path == Self.paths[2] && viewer != "mason" && owner != "victor")
+            || (path == Self.paths[1] && viewer == "victor" && owner != "victor")
+            ? [] : [row]
+        let value: [String: Any] = path == Self.paths[1] || path == Self.paths[2]
             ? ["contractVersion": 1, "owner": owner, "rows": pageRows, "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
             : ["complete": true, "rows": [row]]
         let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])

@@ -64,7 +64,6 @@ internal data class BtcBillPayWriteRequest(
     val feeUsdCents: Long,
     val note: String? = null,
     val reference: String? = null,
-    val bitcoinAccountKey: String? = null,
 )
 
 internal fun canAddBtcBillPay(status: Freshness, owner: FamilyMember): Boolean =

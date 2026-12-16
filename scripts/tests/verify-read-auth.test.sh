@@ -87,6 +87,11 @@ auth_rejection() {
   printf '%s' '200'
 }
 
+structured_auth_rejection() {
+  printf '%s' '{"status":"error","errorData":{"code":"READ_TOKEN_INVALID","message":"invalid read token"},"errorMessage":"SERVER-AUTHORED-ERROR-DETAIL"}' >"$output"
+  printf '%s' '200'
+}
+
 other_rejection() {
   printf '%s' '{"status":"error","errorData":"SERVER-AUTHORED-OUTAGE-DETAIL","errorMessage":"Server Error"}' >"$output"
   printf '%s' '200'
@@ -98,6 +103,9 @@ case "${VERIFY_READ_AUTH_TEST_SCENARIO:?}" in
     ;;
   wrong_known_good)
     auth_rejection "Unauthorized: invalid read token"
+    ;;
+  structured_auth)
+    structured_auth_rejection
     ;;
   unconfigured)
     auth_rejection "Unauthorized: CONVEX_READ_TOKEN is not configured"
@@ -224,6 +232,7 @@ printf 'ok - default MBP URL without --url\n'
 run_case "verified enforcement" enforced present 0 ENFORCED --verbose
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED
 run_case "wrong supplied known-good credential" wrong_known_good present 1 WRONG-KNOWN-GOOD
+run_case "structured read token rejection" structured_auth present 1 WRONG-KNOWN-GOOD
 run_case "deployment token unconfigured" unconfigured present 1 TOKEN-UNCONFIGURED
 run_case "server outage" outage present 1 OUTAGE
 run_case "transport outage" transport_outage present 1 OUTAGE

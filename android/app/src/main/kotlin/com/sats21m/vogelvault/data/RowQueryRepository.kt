@@ -16,6 +16,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.math.BigInteger
 
 /** Public table counts used to verify a complete backfill. */
@@ -121,6 +123,12 @@ interface RowQueryRepository {
     suspend fun rowCounts(): ConvexResult<RowCounts>
 }
 
+internal interface RevisionScopeController {
+    fun beginRevisionScope(viewer: FamilyMember)
+    fun endRevisionScope(viewer: FamilyMember)
+    fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions?
+}
+
 object DisabledRowQueryRepository : RowQueryRepository {
     override suspend fun listTransactions(
         viewer: FamilyMember,
@@ -184,7 +192,29 @@ object DisabledRowQueryRepository : RowQueryRepository {
 
 internal class ConvexRowQueryRepository(
     private val client: ConvexQueryClient,
-) : RowQueryRepository {
+) : RowQueryRepository, RevisionScopeController {
+    private val revisionMutex = Mutex()
+    private var scopedRevision: Pair<FamilyMember, ConvexResult<OwnerRevisions>>? = null
+
+    override fun beginRevisionScope(viewer: FamilyMember) {
+        scopedRevision = viewer to ConvexResult.Disabled
+    }
+
+    override fun endRevisionScope(viewer: FamilyMember) {
+        if (scopedRevision?.first == viewer) scopedRevision = null
+    }
+
+    override fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions? =
+        scopedRevision?.takeIf { it.first == viewer }?.second?.valueOrNull()
+
+    private suspend fun ownerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
+        revisionMutex.withLock {
+            scopedRevision?.takeIf { it.first == viewer && it.second !is ConvexResult.Disabled }?.second
+                ?: client.query(ConvexQuery.GetOwnerRevisions(viewer)).decodeOwnerRevisions().also {
+                    if (scopedRevision?.first == viewer) scopedRevision = viewer to it
+                }
+        }
+
     override suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
         client.query(ConvexQuery.GetOwnerRevisions(viewer)).decodeOwnerRevisions()
     override suspend fun listTransactions(
@@ -207,26 +237,49 @@ internal class ConvexRowQueryRepository(
         done: Boolean?,
         limit: Int?,
     ): ConvexResult<RowSnapshot<TodoItem>> {
-        suspend fun page(doneValue: Boolean) = pageRows(
-            viewer = viewer,
-            owners = listOf(viewer),
-            month = null,
-            limit = limit,
-            query = { owner, cursor, size -> ConvexPagedQuery.Todos(viewer, owner, doneValue, cursor, size) },
-            decode = PublicTodoDto::decode,
-            map = PublicTodoDto::toDomain,
-            comparator = todoComparator(),
-        )
-        if (done != null) return page(done)
+        if (done != null) {
+            return pageRows(
+                viewer = viewer,
+                owners = listOf(viewer),
+                month = null,
+                limit = limit,
+                query = { owner, cursor, size -> ConvexPagedQuery.Todos(viewer, owner, done, cursor, size) },
+                decode = PublicTodoDto::decode,
+                map = PublicTodoDto::toDomain,
+                comparator = todoComparator(),
+            )
+        }
         return coroutineScope {
-            val openDeferred = async { page(false) }
-            val closedDeferred = async { page(true) }
-            val open = openDeferred.await()
-            val closed = closedDeferred.await()
-            if (open !is ConvexResult.Ok) return@coroutineScope open
-            if (closed !is ConvexResult.Ok) return@coroutineScope closed
-            val rows = (open.value.rows + closed.value.rows)
-                .sortedWith(compareByDescending<TodoItem> { it.updatedAtMs }.thenByDescending { it.id })
+            val revisions = ownerRevisions(viewer)
+            if (revisions !is ConvexResult.Ok) return@coroutineScope revisions.asFailure()
+            if (revisions.value.owners.none { it.owner == viewer }) {
+                return@coroutineScope ConvexResult.Ok(RowSnapshot(emptyList(), complete = true))
+            }
+            val fence = PagedRowsRevisionFence()
+            suspend fun page(doneValue: Boolean) = PagedRowAssembler.collect(
+                owners = listOf(viewer),
+                comparator = todoComparator(),
+                revisionFence = fence,
+                fetch = { owner, cursor ->
+                    when (val result = client.query(ConvexPagedQuery.Todos(viewer, owner, doneValue, cursor, PAGE_SIZE))
+                        .decodePagedRows(PublicTodoDto::decode, PublicTodoDto::toDomain)) {
+                        is ConvexResult.Ok -> result.value
+                        else -> throw PagedRowsFetchException(result)
+                    }
+                },
+            )
+            val open = async { page(false) }.await()
+            val closed = async { page(true) }.await()
+            val openRows = open.getOrElse { error ->
+                (error as? PagedRowsFetchException)?.result?.let { return@coroutineScope it.asFailure() }
+                return@coroutineScope ConvexResult.Failed(ConvexFailure.ServerRejected(code = error.message ?: "MALFORMED_PAYLOAD"))
+            }
+            val closedRows = closed.getOrElse { error ->
+                (error as? PagedRowsFetchException)?.result?.let { return@coroutineScope it.asFailure() }
+                return@coroutineScope ConvexResult.Failed(ConvexFailure.ServerRejected(code = error.message ?: "MALFORMED_PAYLOAD"))
+            }
+            val rows = (openRows + closedRows)
+                .sortedWith(todoComparator())
             ConvexResult.Ok(RowSnapshot(limit?.let(rows::take) ?: rows, complete = true))
         }
     }
@@ -326,42 +379,34 @@ internal class ConvexRowQueryRepository(
         comparator: Comparator<Result>,
     ): ConvexResult<RowSnapshot<Result>> {
         require(month == null || MONTH.matches(month)) { "month must be yyyy-MM" }
-        repeat(3) { _ ->
-            val revisions = client.query(ConvexQuery.GetOwnerRevisions(viewer)).decodeOwnerRevisions()
-            if (revisions !is ConvexResult.Ok) return revisions.asFailure()
-            val selectedOwners = owners.filter { owner -> revisions.value.owners.any { it.owner == owner } }
-            val result = mutableListOf<Result>()
-            var restart = false
-            for (owner in selectedOwners) {
-                var cursor: String? = null
-                var pages = 0
-                var pageFence: Double? = null
-                var pageDone = false
-                do {
-                    if (++pages > MAX_PAGES) {
-                        return ConvexResult.Failed(ConvexFailure.ServerRejected(code = "MALFORMED_PAYLOAD"))
-                    }
-                    val pageResult = client.query(query(owner, cursor, PAGE_SIZE)).decodePagedRows(decode, map)
-                    if (pageResult !is ConvexResult.Ok) return pageResult.asFailure()
-                    if (pageFence == null) pageFence = pageResult.value.domainRevision
-                    else if (pageResult.value.domainRevision != pageFence) {
-                        restart = true
-                        break
-                    }
-                    result += pageResult.value.rows
-                    cursor = pageResult.value.nextCursor
-                    pageDone = pageResult.value.isDone
-                } while (!pageDone)
-                if (restart) break
+        val revisions = ownerRevisions(viewer)
+        if (revisions !is ConvexResult.Ok) return revisions.asFailure()
+        val selectedOwners = owners.filter { owner -> revisions.value.owners.any { it.owner == owner } }
+        val assembled = PagedRowAssembler.collect(
+            owners = selectedOwners,
+            comparator = comparator,
+            pageCeiling = MAX_PAGES,
+            fetch = { owner, cursor ->
+                when (val pageResult = client.query(query(owner, cursor, PAGE_SIZE)).decodePagedRows(decode, map)) {
+                    is ConvexResult.Ok -> pageResult.value
+                    else -> throw PagedRowsFetchException(pageResult)
+                }
+            },
+        )
+        val rows = assembled.getOrElse { error ->
+            (error as? PagedRowsFetchException)?.result?.let { return it.asFailure() }
+            val code = when (error.message) {
+                PagedRowsFailure.REVISION_CHANGED.name -> "REVISION_RESTART_EXHAUSTED"
+                PagedRowsFailure.PAGE_CEILING.name,
+                PagedRowsFailure.MALFORMED_PAYLOAD.name,
+                -> "MALFORMED_PAYLOAD"
+                else -> "MALFORMED_PAYLOAD"
             }
-            if (!restart) {
-                val filtered = month?.let { m -> result.filter { rowMonth(it) == m } } ?: result
-                val sorted = filtered.sortedWith(comparator)
-                val bounded = limit?.let { sorted.take(it) } ?: sorted
-                return ConvexResult.Ok(RowSnapshot(bounded, complete = true))
-            }
+            return ConvexResult.Failed(ConvexFailure.ServerRejected(code = code))
         }
-        return ConvexResult.Failed(ConvexFailure.ServerRejected(code = "REVISION_RESTART_EXHAUSTED"))
+        val filtered = month?.let { m -> rows.filter { rowMonth(it) == m } } ?: rows
+        val bounded = limit?.let { filtered.take(it) } ?: filtered
+        return ConvexResult.Ok(RowSnapshot(bounded, complete = true))
     }
 }
 
@@ -385,11 +430,12 @@ private fun <Dto, Result> ConvexResult<ConvexValue>.decodeRows(
 private const val PAGE_SIZE = 250
 private const val MAX_PAGES = 200
 private val MONTH = Regex("\\d{4}-(0[1-9]|1[0-2])")
+private val NATURAL_PART = Regex("\\d+|\\D+")
 
 /** Natural string ordering used by the Linux and Swift clients for same-day IDs. */
 internal fun naturalCompare(left: String, right: String): Int {
-    val leftParts = Regex("\\d+|\\D+").findAll(left).map { it.value }.toList()
-    val rightParts = Regex("\\d+|\\D+").findAll(right).map { it.value }.toList()
+    val leftParts = NATURAL_PART.findAll(left).map { it.value }.toList()
+    val rightParts = NATURAL_PART.findAll(right).map { it.value }.toList()
     val length = maxOf(leftParts.size, rightParts.size)
     for (index in 0 until length) {
         val a = leftParts.getOrNull(index) ?: return -1
@@ -411,31 +457,31 @@ internal fun naturalCompare(left: String, right: String): Int {
 private fun descendingNatural(left: String, right: String): Int = naturalCompare(right, left)
 
 private fun transactionComparator(): Comparator<Transaction> = Comparator { left, right ->
-    descendingNatural(left.date, right.date).takeIf { it != 0 }
+    right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)
 }
 
 private fun incomeComparator(): Comparator<IncomeRow> = Comparator { left, right ->
-    descendingNatural(left.date, right.date).takeIf { it != 0 }
+    right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)
 }
 
 private fun transferComparator(): Comparator<BtcTransfer> = Comparator { left, right ->
-    descendingNatural(left.date, right.date).takeIf { it != 0 }
+    right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)
 }
 
 private fun buyComparator(): Comparator<BtcBuy> = Comparator { left, right ->
-    descendingNatural(left.date, right.date).takeIf { it != 0 }
+    right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)
 }
 
 private fun billPayComparator(): Comparator<BtcBillPayRow> = Comparator { left, right ->
-    descendingNatural(left.date, right.date).takeIf { it != 0 }
+    right.date.compareTo(left.date).takeIf { it != 0 }
         ?: descendingNatural(left.id, right.id).takeIf { it != 0 }
         ?: descendingNatural(left.owner.key, right.owner.key)
 }

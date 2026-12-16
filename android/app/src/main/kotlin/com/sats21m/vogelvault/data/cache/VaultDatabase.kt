@@ -128,6 +128,7 @@ abstract class VaultDatabase : RoomDatabase() {
             // SQLCipher's native library is unavailable in JVM/Robolectric.
             // Device builds always take the encrypted factory branch.
             if (!isJvmTestRuntime()) {
+                System.loadLibrary("sqlcipher")
                 builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
             }
             return builder.build()
@@ -150,6 +151,9 @@ internal class EncryptedCacheKeyStore(private val context: Context) {
         // Robolectric/JVM has no AndroidKeyStore provider. Keep the production
         // path strict while allowing JVM tests to exercise Room transactions.
         if (!androidKeyStoreAvailable()) {
+            if (!isJvmTestRuntime()) {
+                throw IllegalStateException("AndroidKeyStore is unavailable")
+            }
             return FALLBACK_KEY ?: ByteArray(32).also {
                 SECURE_RANDOM.nextBytes(it)
                 FALLBACK_KEY = it
@@ -207,6 +211,10 @@ internal class EncryptedCacheKeyStore(private val context: Context) {
     private fun androidKeyStoreAvailable(): Boolean = runCatching {
         KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
     }.isSuccess
+
+    private fun isJvmTestRuntime(): Boolean =
+        Build.FINGERPRINT.contains("robolectric", ignoreCase = true) ||
+            runCatching { Class.forName("org.robolectric.Robolectric") }.isSuccess
 
     private companion object {
         const val PREFERENCES = "vogel_vault_cache_key"

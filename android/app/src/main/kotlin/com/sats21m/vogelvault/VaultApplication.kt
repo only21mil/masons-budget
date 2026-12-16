@@ -45,7 +45,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Application-owned identity leases for drafts awaiting a definitive server
@@ -229,8 +228,11 @@ open class VaultApplication : Application() {
         val probe = RowQueryRepositories.convex(convexConfigSource).probeOwnerRevisions(credential.profile)
         if (probe is ConvexResult.Ok) {
             synchronized(convexConfigLock) {
-                storedConvexConfigSource.removeReadToken()
-                convexConfigSource.update(storedConvexConfigSource.current())
+                val currentCredential = storedConvexConfigSource.currentDeviceCredential()
+                if (currentCredential == credential) {
+                    storedConvexConfigSource.removeReadToken()
+                    convexConfigSource.update(storedConvexConfigSource.current())
+                }
             }
         }
     }
@@ -313,8 +315,6 @@ open class VaultApplication : Application() {
     }
 
     private val ledgerMutex = Mutex()
-    private val credentialEpochCounter = AtomicLong(0L)
-    internal val credentialEpoch: Long get() = credentialEpochCounter.get()
 
     /**
      * Destroys the plaintext Room mirror of the household ledger.
@@ -339,7 +339,7 @@ open class VaultApplication : Application() {
 
     /** Process-owned, fire-and-forget entry point for [purgeLedgerCache]. */
     internal open fun launchLedgerCachePurge() {
-        credentialEpochCounter.incrementAndGet()
+        advanceCredentialEpoch()
         applicationScope.launch {
             purgeLedgerCache()
         }
@@ -349,6 +349,22 @@ open class VaultApplication : Application() {
 
     private val storedConvexConfigSource: SecureConvexConfigSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         SecureConvexConfigSource(this)
+    }
+
+    private val credentialEpochState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        kotlinx.coroutines.flow.MutableStateFlow(storedConvexConfigSource.currentCredentialEpoch())
+    }
+
+    internal val credentialEpoch: StateFlow<Long>
+        get() = credentialEpochState
+
+    private fun advanceCredentialEpoch() {
+        val next = runCatching {
+            synchronized(convexConfigLock) {
+                storedConvexConfigSource.advanceCredentialEpoch()
+            }
+        }.getOrElse { credentialEpochState.value + 1L }
+        credentialEpochState.value = next
     }
 
     /**
@@ -385,20 +401,24 @@ open class VaultApplication : Application() {
         readBootstrapRepository.connect(
             bundledPair = bundledReadBootstrapPair(),
             requestTodoWrite = bundledReadBootstrapRequestsTodoWrite(),
-        ).also { status -> if (status == ReadBootstrapStatus.CONNECTED) credentialEpochCounter.incrementAndGet() }
+        ).also { status -> if (status == ReadBootstrapStatus.CONNECTED) advanceCredentialEpoch() }
 
     internal open fun boundProfile(): FamilyMember? =
         synchronized(convexConfigLock) { storedConvexConfigSource.currentDeviceCredential()?.profile }
 
-    private val rowDataSource: CachedRowDataSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        CachedRowDataSource(
-            remote = RowQueryRepositories.convex(convexConfigSource),
-            dao = database.cacheDao(),
-            configSource = convexConfigSource,
-            onUnauthorized = ::recoverRejectedConvexConfig,
-            onReadTokenInvalid = ::recoverRejectedReadToken,
-            credentialEpoch = { credentialEpoch },
-        )
+    private val rowDataSource: CachedRowDataSource? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        runCatching {
+            CachedRowDataSource(
+                remote = RowQueryRepositories.convex(convexConfigSource),
+                dao = database.cacheDao(),
+                configSource = convexConfigSource,
+                onUnauthorized = ::recoverRejectedConvexConfig,
+                onReadTokenInvalid = ::recoverRejectedReadToken,
+                credentialEpoch = { credentialEpoch.value },
+                credentialEpochState = credentialEpoch,
+                ledgerMutex = ledgerMutex,
+            )
+        }.getOrNull()
     }
 
     internal val transactionActions by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -546,7 +566,7 @@ open class VaultApplication : Application() {
         synchronized(convexConfigLock) {
             storedConvexConfigSource.update(next)
             convexConfigSource.update(next)
-            credentialEpochCounter.incrementAndGet()
+            advanceCredentialEpoch()
         }
     }
 
@@ -574,17 +594,17 @@ open class VaultApplication : Application() {
 
     private fun recoverRejectedConvexConfig(rejected: ConvexConfig): Boolean =
         synchronized(convexConfigLock) {
-            recoverRejectedStoredConvexConfig(
+            val storedMatches = storedConvexConfigSource.current().hasSameCredentialAs(rejected)
+            val effectiveMatches = convexConfigSource.current().hasSameCredentialAs(rejected)
+            val recovered = recoverRejectedStoredConvexConfig(
                 rejected = rejected,
                 stored = storedConvexConfigSource,
                 effective = convexConfigSource,
             )
-        }.also {
-            // The 401 self-heal destroyed (or refused) the read credential, so
-            // the cached ledger is no longer backed by any working grant. Purge
-            // it on every rejection, not only when the compare-and-clear won:
-            // a credential the server rejects must not keep rendering its data.
-            launchLedgerCachePurge()
+            if (storedMatches || effectiveMatches) {
+                launchLedgerCachePurge()
+            }
+            recovered
         }
 
     private fun recoverRejectedReadToken(rejected: ConvexConfig): Boolean =
@@ -594,9 +614,10 @@ open class VaultApplication : Application() {
                 val current = storedConvexConfigSource.current()
                 if (!current.hasSameReadConfigurationAs(rejected)) return@synchronized false
                 storedConvexConfigSource.removeReadToken()
-                convexConfigSource.update(storedConvexConfigSource.current())
+                val updated = storedConvexConfigSource.current()
+                convexConfigSource.update(updated)
                 launchLedgerCachePurge()
-                true
+                updated.allowsRemoteRead
             } catch (_: IOException) {
                 false
             }

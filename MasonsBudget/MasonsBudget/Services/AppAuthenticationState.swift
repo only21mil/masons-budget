@@ -116,7 +116,10 @@ struct AppAuthenticationState {
 
     private func canSwitch(to target: FamilyMember) -> Bool {
         guard isUnlocked, let source = FamilyMember(rawValue: profileRaw) else { return false }
-        return target != source && source.allowedSwitchTargets.contains(target)
+        let authority = AppWritebackConfig.boundProfile ?? source
+        return target != source && (authority.isAdult
+            ? authority.allowedSwitchTargets.contains(target)
+            : target == authority)
     }
 
     private mutating func commit(_ pending: Attempt, at: TimeInterval) -> Outcome? {

@@ -229,6 +229,19 @@ internal class SecureConvexConfigSource internal constructor(
             readDeviceCredentialLocked()
         }
 
+    /** Durable, encrypted cache-generation epoch shared across process restarts. */
+    internal fun currentCredentialEpoch(): Long = synchronized(lock) {
+        runCatching { currentCredentialEpochLocked() }.getOrDefault(0L)
+    }
+
+    internal fun advanceCredentialEpoch(): Long = synchronized(lock) {
+        val next = Math.addExact(currentCredentialEpochLocked(), 1L)
+        val editor = preferences.edit()
+        putOrRemove(editor, KEY_CREDENTIAL_EPOCH, next.toString())
+        if (!editor.commit()) throw IOException("credential epoch could not be persisted")
+        next
+    }
+
     private fun readDeviceCredentialLocked(): ConvexDeviceCredential? =
         runCatching {
             val deviceId = read(KEY_DEVICE_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return@runCatching null
@@ -239,6 +252,9 @@ internal class SecureConvexConfigSource internal constructor(
             } ?: DeviceCapabilities.legacy
             ConvexDeviceCredential(deviceId, deviceToken, profile, capabilities)
         }.getOrNull()
+
+    private fun currentCredentialEpochLocked(): Long =
+        read(KEY_CREDENTIAL_EPOCH)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
     private fun clearReadConfigurationLocked() {
         val editor = preferences.edit()
@@ -302,6 +318,7 @@ internal class SecureConvexConfigSource internal constructor(
         const val KEY_DEVICE_TOKEN = "device_token"
         const val KEY_DEVICE_PROFILE = "device_profile"
         const val KEY_DEVICE_CAPABILITIES = "device_capabilities"
+        const val KEY_CREDENTIAL_EPOCH = "credential_epoch"
     }
 }
 
@@ -323,8 +340,9 @@ internal interface ConfigCipher {
     ): String
 }
 
-private class AndroidKeyStoreConfigCipher(
+internal class AndroidKeyStoreConfigCipher internal constructor(
     private val alias: String,
+    private val testKey: SecretKey? = null,
 ) : ConfigCipher {
     override fun encrypt(
         field: String,
@@ -357,7 +375,7 @@ private class AndroidKeyStoreConfigCipher(
             } catch (error: IllegalArgumentException) {
                 throw GeneralSecurityException("invalid encrypted config encoding", error)
             }
-        if (payload.size <= 1 + IV_BYTES + GCM_TAG_BYTES) {
+        if (payload.size < 1 + IV_BYTES + GCM_TAG_BYTES) {
             throw GeneralSecurityException("encrypted config payload is truncated")
         }
         val buffer = ByteBuffer.wrap(payload)
@@ -374,6 +392,7 @@ private class AndroidKeyStoreConfigCipher(
     }
 
     private fun key(): SecretKey {
+        testKey?.let { return it }
         val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
         (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
 

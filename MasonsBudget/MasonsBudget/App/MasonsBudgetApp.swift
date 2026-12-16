@@ -85,6 +85,8 @@ struct MasonsBudgetApp: App {
     @State private var profileSyncTask: Task<Void, Never>?
     @State private var foregroundSyncID = UUID()
     @State private var profileSyncID = UUID()
+    @State private var credentialEpoch = CredentialEpoch.value
+    @State private var credentialDiagnostic: String?
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceModeRaw) ?? .system
@@ -107,9 +109,12 @@ struct MasonsBudgetApp: App {
             ZStack {
                 if authentication.isUnlocked {
                     ContentView()
-                        .task {
-                            _ = CredentialScrubber.scrubChildSyncTokenIfNeeded()
+                        .task(id: "\(selectedMember)-\(credentialEpoch)") {
+                            let childScrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded()
                             _ = await CredentialScrubber.scrubIfDeviceAuthenticated()
+                            credentialDiagnostic = (!childScrubbed || !ConvexConfig.syncToken.isEmpty)
+                                ? "Admin token still present"
+                                : nil
                             await syncFromConvex()
                             guard authentication.isUnlocked, !Task.isCancelled else { return }
                             startPriceRefresh()
@@ -180,6 +185,9 @@ struct MasonsBudgetApp: App {
                     startProfileSync()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: CredentialEpoch.didChange)) { _ in
+                credentialEpoch = CredentialEpoch.value
+            }
             .onChange(of: authentication.isUnlocked) { _, unlocked in
                 if !unlocked {
                     ConvexSyncExecutionGate.shared.invalidateSession()
@@ -199,6 +207,18 @@ struct MasonsBudgetApp: App {
             .environmentObject(taskUndoStore)
             .themed()
             .preferredColorScheme(appearanceMode.colorScheme)
+            .overlay(alignment: .top) {
+                if let credentialDiagnostic {
+                    Text(credentialDiagnostic)
+                        .ledgerType(.rowPrimary)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                        .padding(.top, 8)
+                }
+            }
             }
         }
         .modelContainer(sharedModelContainer)
@@ -354,7 +374,7 @@ struct MasonsBudgetApp: App {
             windows.subscriptionEnded(windowID) { retryController.cancel() }
         }
         let args = ConvexSubscriptionClient.ownerRevisionArguments(
-            viewer: selectedMember,
+            viewer: (AppWritebackConfig.boundProfile ?? FamilyMember(rawValue: selectedMember) ?? .victor).rawValue,
             hasBoundDevice: AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil,
             deviceID: AppWritebackConfig.deviceID,
             deviceToken: AppWritebackConfig.deviceToken,

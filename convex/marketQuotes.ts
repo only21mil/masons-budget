@@ -2,7 +2,10 @@ import { ConvexError, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, query } from "./_generated/server";
-import { timingSafeEqualStrings } from "./deviceAuth";
+import {
+  authenticateDeviceForRead,
+  timingSafeEqualStrings,
+} from "./deviceAuth";
 import {
   MARKET_SYMBOLS,
   acquireFixedMarketQuotes,
@@ -124,13 +127,33 @@ function unavailableQuote(
 
 /** Authenticated, structurally complete snapshot for Linux and Android. */
 export const getSnapshot = query({
-  args: { token: v.optional(v.string()) },
+  args: {
+    token: v.optional(v.string()),
+    deviceId: v.optional(v.string()),
+    deviceToken: v.optional(v.string()),
+  },
   returns: v.object({
     quotes: v.array(snapshotQuoteValidator),
     complete: v.literal(true),
   }),
-  handler: async (ctx, { token }) => {
-    validateReadToken(token);
+  handler: async (ctx, { token, deviceId, deviceToken }) => {
+    if (deviceId !== undefined || deviceToken !== undefined) {
+      if (deviceId === undefined || deviceToken === undefined) {
+        throw new ConvexError({
+          code: "VALIDATION_FAILED",
+          message: "Malformed device credential.",
+        });
+      }
+      const device = await authenticateDeviceForRead(ctx, deviceId, deviceToken);
+      if (device.profile === undefined) {
+        throw new ConvexError({
+          code: "PROFILE_BINDING_REQUIRED",
+          message: "This device credential is not bound to a profile.",
+        });
+      }
+    } else {
+      validateReadToken(token);
+    }
     const quotes = [];
     const nowMs = Date.now();
     for (const symbol of MARKET_SYMBOLS) {

@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { freshSecret, setDeploymentEnv, testConvex, useIsolatedDeploymentEnv } from "./harness.test-utils";
 
 useIsolatedDeploymentEnv();
-const page = "tables:listTransactionsPage" as unknown as FunctionReference<"query", "public", { viewer: "victor"; owner: "victor"; cursor: string | null; pageSize: number; token: string }, { rows: unknown[]; isDone: boolean; nextCursor: string | null; domainRevision: number }>;
+const page = "tables:listTransactionsPage" as unknown as FunctionReference<"query", "public", { viewer: "victor" | "mason" | "maddox"; owner: "victor" | "mason" | "maddox"; cursor: string | null; pageSize: number; token: string }, { rows: Array<Record<string, unknown>>; isDone: boolean; nextCursor: string | null; domainRevision: number }>;
+const fixture = JSON.parse(readFileSync(new URL("../shared/domain/fixtures/over-cap-ledger.json", import.meta.url), "utf8")) as {
+  transactions: Array<{ txId: string; owner: "victor" | "mason" | "maddox"; date: string; amountCents: string; category: string }>;
+};
 
 describe("cursor-paged reads", () => {
   it("returns a bounded page and a revision fence", async () => {
@@ -48,4 +51,43 @@ describe("cursor-paged reads", () => {
     }
     expect(pages).toBe(3);
   });
+
+  it("assembles every multi-owner over-cap fixture row and preserves sums", async () => {
+    const t = testConvex();
+    const token = freshSecret();
+    setDeploymentEnv({ CONVEX_READ_TOKEN: token });
+    await t.run(async (ctx) => {
+      for (const row of fixture.transactions) {
+        await ctx.db.insert("transactions", {
+          txId: row.txId,
+          owner: row.owner,
+          date: row.date,
+          month: row.date.slice(0, 7),
+          merchant: "over-cap",
+          amountCents: BigInt(row.amountCents),
+          category: row.category,
+          sourceFile: row.owner === "victor" ? "transactions" : `${row.owner}-transactions`,
+          updatedAtMs: 1,
+        });
+      }
+    });
+    const pageForOwner = async (owner: "victor" | "mason" | "maddox") => {
+      let cursor: string | null = null;
+      const rows: Array<{ amountCents: bigint }> = [];
+      while (true) {
+        const result = await t.query(page, { viewer: owner, owner, cursor, pageSize: 500, token });
+        rows.push(...result.rows as Array<{ amountCents: bigint }>);
+        if (result.isDone) return rows;
+        cursor = result.nextCursor;
+      }
+    };
+    for (const owner of ["victor", "mason", "maddox"] as const) {
+      const expected = fixture.transactions.filter((row) => row.owner === owner);
+      const rows = await pageForOwner(owner);
+      assert.equal(rows.length, expected.length, owner);
+      assert.equal(rows.reduce((sum, row) => sum + row.amountCents, 0n), expected.reduce((sum, row) => sum + BigInt(row.amountCents), 0n), owner);
+    }
+  });
 });
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";

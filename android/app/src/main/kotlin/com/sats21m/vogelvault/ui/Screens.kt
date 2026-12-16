@@ -375,6 +375,8 @@ fun ScreenHost(
     if (showBtcBuyEditor) {
         BtcBuyEntrySheet(
             owner = state.activeProfile,
+            bitcoinAccounts = accountsInput.visibleTo(state.activeProfile)
+                .filter { it.owner.ledgerOwner == state.activeProfile.ledgerOwner },
             quoteCents = state.liveBitcoinQuote()?.priceCents ?: 0L,
             onDismiss = { showBtcBuyEditor = false },
             onWriteSucceeded = onWriteSucceeded,

@@ -16,6 +16,7 @@ import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.RowReadModelLoader
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
+import com.sats21m.vogelvault.data.RevisionScopeController
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcTransfer
 import com.sats21m.vogelvault.domain.BtcBuy
@@ -29,7 +30,14 @@ import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 data class CachedReadModel(
     val data: ReadModel,
@@ -39,7 +47,23 @@ data class CachedReadModel(
 data class LoadedReadModel(
     val data: ReadModel,
     val unauthorized: Boolean,
+    val ownerRevisions: OwnerRevisions? = null,
 )
+
+private class CacheBatch {
+    var transactions: List<TransactionCacheRow>? = null
+    var todos: List<TodoCacheRow>? = null
+    var btcBuys: List<BtcBuyCacheRow>? = null
+    var btcAccounts: List<BtcAccountCacheRow>? = null
+    var completeTransactions = false
+    var completeTodos = false
+    var completeBtcBuys = false
+    var completeBtcAccounts = false
+
+    fun complete(): Boolean =
+        completeTransactions && completeTodos && completeBtcBuys && completeBtcAccounts &&
+            transactions != null && todos != null && btcBuys != null && btcAccounts != null
+}
 
 /**
  * Composes the direct row loader with stale-tolerant Room snapshots.
@@ -58,10 +82,13 @@ class CachedRowDataSource(
     private val onUnauthorized: (ConvexConfig) -> Boolean = { false },
     private val onReadTokenInvalid: (ConvexConfig) -> Boolean = { false },
     private val credentialEpoch: () -> Long = { 0L },
+    private val credentialEpochState: StateFlow<Long>? = null,
+    private val ledgerMutex: Mutex = Mutex(),
 ) {
     suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
         remote.probeOwnerRevisions(viewer)
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observe(viewer: FamilyMember): Flow<CachedReadModel> {
         val transactionsKey = CacheQueryKeys.transactions(viewer.key)
         val todosKey = CacheQueryKeys.todos(viewer.key)
@@ -91,8 +118,10 @@ class CachedRowDataSource(
                 cachedSlice(rows.map { it.toDomain() }, snapshot, "Convex rows · bitcoin accounts")
             }
 
-        val generation = dao.observeLatestGeneration(viewer.key, credentialEpoch())
-        return combine(transactions, todos, btcBuys, btcAccounts, generation) { tx, task, buys, accounts, committed ->
+        val epochs = credentialEpochState ?: MutableStateFlow(credentialEpoch())
+        return epochs.flatMapLatest { epoch ->
+            val generation = dao.observeLatestGeneration(viewer.key, epoch)
+            combine(transactions, todos, btcBuys, btcAccounts, generation) { tx, task, buys, accounts, committed ->
             if (committed == null) {
                 return@combine CachedReadModel(
                     data = unavailableReadModel(),
@@ -113,18 +142,39 @@ class CachedRowDataSource(
                     ),
                 staleAuthorization = slices.any { it.unauthorized },
             )
+            }
         }
     }
 
     suspend fun load(viewer: FamilyMember): LoadedReadModel {
+        val startEpoch = credentialEpoch()
         val first = loadOnce(viewer)
-        if (!first.loaded.unauthorized && first.loaded.data.isCompleteCacheGeneration()) {
-            dao.commitCacheGeneration(viewer.key, credentialEpoch(), clock())
-        }
         return if (first.retryWithFallback) {
-            loadOnce(viewer).loaded
+            val retryEpoch = credentialEpoch()
+            val retry = loadOnce(viewer)
+            commitIfCurrent(viewer, retryEpoch, retry)
+            retry.loaded
         } else {
+            commitIfCurrent(viewer, startEpoch, first)
             first.loaded
+        }
+    }
+
+    private suspend fun commitIfCurrent(viewer: FamilyMember, startEpoch: Long, attempt: LoadAttempt) {
+        if (attempt.loaded.unauthorized || !attempt.loaded.data.isCompleteCacheGeneration() || !attempt.batch.complete()) return
+        ledgerMutex.withLock {
+            if (credentialEpoch() != startEpoch) return@withLock
+            withContext(Dispatchers.IO) {
+                dao.commitCachedRows(
+                    viewerKey = viewer.key,
+                    credentialEpoch = startEpoch,
+                    committedAtMs = clock(),
+                    transactions = requireNotNull(attempt.batch.transactions),
+                    todos = requireNotNull(attempt.batch.todos),
+                    btcBuys = requireNotNull(attempt.batch.btcBuys),
+                    btcAccounts = requireNotNull(attempt.batch.btcAccounts),
+                )
+            }
         }
     }
 
@@ -133,11 +183,13 @@ class CachedRowDataSource(
         val readTokenInvalid = AtomicBoolean(false)
         val rejectionHandled = AtomicBoolean(false)
         val retryWithFallback = AtomicBoolean(false)
+        val batch = CacheBatch()
         val requestConfig = configSource?.current()
         val cachingRepository =
             CachingRowQueryRepository(
                 remote = remote,
                 dao = dao,
+                batch = batch,
                 clock = clock,
                 onUnauthorized = {
                     unauthorized.set(true)
@@ -153,7 +205,8 @@ class CachedRowDataSource(
                     }
                 },
             )
-        val data = RowReadModelLoader(cachingRepository, clock).load(viewer)
+        val loader = RowReadModelLoader(cachingRepository, clock)
+        val data = loader.load(viewer)
         val currentConfig = configSource?.current()
         val recoveredConcurrently =
             (unauthorized.get() || readTokenInvalid.get()) &&
@@ -161,8 +214,9 @@ class CachedRowDataSource(
                 currentConfig?.allowsRemoteRead == true &&
                 !currentConfig.hasSameReadConfigurationAs(requestConfig)
         return LoadAttempt(
-            loaded = LoadedReadModel(data, unauthorized.get()),
+            loaded = LoadedReadModel(data, unauthorized.get(), loader.lastOwnerRevisions),
             retryWithFallback = retryWithFallback.get() || recoveredConcurrently,
+            batch = batch,
         )
     }
 }
@@ -196,15 +250,28 @@ private fun unavailableReadModel(): ReadModel {
 private data class LoadAttempt(
     val loaded: LoadedReadModel,
     val retryWithFallback: Boolean,
+    val batch: CacheBatch,
 )
 
 private class CachingRowQueryRepository(
     private val remote: RowQueryRepository,
     private val dao: VaultCacheDao,
+    private val batch: CacheBatch,
     private val clock: () -> Long,
     private val onUnauthorized: () -> Unit,
     private val onReadTokenInvalid: () -> Unit,
-) : RowQueryRepository {
+) : RowQueryRepository, RevisionScopeController {
+    override fun beginRevisionScope(viewer: FamilyMember) {
+        (remote as? RevisionScopeController)?.beginRevisionScope(viewer)
+    }
+
+    override fun endRevisionScope(viewer: FamilyMember) {
+        (remote as? RevisionScopeController)?.endRevisionScope(viewer)
+    }
+
+    override fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions? =
+        (remote as? RevisionScopeController)?.revisionSnapshot(viewer)
+
     override suspend fun listTransactions(
         viewer: FamilyMember,
         month: String?,
@@ -214,11 +281,7 @@ private class CachingRowQueryRepository(
         val key = CacheQueryKeys.transactions(viewer.key)
         when (result) {
             is ConvexResult.Ok -> {
-                val stamp = clock()
-                dao.replaceTransactions(
-                    queryKey = key,
-                    rows =
-                        result.value.rows.map {
+                batch.transactions = result.value.rows.map {
                             TransactionCacheRow(
                                 sourceFile = it.owner.key,
                                 transactionId = it.id,
@@ -234,11 +297,8 @@ private class CachingRowQueryRepository(
                                 bitcoinAccountKey = it.bitcoinAccountKey,
                                 updatedAtMs = it.updatedAtMs,
                             )
-                        },
-                    fetchedAtMs = stamp,
-                    expectedRowCount = result.value.expectedCount(),
-                    receivedComplete = result.value.complete,
-                )
+                        }
+                batch.completeTransactions = result.value.complete
             }
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
@@ -259,11 +319,7 @@ private class CachingRowQueryRepository(
         val key = CacheQueryKeys.todos(viewer.key)
         when (result) {
             is ConvexResult.Ok -> {
-                val stamp = clock()
-                dao.replaceTodos(
-                    queryKey = key,
-                    rows =
-                        result.value.rows.map {
+                batch.todos = result.value.rows.map {
                             TodoCacheRow(
                                 todoId = it.id,
                                 owner = it.owner,
@@ -282,11 +338,8 @@ private class CachingRowQueryRepository(
                                 updatedAtMs = it.updatedAtMs,
                                 sourceFile = "todos",
                             )
-                        },
-                    fetchedAtMs = stamp,
-                    expectedRowCount = result.value.expectedCount(),
-                    receivedComplete = result.value.complete,
-                )
+                        }
+                batch.completeTodos = result.value.complete
             }
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
@@ -315,11 +368,7 @@ private class CachingRowQueryRepository(
         val key = CacheQueryKeys.btcBuys(viewer.key, scope.cacheKey)
         when (result) {
             is ConvexResult.Ok -> {
-                val stamp = clock()
-                dao.replaceBtcBuys(
-                    queryKey = key,
-                    rows =
-                        result.value.rows.map {
+                batch.btcBuys = result.value.rows.map {
                             BtcBuyCacheRow(
                                 sourceFile = it.owner.key,
                                 buyId = it.id,
@@ -337,11 +386,8 @@ private class CachingRowQueryRepository(
                                 // fetch-local timestamp.
                                 updatedAtMs = it.updatedAtMs,
                             )
-                        },
-                    fetchedAtMs = stamp,
-                    expectedRowCount = result.value.expectedCount(),
-                    receivedComplete = result.value.complete,
-                )
+                        }
+                batch.completeBtcBuys = result.value.complete
             }
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
@@ -362,11 +408,7 @@ private class CachingRowQueryRepository(
         val key = CacheQueryKeys.btcAccounts(viewer.key, scope.cacheKey)
         when (result) {
             is ConvexResult.Ok -> {
-                val stamp = clock()
-                dao.replaceBtcAccounts(
-                    queryKey = key,
-                    rows =
-                        result.value.rows.map {
+                batch.btcAccounts = result.value.rows.map {
                             BtcAccountCacheRow(
                                 owner = it.owner,
                                 accountKey = it.key,
@@ -382,13 +424,10 @@ private class CachingRowQueryRepository(
                                 asOf = "",
                                 schemaVersion = 0L,
                                 sourceFile = it.owner.key,
-                                updatedAtMs = stamp,
+                                updatedAtMs = clock(),
                             )
-                        },
-                    fetchedAtMs = stamp,
-                    expectedRowCount = result.value.expectedCount(),
-                    receivedComplete = result.value.complete,
-                )
+                        }
+                batch.completeBtcAccounts = result.value.complete
             }
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {

@@ -86,7 +86,7 @@ struct AddTransactionView: View {
     @State private var note = ""
     @State private var extraOptionsOpen = false
     @Query(sort: \Transaction.date, order: .reverse) private var history: [Transaction]
-    private enum EntryField: Hashable { case merchant, price, note }
+    private enum EntryField: Hashable { case merchant, price, fee, note }
     @FocusState private var focusedField: EntryField?
     @State private var btcBuyPrice = ""
     @State private var btcBuyFee = ""
@@ -241,6 +241,7 @@ struct AddTransactionView: View {
         .onAppear { restoreDefaults() }
         .onChange(of: method) { _, _ in restoreDefaults() }
         .onChange(of: selectedMemberRaw) { _, _ in restoreDefaults() }
+        .onChange(of: txType) { _, _ in restoreDefaults() }
     }
 
     private var saveButton: some View {
@@ -378,23 +379,30 @@ struct AddTransactionView: View {
                 fieldRow(label: "Price") {
                     TextField("USD per BTC", text: $btcBuyPrice)
                         .focused($focusedField, equals: .price)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
                         .submitLabel(.done).onSubmit { focusedField = nil }
                 }
                 fieldRow(label: "Fee") {
                     TextField("USD", text: $btcBuyFee)
-                        .focused($focusedField, equals: .price)
+                        .focused($focusedField, equals: .fee)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
                 }
             }
-            fieldRow(label: txType == .income ? "Source" : txType == .btcBuy ? "Account" : "Merchant") {
-                TextField(txType == .income ? "Employer or source" : txType == .btcBuy ? "Strike, River…" : "Where?", text: $merchant)
-                    .ledgerType(.rowPrimary)
-                    .focused($focusedField, equals: .merchant)
-                    .submitLabel(.done).onSubmit { focusedField = nil }
-                    .accessibilityIdentifier("entry.merchant")
+            if txType != .btcBuy {
+                fieldRow(label: txType == .income ? "Source" : "Merchant") {
+                    TextField(txType == .income ? "Employer or source" : "Where?", text: $merchant)
+                        .ledgerType(.rowPrimary)
+                        .focused($focusedField, equals: .merchant)
+                        .submitLabel(.done).onSubmit { focusedField = nil }
+                        .accessibilityIdentifier("entry.merchant")
+                }
             }
             if txType == .btcBuy {
-                accountField
-                noteField
+                if activeMember?.ledgerOwner.isAdult == true { accountField }
             } else if txType == .spend {
                 Hairline()
                 fieldRow(label: "Category") {
@@ -437,7 +445,7 @@ struct AddTransactionView: View {
                     noteField
                 }
                 .ledgerType(.rowPrimary).padding(14)
-                if isBitcoinNativeMethod { accountField }
+                if isBitcoinNativeMethod, activeMember?.ledgerOwner.isAdult == true { accountField }
             } else { noteField }
         }
         .foregroundStyle(theme.text)
@@ -479,7 +487,7 @@ struct AddTransactionView: View {
         let defaults = EntryFormDefaults.load(owner: member.ledgerOwner, method: method)
         selectedCategory = scopedCategories.contains { $0.name == defaults.category || $0.displayName == defaults.category } ? defaults.category : ""
         merchant = defaults.merchant
-        if txType == .btcBuy, bitcoinAccountKey == nil {
+        if txType == .btcBuy, member.ledgerOwner.isAdult, bitcoinAccountKey == nil {
             bitcoinAccountKey = adultBtcAccounts.first(where: { $0.key == "river" })?.key ?? adultBtcAccounts.first?.key
         }
     }
@@ -793,14 +801,21 @@ struct AddTransactionView: View {
             rejectSave("Sats, price and dollars don't agree. Check for a missing or extra digit.")
             return
         }
-        guard let accountKey = bitcoinAccountKey, !accountKey.isEmpty else {
-            rejectSave("Choose the Bitcoin account this buy posts to.")
-            return
+        let accountKey: String?
+        if ledgerOwner.isAdult {
+            guard let selected = bitcoinAccountKey, !selected.isEmpty else {
+                rejectSave("Choose the Bitcoin account this buy posts to.")
+                return
+            }
+            accountKey = selected
+        } else {
+            accountKey = nil
         }
-        let source = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        let account = adultBtcAccounts.first(where: { $0.key == bitcoinAccountKey })?.label
-            ?? (source.isEmpty ? "Bitcoin Buy" : source)
+        let account = accountKey.flatMap { key in adultBtcAccounts.first(where: { $0.key == key })?.label }
+            ?? "Bitcoin Buy"
         let date = incomeDate
+        let roundedPrice = Decimal(priceCents) / 100
+        let roundedUSD = Decimal(usdCents) / 100
 
         let buy = BTCBuy(
             id: createIDs.bitcoinBuyID,
@@ -809,8 +824,8 @@ struct AddTransactionView: View {
             accountKey: accountKey,
             amountBTC: btc,
             amountSats: sats,
-            priceUSD: price,
-            usd: usd,
+            priceUSD: roundedPrice,
+            usd: roundedUSD,
             feeUsdCents: (fee * 100).clampedInt64,
             note: note.isEmpty ? "Logged in app" : note,
             loggedBy: "app",
@@ -820,7 +835,7 @@ struct AddTransactionView: View {
             lotId: buy.id,
             date: LegacyTransactionDTO.dateString(from: date),
             sats: sats,
-            basisUsd: usd,
+            basisUsd: roundedUSD,
             label: account,
             owner: ledgerOwner,
         )

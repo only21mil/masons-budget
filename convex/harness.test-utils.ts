@@ -74,7 +74,7 @@ export const api = {
     "marketQuotes:getSnapshot" as unknown as FunctionReference<
       "query",
       "public",
-      { token?: string },
+      { token?: string; deviceId?: string; deviceToken?: string },
       {
         quotes: {
           symbol: "BTC" | "VOO" | "IBIT";

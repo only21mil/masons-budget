@@ -104,7 +104,7 @@ test("mint sends the exact locked wire shape and writes only pairId dot canonica
   ]);
   assert.equal(body.path, "dataFiles:createAndroidReadBootstrap");
   assert.equal(body.args.contract, 2);
-  assert.deepEqual(body.args.capabilities, ANDROID_BOOTSTRAP_CAPABILITIES);
+  assert.deepEqual(body.args.capabilities, []);
   assert.deepEqual(ANDROID_BOOTSTRAP_CAPABILITIES, ["todos:write", "transactions:write", "budget:write", "bitcoin:write"]);
   assert.equal(Object.isFrozen(ANDROID_BOOTSTRAP_CAPABILITIES), true);
   assert.equal(body.args.profile, "victor");

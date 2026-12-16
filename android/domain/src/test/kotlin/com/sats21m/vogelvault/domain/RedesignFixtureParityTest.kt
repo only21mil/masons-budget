@@ -107,6 +107,10 @@ class RedesignFixtureParityTest {
         assertEquals(expected.string("adultTotalSpendCents").toLong(), adultSpend.totalSpend)
         assertEquals(expected.string("adultUncategorisedCents").toLong(), adultSpend.uncategorisedCents)
         assertEquals(expected.string("masonTotalSpendCents").toLong(), masonSpend.totalSpend)
+        val adultMoneyOutTotal = (transactions.map { it.date } + billPays.map { it.date })
+            .distinct()
+            .sumOf { day -> deriveMoneyOutToday(FamilyMember.VICTOR, day, transactions, billPays).totalCents }
+        assertEquals(adultSpend.totalSpend, adultMoneyOutTotal)
     }
 
     private fun budgetFrom(value: JsonObject): Budget = Budget(

@@ -32,7 +32,7 @@ enum AppWriteSyncService {
         FamilyMember,
         TodoDeviceWriteOperation,
         Double?
-    ) async throws -> Void
+    ) async throws -> Double?
     typealias TodoRevisionRead = @MainActor @Sendable (
         String,
         FamilyMember
@@ -428,14 +428,12 @@ enum AppWriteSyncService {
             retryDelayNanoseconds: retryDelay,
             preflight: { writeBlocker(requiresSyncToken: false) },
             write: { payload, activeProfile, operation, baseUpdatedAtMs in
-                let client = AppWritebackClient()
-                let synced = try await client.upsertTodo(
+                try await AppWritebackClient().upsertTodo(
                     payload,
                     activeProfile: activeProfile,
                     operation: operation,
                     baseUpdatedAtMs: baseUpdatedAtMs,
                 )
-                guard synced else { throw AppWriteSyncError.unexpectedPayload }
             },
             readRevision: { id, activeProfile in
                 try await AppWritebackClient().todoRevision(
@@ -529,30 +527,38 @@ enum AppWriteSyncService {
         Task {
             var accepted = writeAlreadyAccepted
             var result = ConvexWriteResult.ok
+            var writeRevision: Double?
             if !accepted {
-                result = await withRetry(
+                let attempt = await withRetryValue(
                     label: "push todo via paired device \(payload.id)",
                     maxRetryCount: automaticRetries,
                     retryDelayNanoseconds: retryDelayNanoseconds,
                 ) {
                     try await write(payload, activeProfile, operation, baseUpdatedAtMs)
                 }
+                result = attempt.result
+                writeRevision = attempt.value.flatMap { $0 }
                 accepted = result.isOk
             }
             let revision = AcceptedRevisionBox()
             if accepted {
-                let revisionResult = await withRetry(
-                    label: "refresh accepted todo revision \(payload.id)",
-                    maxRetryCount: automaticRetries,
-                    retryDelayNanoseconds: retryDelayNanoseconds,
-                ) {
-                    let acceptedRevision = try await readRevision(payload.id, activeProfile)
-                    guard AppWritebackClient.isValidTaskRevision(acceptedRevision) else {
-                        throw AppWriteSyncError.unexpectedPayload
+                if let writeRevision, AppWritebackClient.isValidTaskRevision(writeRevision) {
+                    revision.value = writeRevision
+                } else {
+                    let revisionResult = await withRetry(
+                        label: "refresh accepted todo revision \(payload.id)",
+                        maxRetryCount: automaticRetries,
+                        retryDelayNanoseconds: retryDelayNanoseconds,
+                    ) {
+                        let acceptedRevision = try await readRevision(payload.id, activeProfile)
+                        guard AppWritebackClient.isValidTaskRevision(acceptedRevision) else {
+                            throw AppWriteSyncError.unexpectedPayload
+                        }
+                        revision.value = acceptedRevision
                     }
-                    revision.value = acceptedRevision
+                    if !revisionResult.isOk { writeRevision = nil }
                 }
-                if revisionResult.isOk, let acceptedRevision = revision.value {
+                if let acceptedRevision = revision.value {
                     onAcceptedRevision?(acceptedRevision)
                 }
                 // Readback uses the separate read credential lane. It can
@@ -883,7 +889,9 @@ enum AppWriteSyncService {
     /// device. The true branch remains for administrator compatibility checks.
     static func writeBlocker(requiresSyncToken: Bool) -> ConvexWriteResult? {
         if !ConvexConfig.writesEnabled { return .disabled }
-        if ConvexConfig.isOffTailnet { return .failed(.transport) }
+        // An earlier transport failure is diagnostic state only. Let the next
+        // save probe the network instead of turning backoff into a permanent
+        // local write block.
         if requiresSyncToken, !ConvexConfig.hasSyncToken { return .unauthorized }
         return nil
     }
@@ -966,5 +974,22 @@ enum AppWriteSyncService {
             }
         }
         return lastResult
+    }
+
+    private static func withRetryValue<Value>(
+        label: String,
+        maxRetryCount: Int = maxRetries,
+        retryDelayNanoseconds: UInt64 = retryDelay,
+        operation: @escaping () async throws -> Value,
+    ) async -> (result: ConvexWriteResult, value: Value?) {
+        var value: Value?
+        let result = await withRetry(
+            label: label,
+            maxRetryCount: maxRetryCount,
+            retryDelayNanoseconds: retryDelayNanoseconds,
+        ) {
+            value = try await operation()
+        }
+        return (result, value)
     }
 }

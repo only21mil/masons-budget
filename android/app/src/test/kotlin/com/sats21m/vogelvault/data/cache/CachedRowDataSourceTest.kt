@@ -351,7 +351,7 @@ class CachedRowDataSourceTest {
         }
 
     @Test
-    fun `bare http 401 reports unauthorized and invokes credential rejection`() =
+    fun `bare http 401 is a non-destructive http failure`() =
         runBlocking {
             val rejectionCount = AtomicInteger()
             val config =
@@ -361,9 +361,7 @@ class CachedRowDataSourceTest {
                     remoteReadEnabled = true,
                 )
             val configSource = MutableConvexConfigSource(config)
-            // A proxy-generated 401 is ambiguous, but treating it as transport can
-            // preserve a genuinely rejected token forever. Prefer the recoverable
-            // failure: report Unauthorized and let credential self-healing run.
+            // A bare HTTP 401 does not identify a rejected device credential.
             val remote =
                 RowQueryRepositories.convex(
                     configSource = configSource,
@@ -382,8 +380,8 @@ class CachedRowDataSourceTest {
 
             val loaded = source.load(FamilyMember.VICTOR)
 
-            assertTrue(loaded.unauthorized)
-            assertEquals(1, rejectionCount.get())
+            assertFalse(loaded.unauthorized)
+            assertEquals(0, rejectionCount.get())
         }
 
     @Test

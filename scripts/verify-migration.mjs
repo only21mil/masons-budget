@@ -728,7 +728,7 @@ export function renderEvidence(evidence) {
   return `${lines.join("\n")}\n`;
 }
 
-function classifyQueryFailure(httpCode, document) {
+export function classifyQueryFailure(httpCode, document) {
   if (httpCode !== "200" || !isPlainObject(document)) {
     throw new VerificationError("OUTAGE", EXIT.OUTAGE);
   }
@@ -744,13 +744,23 @@ function classifyQueryFailure(httpCode, document) {
   }\n${
     typeof document.errorMessage === "string" ? document.errorMessage : ""
   }`;
-  if (/unauthorized/i.test(combined) && /not configured/i.test(combined)) {
+  const structuredCode =
+    document.errorData !== null &&
+    typeof document.errorData === "object" &&
+    !Array.isArray(document.errorData)
+      ? document.errorData.code
+      : undefined;
+  const isAuth =
+    structuredCode === "READ_TOKEN_INVALID" ||
+    structuredCode === "DEVICE_UNAUTHORIZED" ||
+    /unauthorized/i.test(combined);
+  if (isAuth && /not configured/i.test(combined)) {
     throw new VerificationError(
       "TOKEN-UNCONFIGURED",
       EXIT.TOKEN_UNCONFIGURED,
     );
   }
-  if (/unauthorized/i.test(combined)) {
+  if (isAuth) {
     throw new VerificationError("AUTH-REJECTED", EXIT.AUTH_REJECTED);
   }
   throw new VerificationError("OUTAGE", EXIT.OUTAGE);

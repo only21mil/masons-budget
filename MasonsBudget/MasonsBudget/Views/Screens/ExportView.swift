@@ -149,12 +149,12 @@ struct ExportView: View {
 
         var csv = "Category,Budget,Actual,Remaining,Percent Used\n"
         for cat in categories.filter({ activeMember.sharesNetWorth(with: $0.ownerMember) && !$0.isIncome }) {
-            let categoryID = cat.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let categoryID = BudgetSpendContract.categoryIdentity(cat.displayName)
             let spent = monthTxns.filter {
-                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID &&
-                    $0.isSpend && !["income", "credit card payment"].contains(categoryID)
+                BudgetSpendContract.categoryIdentity($0.category) == categoryID &&
+                    $0.isSpend && !BudgetSpendContract.isExcluded($0.category)
             }.reduce(Decimal(0)) { $0 + $1.amount } + monthBillPays.filter {
-                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID
+                BudgetSpendContract.categoryIdentity($0.category) == categoryID
             }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
             let remaining = cat.monthlyBudget - spent
             let pct = cat.monthlyBudget > 0 ? Int(NSDecimalNumber(decimal: (spent / cat.monthlyBudget) * 100).doubleValue) : 0

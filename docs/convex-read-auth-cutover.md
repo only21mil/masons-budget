@@ -61,68 +61,33 @@ That sequence is complete; it remains useful only for rollback and rotation.
 
 ---
 
-## The precedence rule
+## Auth posture and rollout
 
-`ALLOW_TOKENLESS_READ=true` outranks `CONVEX_READ_TOKEN`:
+The permissive hatches are absent from the deployed functions and must remain
+absent. A configured read token is meaningful only when tokenless reads are
+rejected by the deployed function validators.
 
-```text
-if (ALLOW_TOKENLESS_READ === "true") admit permissively
-else if CONVEX_READ_TOKEN is absent reject
-else if the supplied token does not match reject
-else admit
-```
-
-This gives operators a one-command rollback, but it creates a sharp trap: a set
-`CONVEX_READ_TOKEN` proves nothing while the hatch is present. The deployment can
-look configured and still admit tokenless callers.
-
-The observable signals are:
-
-- `scripts/verify-read-auth.sh` reports `STATE: OPEN` when tokenless reads work.
-- A permissive admission writes a `PERMISSIVE:` line to the deployment log.
-- `CONVEX_READ_TOKEN="$THE_TOKEN" scripts/verify-read-auth.sh --expect enforced`
-  is the required enforcement check.
-
-Never leave the hatch enabled after an incident or token rotation.
+The Linux desktop app must be updated to the Wave 0 build before Gate 0A is
+deployed. Gate 0A adds `updatedAtMs` to `*FromDevice` upsert results, and the
+desktop client must understand that response shape before the gate is enabled.
 
 ---
 
 ## Incident rollback
 
 Every production config change is approval-gated. If an enforcing deployment
-locks out a legitimate reader, restore service first, then diagnose. Rollback
-is a function redeploy. Production hatches stay absent.
+locks out a legitimate reader, rollback is a function redeploy that restores
+the last known-good behavior. The permissive hatches remain absent. Run the
+preflight verification before treating the rollback as complete.
 
 ```bash
 git checkout <last-known-good-tag> in a clean worktree
 npx convex deploy
 CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scripts/vv-deploy-preflight.mjs
 ```
-
-This immediately reopens reads without changing `CONVEX_READ_TOKEN` or
-redeploying functions. That exposure is intentional but temporary.
-
-While permissive:
-
-1. Identify every affected reader.
-2. Confirm its approved runtime configuration contains the read token.
-3. Confirm the reader actually attaches the token to every Convex blob query.
-4. Exercise the reader while the hatch is still open.
-5. Inspect deployment logs for expected `PERMISSIVE:` admissions; these prove the
-   hatch is active, not that a client sent the right token.
-
-Then verify enforcement:
-
-```bash
-CONVEX_READ_TOKEN="$THE_TOKEN" scripts/verify-read-auth.sh --expect enforced
-```
-
-Afterward, exercise the affected client and confirm
-`ALLOW_TOKENLESS_READ` is absent from `npx convex env list`. If the known-good
-probe fails, treat that as an outage and re-arm the hatch before debugging.
-
-Do not attempt a partial client fix while the household is locked out. Roll back,
-fix, remove the hatch, and verify both rejection and known-good success.
+The redeploy does not change environment credentials or reopen tokenless reads.
+After it completes, run the preflight, then run the read-auth verification with
+the approved known-good token and confirm both hatches are absent.
 
 ---
 
@@ -131,12 +96,11 @@ fix, remove the hatch, and verify both rejection and known-good success.
 Rotation uses dual acceptance and never opens a tokenless window:
 
 1. Obtain Victor's approval for the production config change.
-2. Set `CONVEX_READ_TOKEN_NEXT` on the deployment.
-4. Roll the same value to every reader through approved runtime configuration.
-5. Exercise every reader; do not infer readiness from the server accepting it.
-6. Remove `ALLOW_TOKENLESS_READ`.
-7. Verify unauthenticated and wrong-token rejection plus known-good success.
-8. Confirm both hatches remain absent.
+2. Set `CONVEX_READ_TOKEN_NEXT` to the new value on the deployment.
+3. Roll the new value to every reader through approved runtime configuration and exercise every reader.
+4. Promote `CONVEX_READ_TOKEN` to the new value, then remove `CONVEX_READ_TOKEN_NEXT`.
+5. Verify the old token is rejected and the new token is accepted, while anonymous and wrong-token probes remain rejected.
+6. Confirm `ALLOW_TOKENLESS_READ` and `ALLOW_TOKENLESS_SYNC` are absent, then record the verification output.
 
 ---
 

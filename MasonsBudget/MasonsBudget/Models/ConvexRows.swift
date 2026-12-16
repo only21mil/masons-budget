@@ -659,6 +659,46 @@ struct ConvexPagedRowReader: Sendable {
         )
     }
 
+    func readTodoPartitions(
+        viewer: FamilyMember,
+        pageSize: Int = 250,
+    ) async throws -> [ConvexTodoRow] {
+        guard (1 ... 500).contains(pageSize) else { throw ConvexRowDecodeError.malformedPagedResponse }
+        for _ in 0 ..< maxAttempts {
+            var fence: Double?
+            var result: [ConvexTodoRow] = []
+            var restart = false
+            for done in [false, true] {
+                var cursor: String?
+                var pages = 0
+                repeat {
+                    let page = try await client.fetchRows(
+                        .todos(viewer: viewer, owner: viewer, done: done, cursor: cursor, pageSize: pageSize),
+                        as: ConvexPagedRows<ConvexTodoRow>.self,
+                    )
+                    guard page.contractVersion == 1, page.owner == viewer else {
+                        throw ConvexRowDecodeError.ownerOutOfScope
+                    }
+                    if let fence {
+                        guard page.domainRevision == fence else { restart = true; break }
+                    } else {
+                        fence = page.domainRevision
+                    }
+                    pages += 1
+                    guard pages <= maxPages else { throw ConvexRowDecodeError.pagedPageLimitExceeded }
+                    result.append(contentsOf: page.rows)
+                    cursor = page.nextCursor
+                    if page.isDone { break }
+                    guard cursor != nil else { throw ConvexRowDecodeError.malformedPagedResponse }
+                } while true
+                if restart { break }
+            }
+            if restart { continue }
+            return result
+        }
+        throw ConvexRowDecodeError.pagedRevisionChanged
+    }
+
     /// Transport-independent assembly seam. Tests can feed synthetic pages,
     /// including a revision change and a 200-page ceiling, without a backend.
     func collect<Row: Decodable>(
@@ -721,7 +761,7 @@ struct ConvexRowReader: Sendable {
     let client: ConvexClient
     let usePagedReads: Bool
 
-    init(client: ConvexClient, usePagedReads: Bool = false) {
+    init(client: ConvexClient, usePagedReads: Bool = true) {
         self.client = client
         self.usePagedReads = usePagedReads
     }
@@ -812,17 +852,9 @@ struct ConvexRowReader: Sendable {
             return try rows.map { try $0.legacyDTO() }
         }
         var rows: [ConvexTodoRow] = []
-        // `done` is part of the server index, so both partitions are assembled.
-        for done in [false, true] {
-            rows += try await pager.read(
-                .todos(viewer: viewer, owner: viewer, done: done, cursor: nil, pageSize: 250),
-                as: ConvexTodoRow.self,
-                by: {
-                    if $0.updatedAtMs != $1.updatedAtMs { return $0.updatedAtMs > $1.updatedAtMs }
-                    return Self.naturalCompare($0.todoId, $1.todoId) > 0
-                },
-            )
-        }
+        // `done` is part of the server index. Both partitions share one
+        // revision fence so a completion toggle cannot produce a mixed snapshot.
+        rows = try await pager.readTodoPartitions(viewer: viewer)
         rows.sort {
             if $0.updatedAtMs != $1.updatedAtMs { return $0.updatedAtMs > $1.updatedAtMs }
             return Self.naturalCompare($0.todoId, $1.todoId) > 0
@@ -902,8 +934,22 @@ struct ConvexRowReader: Sendable {
         return try rows.map { try $0.legacyDTO() }
     }
 
-    func btcTransfers(viewer: FamilyMember, scope: ConvexRowScope) async throws -> [ConvexBTCTransferRow] {
-        guard usePagedReads else { throw ConvexRowDecodeError.incompleteSnapshot }
+    func btcBuyRows(viewer: FamilyMember, scope: ConvexRowScope) async throws -> [ConvexBTCBuyRow] {
+        var rows: [ConvexBTCBuyRow] = []
+        for owner in owners(for: viewer, scope: scope) {
+            rows += try await pager.read(
+                .btcBuys(viewer: viewer, owner: owner, scope: scope, cursor: nil, pageSize: 250),
+                as: ConvexBTCBuyRow.self,
+                by: { self.dateIDOrder($0.date, $0.buyId, $1.date, $1.buyId) },
+            )
+        }
+        guard rows.allSatisfy({ ownerIsVisible($0.owner, to: viewer, scope: scope) && !$0.buyId.isEmpty }) else {
+            throw ConvexRowDecodeError.ownerOutOfScope
+        }
+        return rows
+    }
+
+    func btcTransferRows(viewer: FamilyMember, scope: ConvexRowScope) async throws -> [ConvexBTCTransferRow] {
         var rows: [ConvexBTCTransferRow] = []
         for owner in owners(for: viewer, scope: scope) {
             rows += try await pager.read(
@@ -912,8 +958,7 @@ struct ConvexRowReader: Sendable {
                 by: { self.dateIDOrder($0.date, $0.transferId, $1.date, $1.transferId) },
             )
         }
-        rows.sort { self.dateIDOrder($0.date, $0.transferId, $1.date, $1.transferId) }
-        guard rows.allSatisfy({ ownerIsVisible($0.owner, to: viewer, scope: scope) }) else {
+        guard rows.allSatisfy({ ownerIsVisible($0.owner, to: viewer, scope: scope) && !$0.transferId.isEmpty }) else {
             throw ConvexRowDecodeError.ownerOutOfScope
         }
         return rows
@@ -940,10 +985,22 @@ struct ConvexRowReader: Sendable {
     ) async throws -> RequiredFinancialSource<CanonicalBTCBillPayLedger> {
         // Bill pays are capped on the unpaged endpoint. Reuse the same
         // owner-scoped cursor assembly as the sync reader for this projection.
-        let pagedReader = ConvexRowReader(client: client, usePagedReads: true)
+        let pagedReader = ConvexRowReader(client: client)
         return CanonicalFinancialProjection.btcBillPays(
-            legacyRows: try await pagedReader.btcBillPays(viewer: viewer, scope: scope),
+            rows: try await pagedReader.pagedBTCBillPayRows(viewer: viewer, scope: scope),
         )
+    }
+
+    private func pagedBTCBillPayRows(viewer: FamilyMember, scope: ConvexRowScope) async throws -> [ConvexBTCBillPayRow] {
+        var rows: [ConvexBTCBillPayRow] = []
+        for owner in owners(for: viewer, scope: scope) {
+            rows += try await pager.read(
+                .btcBillPays(viewer: viewer, owner: owner, scope: scope, cursor: nil, pageSize: 250),
+                as: ConvexBTCBillPayRow.self,
+                by: { self.dateIDOrder($0.date, $0.billPayId, $1.date, $1.billPayId) },
+            )
+        }
+        return rows
     }
 
     func budget(viewer: FamilyMember) async throws -> ConvexBudgetDocumentRow {
@@ -998,9 +1055,6 @@ struct ConvexRowReader: Sendable {
         return rows
     }
 
-    func ownerRevisions(viewer: FamilyMember) async throws -> ConvexOwnerRevisions {
-        try await client.fetchRows(.ownerRevisions(viewer: viewer), as: ConvexOwnerRevisions.self)
-    }
 }
 
 private func ownerIsVisible(

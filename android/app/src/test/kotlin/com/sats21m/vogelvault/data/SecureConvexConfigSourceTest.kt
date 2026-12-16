@@ -15,6 +15,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
+import javax.crypto.KeyGenerator
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,6 +41,17 @@ class SecureConvexConfigSourceTest {
                 preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE),
                 cipher = TestConfigCipher,
             )
+    }
+
+    @Test
+    fun `empty capabilities ciphertext frame of 29 bytes decrypts`() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val cipher = AndroidKeyStoreConfigCipher("test-empty-capabilities", key)
+
+        val encoded = cipher.encrypt("capabilities", "")
+
+        assertEquals(1 + 12 + 16, Base64.getDecoder().decode(encoded).size)
+        assertEquals("", cipher.decrypt("capabilities", encoded))
     }
 
     @Test

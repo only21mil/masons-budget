@@ -124,6 +124,8 @@ type ResolvedRowRequest =
 
 class InvalidValue extends Error {}
 
+class LegacyListEnvelope extends Error {}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -1179,6 +1181,14 @@ function parsePagedEnvelope(
   expectedOwner: VogelVaultMember,
   parseRow: (value: unknown) => PagedRow,
 ): PagedEnvelope {
+  if (
+    isRecord(value) &&
+    Object.hasOwn(value, "rows") &&
+    Object.hasOwn(value, "complete") &&
+    !["contractVersion", "owner", "nextCursor", "isDone", "domainRevision"].some((key) => Object.hasOwn(value, key))
+  ) {
+    throw new LegacyListEnvelope()
+  }
   const envelope = responseObject(value, [
     "contractVersion", "owner", "rows", "nextCursor", "isDone", "domainRevision",
   ])
@@ -1191,7 +1201,11 @@ function parsePagedEnvelope(
     throw new InvalidValue()
   }
   const isDone = envelope["isDone"]
-  if (typeof isDone !== "boolean" || (!isDone && (typeof nextCursor !== "string" || nextCursor.length === 0))) throw new InvalidValue()
+  if (
+    typeof isDone !== "boolean" ||
+    (isDone && nextCursor !== null) ||
+    (!isDone && (typeof nextCursor !== "string" || nextCursor.length === 0))
+  ) throw new InvalidValue()
   const domainRevision = integerValue(envelope, "domainRevision")
   if (domainRevision < 0) throw new InvalidValue()
   return {
@@ -1229,16 +1243,14 @@ function pagedArgs(
     pageSize: PAGE_SIZE,
   }
   if (request.kind === "todos") args.done = done
+  if ((request.kind === "transactions" || request.kind === "income") && request.month !== undefined) {
+    args.month = request.month
+  }
   if (request.kind === "btcBuys" || request.kind === "btcBillPays" || request.kind === "btcTransfers" || request.kind === "btcAccounts") {
     args.scope = request.scope
   }
   if (credential !== null) args.token = credential
   return args
-}
-
-function pagedLegacyEnvelope(value: unknown): boolean {
-  if (!isRecord(value) || !Object.hasOwn(value, "rows") || !Object.hasOwn(value, "complete")) return false
-  return !["contractVersion", "owner", "nextCursor", "isDone", "domainRevision"].some((key) => Object.hasOwn(value, key))
 }
 
 type ConvexErrorKind = "unauthorized" | "function-not-found" | "invalid"
@@ -1266,7 +1278,7 @@ function convexErrorKind(envelope: Record<string, unknown>): ConvexErrorKind {
     typeof errorData === "string" ? errorData : "",
     typeof errorMessage === "string" ? errorMessage : "",
   ].join(" ")
-  if (/function(?:\s+[^\s]+)*\s+(?:not found|does not exist)|(?:could not|cannot) find function|unknown function/i.test(text)) {
+  if (/(?:could not|cannot) find(?:\s+public)?\s+function/i.test(text) || /function(?:\s+[^\s]+)*\s+(?:not found|does not exist)|unknown function/i.test(text)) {
     return "function-not-found"
   }
   if (typeof text === "string" && /unauthorized/i.test(text)) return "unauthorized"
@@ -1391,11 +1403,11 @@ async function collectPaged(
             }
             return parseResponse(request, response)
           }
-          if (pagedLegacyEnvelope(value)) return parseResponse(request, response)
           let page: PagedEnvelope
           try {
             page = parsePagedEnvelope(value, owner, parseRow)
-          } catch {
+          } catch (error) {
+            if (error instanceof LegacyListEnvelope) return parseResponse(request, response)
             return { status: "error", code: "invalid-response" }
           }
           if (fence === undefined) fence = page.domainRevision

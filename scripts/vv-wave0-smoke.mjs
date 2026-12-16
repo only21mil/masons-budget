@@ -49,25 +49,49 @@ async function runSyntheticTodoLifecycle({ origin, device, fetchImpl, now }) {
     owner: "victor",
     sourceFile: "todos",
   };
-  const created = requireSuccess(
-    await request(origin, "mutation", "tables:upsertTodoFromDevice", {
-      ...auth,
-      operation: "create",
-      todo: { id: todoId, owner: "victor", title: "Wave 0 smoke — safe to ignore", done: false, flagged: false },
-    }, fetchImpl),
-    "A16 create",
+  const revision = (value) =>
+    value?.owners?.find((owner) => owner.owner === "victor")?.domains?.todos;
+  const before = revision(
+    await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
   );
-  const revisions = await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl);
-  const todosRevision = revisions?.todos ?? revisions?.revisions?.todos;
-  if (typeof todosRevision !== "number") throw new Error("A16 did not return the todos revision.");
-  requireSuccess(
-    await request(origin, "mutation", "tables:deleteTodoFromDevice", {
-      ...auth,
-      entityId: created.entityId ?? todoId,
-      baseUpdatedAtMs: todosRevision,
-    }, fetchImpl),
-    "A16 delete",
-  );
+  if (typeof before !== "number") throw new Error("A16 did not return the pre-create todos revision.");
+  let created;
+  try {
+    created = requireSuccess(
+      await request(origin, "mutation", "tables:upsertTodoFromDevice", {
+        ...auth,
+        operation: "create",
+        todo: { id: todoId, owner: "victor", title: "Wave 0 smoke — safe to ignore", done: false, flagged: false },
+      }, fetchImpl),
+      "A16 create",
+    );
+    if (typeof created.updatedAtMs !== "number") {
+      throw new Error("A16 create did not return updatedAtMs.");
+    }
+    const afterCreate = revision(
+      await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
+    );
+    if (afterCreate !== before + 1) {
+      throw new Error(`A16 create did not advance todos revision by one (expected ${before + 1}).`);
+    }
+  } finally {
+    if (created !== undefined) {
+      requireSuccess(
+        await request(origin, "mutation", "tables:deleteTodoFromDevice", {
+          ...auth,
+          entityId: created.entityId ?? todoId,
+          baseUpdatedAtMs: created.updatedAtMs,
+        }, fetchImpl),
+        "A16 delete",
+      );
+      const afterDelete = revision(
+        await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
+      );
+      if (afterDelete !== before + 2) {
+        throw new Error(`A16 delete did not advance todos revision by one (expected ${before + 2}).`);
+      }
+    }
+  }
 }
 
 export async function runSmoke({

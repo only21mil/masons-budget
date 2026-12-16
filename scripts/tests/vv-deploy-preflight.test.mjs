@@ -8,13 +8,16 @@ test("preflight rejects the retired Framework Desktop origin", () => {
   assert.throws(() => assertApprovedOrigin("https://framework-desktop.tail69757d.ts.net"), /must equal/);
 });
 
-test("offline preflight checks version, env posture, and three auth gates", async () => {
+test("offline preflight checks version, env posture, read gates, and sync rejection", async () => {
   const requests = [];
   const fetchImpl = async (url, init = {}) => {
     requests.push({ url, init });
     if (url.endsWith("/version")) return new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } });
     const body = JSON.parse(init.body);
-    return new Response(JSON.stringify({ status: body.args.token === "good-read-token" ? "success" : "error" }), {
+    return new Response(JSON.stringify({
+      status: body.path === "tables:upsertTodo" ? "error" : body.args.token === "good-read-token" ? "success" : "error",
+      ...(body.path === "tables:upsertTodo" ? { errorData: { code: "SYNC_UNAUTHORIZED", message: "invalid sync token" } } : {}),
+    }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
@@ -24,7 +27,7 @@ test("offline preflight checks version, env posture, and three auth gates", asyn
     fetchImpl,
     runCommand: () => ({ status: 0, stdout: "CONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\nDEVICE_TOKEN_PEPPER=z\n", stderr: "" }),
   });
-  assert.equal(requests.length, 10);
+  assert.equal(requests.length, 12);
   assert.ok(requests.slice(1).every(({ init }) => init.redirect === "error"));
 });
 

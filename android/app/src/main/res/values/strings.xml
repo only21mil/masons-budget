@@ -13,12 +13,17 @@
     <string name="convex_row_failure_transport_detail">%1$s could not refresh. Check the network connection and retry. Other available data remains visible.</string>
     <string name="convex_row_failure_off_tailnet_title">Connect Tailscale to sync</string>
     <string name="convex_row_failure_off_tailnet_detail">Connect Tailscale to sync — viewing last saved snapshot (saved %1$s). Open Tailscale.</string>
+    <string name="convex_row_failure_off_tailnet_no_snapshot_detail">Connect Tailscale to load your household data.</string>
+    <string name="convex_row_failure_off_tailnet_write_detail">Saving needs a Tailscale connection.</string>
+    <string name="convex_row_failure_open_tailscale">Open Tailscale</string>
     <string name="convex_row_failure_http_title">Household sync failed</string>
     <string name="convex_row_failure_http_detail">%1$s could not refresh because the service returned an error. Other available data remains visible. Retry or report the problem.</string>
     <string name="convex_row_failure_deployment_misconfigured_title">Household sync needs attention</string>
     <string name="convex_row_failure_deployment_misconfigured_detail">%1$s could not refresh because the service is not ready. Your saved connection was kept.</string>
     <string name="convex_row_failure_server_rejected_title">Refresh was refused</string>
     <string name="convex_row_failure_server_rejected_detail">%1$s could not refresh because the service refused the request. Other available data remains visible. Retry or report the problem.</string>
+    <string name="convex_row_failure_profile_binding_required_title">Finish setting up this phone</string>
+    <string name="convex_row_failure_profile_binding_required_detail">This phone isn\'t finished being set up. Ask Victor or Rachel to finish setup.</string>
     <string name="convex_row_failure_malformed_payload_title">The returned figures could not be read</string>
     <string name="convex_row_failure_malformed_payload_detail">%1$s could not refresh because the returned data was incomplete or unreadable. Other available data remains visible. Update the app or report the problem.</string>
     <string name="convex_projection_transactions">Transactions</string>
@@ -191,6 +196,8 @@
     <string name="btc_buy_sats_label">Sats</string>
     <string name="btc_buy_price_label">BTC price (USD)</string>
     <string name="btc_buy_purchase_amount_label">Purchase amount (USD)</string>
+    <string name="btc_buy_fee_label">Fee (USD)</string>
+    <string name="btc_buy_account_label">Bitcoin account</string>
     <string name="btc_transfer_editor_title">Transfer Bitcoin between accounts</string>
     <string name="btc_transfer_editor_detail">Move exact sats between two visible household accounts. A fee reduces the total stack; it is not income or spending.</string>
     <string name="btc_transfer_date_label">Date (yyyy-MM-dd)</string>

@@ -6,7 +6,9 @@ struct DeletedTodoSnapshot: Identifiable {
     let id: String
     let title: String
     let project: String?
+    let lane: String?
     let area: String?
+    let notes: String?
     let dueDate: Date?
     let priority: Int
     let isFlagged: Bool
@@ -28,7 +30,9 @@ struct DeletedTodoSnapshot: Identifiable {
         id = todo.id
         title = todo.title
         project = todo.project
+        lane = todo.lane
         area = todo.area
+        notes = todo.notes
         dueDate = todo.dueDate
         priority = todo.priority
         isFlagged = todo.isFlagged
@@ -48,7 +52,9 @@ struct DeletedTodoSnapshot: Identifiable {
             id: id,
             title: title,
             project: project,
+            lane: lane,
             area: area,
+            notes: notes,
             dueDate: dueDate,
             priority: priority,
             isFlagged: isFlagged,
@@ -69,7 +75,9 @@ struct DeletedTodoSnapshot: Identifiable {
     func apply(to todo: TodoItem) {
         todo.title = title
         todo.project = project
+        todo.lane = lane
         todo.area = area
+        todo.notes = notes
         todo.dueDate = dueDate
         todo.priority = priority
         todo.isFlagged = isFlagged

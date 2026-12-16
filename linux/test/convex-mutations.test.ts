@@ -1152,6 +1152,59 @@ describe("paired-device main controller", () => {
     })
   })
 
+  it.each([
+    "INCONSISTENT_BTC_TUPLE",
+    "CATEGORY_NOT_IN_BUDGET",
+    "ACCOUNT_NOT_FOUND",
+    "ACCOUNT_IMMUTABLE",
+  ])("classifies %s as a structured write rejection", async (code) => {
+    const controller = createPairedDeviceController({
+      store: store(),
+      writesEnabled: () => true,
+      approvedDeploymentOrigin: () => snapshot.deploymentOrigin,
+      post: async () => failure(code),
+    })
+    await expect(controller.mutate(transactionRequest(), "victor")).resolves.toMatchObject({
+      status: "failed",
+      code: "rejected",
+    })
+  })
+
+  it.each([
+    { updatedAtMs: 0 },
+    { updatedAtMs: 101 },
+  ])("accepts an optional upsert updatedAtMs receipt %j", async (extra) => {
+    const controller = createPairedDeviceController({
+      store: store(),
+      writesEnabled: () => true,
+      approvedDeploymentOrigin: () => snapshot.deploymentOrigin,
+      post: async () => success({ ok: true, entityId: "tx-1", outcome: "updated", ...extra }),
+    })
+    await expect(controller.mutate(transactionRequest(), "victor")).resolves.toMatchObject({
+      status: "ok",
+      entityId: "tx-1",
+      updatedAtMs: extra.updatedAtMs,
+    })
+  })
+
+  it.each([
+    { updatedAtMs: -1 },
+    { updatedAtMs: 1.5 },
+    { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
+    { updatedAtMs: "101" },
+  ])("rejects an invalid optional upsert updatedAtMs receipt %j", async (extra) => {
+    const controller = createPairedDeviceController({
+      store: store(),
+      writesEnabled: () => true,
+      approvedDeploymentOrigin: () => snapshot.deploymentOrigin,
+      post: async () => success({ ok: true, entityId: "tx-1", outcome: "updated", ...extra }),
+    })
+    await expect(controller.mutate(transactionRequest(), "victor")).resolves.toMatchObject({
+      status: "failed",
+      code: "invalid-response",
+    })
+  })
+
   it("serializes mutation and unpair, preventing late credential races", async () => {
     const paths: string[] = []
     let releaseMutation: (() => void) | undefined

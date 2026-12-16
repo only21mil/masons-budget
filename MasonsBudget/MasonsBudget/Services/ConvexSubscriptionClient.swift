@@ -274,6 +274,7 @@ final class ConvexSubscriptionClient: @unchecked Sendable {
                 // `.initial`; from then on the connection counts as healthy.
                 if version != .initial {
                     healthy = true
+                    ConvexConfig.markReachable()
                 }
             case .data:
                 // The sync protocol only sends text frames.
@@ -500,17 +501,9 @@ final class ConvexSubscriptionClient: @unchecked Sendable {
                 for (domain, value) in domains {
                     if let number = value as? NSNumber {
                         result["\(name):\(domain)"] = number.doubleValue
-                        let aliases: [String: [String]] = [
-                            "todos": ["todos"], "transactions": ["transactions", "mason-transactions", "maddox-transactions"],
-                            "income": ["budget"], "budget": ["budget", "mason-budget"],
-                            "btcBuys": ["bitcoin-buys", "mason-bitcoin-buys"],
-                            "btcBillPays": ["bitcoin-bill-pays"],
-                            "btcAccounts": ["btc-balance-snapshot", "son-balances"],
-                            "btcBalance": ["btc-balance-snapshot", "son-balances"],
-                            "btcTransfers": ["btc-balance-snapshot", "son-balances"],
-                            "balances": ["btc-balance-snapshot", "son-balances"], "finance": ["finances"],
-                        ]
-                        for alias in aliases[domain] ?? [] { result[alias, default: 0] += number.doubleValue }
+                        for alias in ConvexClient.revisionAliases(for: domain) {
+                            result[alias, default: 0] += number.doubleValue
+                        }
                     }
                 }
             }

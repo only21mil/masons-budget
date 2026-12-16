@@ -15,6 +15,10 @@ internal class OwnerRevisionTracker {
         return changed
     }
 
+    fun seed(current: com.sats21m.vogelvault.data.OwnerRevisions) {
+        previous = current
+    }
+
     fun clear() {
         previous = null
     }

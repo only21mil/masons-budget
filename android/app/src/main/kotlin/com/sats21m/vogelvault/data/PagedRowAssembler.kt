@@ -5,6 +5,17 @@ import com.sats21m.vogelvault.domain.FamilyMember
 /** Failure is deliberately non-secret and stable for UI diagnostics. */
 enum class PagedRowsFailure { REVISION_CHANGED, PAGE_CEILING, MALFORMED_PAYLOAD }
 
+internal class PagedRowsFetchException(val result: ConvexResult<*>) : RuntimeException()
+
+internal class PagedRowsRevisionFence {
+    private var revision: Double? = null
+
+    fun accepts(next: Double): Boolean {
+        if (revision == null) revision = next
+        return revision == next
+    }
+}
+
 /** Pure cursor assembly used by every capped Android row query. */
 internal object PagedRowAssembler {
     suspend fun <T> collect(
@@ -13,6 +24,7 @@ internal object PagedRowAssembler {
         comparator: Comparator<T>,
         attempts: Int = 3,
         pageCeiling: Int = 200,
+        revisionFence: PagedRowsRevisionFence? = null,
     ): Result<List<T>> {
         require(attempts in 1..3)
         require(pageCeiling in 1..200)
@@ -28,14 +40,27 @@ internal object PagedRowAssembler {
                     if (++pages > pageCeiling) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.PAGE_CEILING.name))
                     }
-                    val page = runCatching { fetch(owner, cursor) }.getOrElse {
+                    val page = try {
+                        fetch(owner, cursor)
+                    } catch (error: PagedRowsFetchException) {
+                        return Result.failure(error)
+                    } catch (_: Throwable) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.MALFORMED_PAYLOAD.name))
                     }
                     if (page.owner != owner || page.contractVersion != 1 || page.domainRevision < 0.0) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.MALFORMED_PAYLOAD.name))
                     }
+                    if (!page.isDone && page.nextCursor == null) {
+                        return Result.failure(IllegalStateException(PagedRowsFailure.MALFORMED_PAYLOAD.name))
+                    }
                     if (fence == null) fence = page.domainRevision
-                    else if (fence != page.domainRevision) {
+                    else if (fence != page.domainRevision ||
+                        revisionFence != null && !revisionFence.accepts(page.domainRevision)
+                    ) {
+                        restart = true
+                        break
+                    }
+                    if (revisionFence != null && !revisionFence.accepts(page.domainRevision)) {
                         restart = true
                         break
                     }

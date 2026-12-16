@@ -855,7 +855,7 @@ const rowRepository = createConvexRowRepository({
   now: () => 1,
 })
 
-const rowResult = await rowRepository.query({ kind: "transactions" }, "victor")
+const rowResult = await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
 require_(
   rowResult.status === "ok" &&
     rowResult.kind === "transactions" &&
@@ -873,6 +873,7 @@ require_(
   rowResponses[0]?.path === "tables:listTransactionsPage" &&
     rowResponses[0]?.args?.viewer === "victor" &&
     rowResponses[0]?.args?.owner === "victor" &&
+    rowResponses[0]?.args?.month === "2026-07" &&
     rowResponses[0]?.args?.cursor === null &&
     rowResponses[0]?.args?.pageSize === 250 &&
     rowResponses[0]?.args?.token === SAMPLE_CREDENTIAL,
@@ -901,10 +902,10 @@ require_(
   "rows: missing read credentials classify as auth without opening a socket",
 )
 
-await rowRepository.query({ kind: "transactions" }, "victor")
+await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
 require_(rowResponses.length === 1, "rows: an identical request is cached within one config generation")
 rowGeneration = 2
-await rowRepository.query({ kind: "transactions" }, "victor")
+await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
 require_(rowResponses.length === 2, "rows: a new config generation cannot reuse the old cache")
 
 const rowFailure = async (value, request = { kind: "transactions" }, profile = "victor") => {

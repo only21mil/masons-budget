@@ -286,7 +286,7 @@ class VaultWriteEditorsTest {
             id = "paycheck-1",
             date = "2026-08-01",
             month = "2026-08",
-            amountCents = 650_000L,
+            amountCents = 6_500L,
             sourceName = "Payroll",
             note = "August paycheck",
             owner = owner,

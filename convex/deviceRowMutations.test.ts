@@ -2347,7 +2347,7 @@ describe("device bitcoin mutations", () => {
       owner: "mason",
       sourceFile: "son-balances",
     };
-    await t.mutation(api.upsertBtcAccount, {
+    const firstAccountResult = await t.mutation(api.upsertBtcAccount, {
       ...base,
       account: {
         key: "strike",
@@ -2366,7 +2366,9 @@ describe("device bitcoin mutations", () => {
         },
       },
     });
-    const strikeDocumentRevision = await btcDocumentRevision("son-balances");
+    const strikeDocument = await t.run(async (ctx) => ctx.db.query("btcBalanceDocuments").withIndex("by_source_file", (q) => q.eq("sourceFile", "son-balances")).unique());
+    expect(firstAccountResult.updatedAtMs).toBe(strikeDocument!.updatedAtMs);
+    const strikeDocumentRevision = strikeDocument!.updatedAtMs;
     await t.mutation(api.upsertBtcAccount, {
       ...base,
       baseUpdatedAtMs: strikeDocumentRevision,

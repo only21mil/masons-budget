@@ -64,15 +64,15 @@ fun deriveMoneyOutToday(
             billPay.date == day &&
             billPay.budgetEffect != BillPayBudgetEffect.CREDIT_CARD_PAYMENT
         ) {
-            total = Math.addExact(
-                total,
-                spendContribution(
-                    billPay.budgetEffect,
-                    billPay.amountUsdCents,
-                    billPay.feeUsdCents,
-                ) ?: 0L,
+            val contribution = spendContribution(
+                billPay.budgetEffect,
+                billPay.amountUsdCents,
+                billPay.feeUsdCents,
             )
-            sourceIds += billPay.id
+            if (contribution != null) {
+                total = Math.addExact(total, contribution)
+                sourceIds += billPay.id
+            }
         }
     }
 

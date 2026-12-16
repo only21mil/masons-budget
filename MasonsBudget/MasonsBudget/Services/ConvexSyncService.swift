@@ -1128,6 +1128,9 @@ final class ConvexSyncService {
         // existing @Attribute(.unique) id (app-created or out-of-scope owner).
         let existingById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let remoteById = Dictionary(remoteTodos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let snapshotMaxRevision = remoteTodos.map { todo in
+            todo.updatedAtMs ?? todo.updatedAt.timeIntervalSince1970 * 1_000
+        }.max() ?? -1
         // A todo the user just deleted is removed locally immediately and its
         // remote delete starts immediately. Do not resurrect it if a sync lands
         // while that delete is still in flight. Same-actor (@MainActor) read.
@@ -1151,6 +1154,9 @@ final class ConvexSyncService {
                         Self.installTodoRevision(local, revision: remote.updatedAtMs)
                         continue
                     }
+                    guard let remoteRevision = remote.updatedAtMs,
+                          remoteRevision > (local.updatedAtMs ?? -1)
+                    else { continue }
                     local.title = remote.title
                     local.project = remote.project
                     local.lane = remote.lane
@@ -1165,7 +1171,7 @@ final class ConvexSyncService {
                     local.updatedAt = remote.updatedAt
                     local.completedAt = remote.completedAt
                     local.sourceFile = remote.sourceFile
-                    Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                    Self.installTodoRevision(local, revision: remoteRevision)
                     continue
                 }
                 guard local.createdBy == "mc2" else {
@@ -1202,6 +1208,7 @@ final class ConvexSyncService {
             }
         }
         for local in scopedAuthoritativeApp where remoteById[local.id] == nil && local.id != pendingDeleteID {
+            guard (local.updatedAtMs ?? -1) <= snapshotMaxRevision else { continue }
             context.delete(local)
         }
     }

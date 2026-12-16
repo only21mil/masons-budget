@@ -18,6 +18,7 @@ struct HomeDashboardView: View {
     @Query private var holdings: [HoldingAccount]
     @Query(sort: \NetWorthSnapshot.date) private var snapshots: [NetWorthSnapshot]
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var billPays: [BTCBillPay]
     @Query(sort: \TodoItem.priority, order: .reverse) private var todos: [TodoItem]
     @State private var budgetPlan: ConvexBudgetDocumentRow?
     @State private var budgetPlanViewer: FamilyMember?
@@ -190,7 +191,7 @@ struct HomeDashboardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Spent today").ledgerType(.sectionLabel)
                 if hasLoaded(transactionSource) {
-                    let total = HomeDashboardData.spentToday(transactions, viewer: member, now: LedgerClock.now)
+                    let total = HomeDashboardData.spentToday(transactions, billPays: billPays, viewer: member, now: LedgerClock.now)
                     Text(AppFormatter.formatCurrency(total)).ledgerType(.kpiValue)
                 } else { Text("Unavailable").ledgerType(.rowPrimary) }
             }
@@ -341,12 +342,18 @@ enum HomeDashboardData {
         BudgetPlanCarry.canonicalStoredMonth(storedMonth) == currentMonth
     }
 
-    static func spentToday(_ transactions: [Transaction], viewer: FamilyMember, now: Date, calendar: Calendar = .current) -> Decimal {
-        transactions.filter {
+    static func spentToday(_ transactions: [Transaction], billPays: [BTCBillPay] = [], viewer: FamilyMember, now: Date, calendar: Calendar = .current) -> Decimal {
+        let transactionTotal = transactions.filter {
             viewer.canSee(dataOwnedBy: $0.ownerMember) &&
                 calendar.isDate($0.date, inSameDayAs: now) &&
-                !["income", "credit card payment"].contains($0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                !BudgetSpendContract.isExcluded($0.category)
         }
         .reduce(Decimal(0)) { $0 + $1.spendAmount }
+        let billPayTotal = billPays.filter {
+            viewer.isSpendingScope(of: $0.ownerMember) &&
+                calendar.isDate($0.date, inSameDayAs: now) &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
+        return transactionTotal + billPayTotal
     }
 }

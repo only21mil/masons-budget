@@ -225,6 +225,7 @@ final class TaskRevisionPersistenceTests: XCTestCase {
                         if let error = harness.writeError {
                             throw error
                         }
+                        return nil
                     },
                     readRevision: { id, _ in
                         guard id == todo.id, !harness.revisions.isEmpty else {

@@ -401,8 +401,28 @@ export function parseSnapshotEnvelope(
     // while `errorData` preserves the ConvexError payload. Match
     // scripts/verify-read-auth.sh: errorData wins, with errorMessage as the
     // fallback for dev deployments and plain Error responses.
-    const message = fields["errorData"] ?? fields["errorMessage"]
-    if (typeof message === "string" && /unauthorized/i.test(message)) {
+    const errorData = fields["errorData"]
+    const structuredCode = (() => {
+      if (typeof errorData === "object" && errorData !== null && !Array.isArray(errorData)) {
+        const code = (errorData as Record<string, unknown>)["code"]
+        return typeof code === "string" ? code : null
+      }
+      if (typeof errorData !== "string") return null
+      try {
+        const parsed: unknown = JSON.parse(errorData)
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
+        const code = (parsed as Record<string, unknown>)["code"]
+        return typeof code === "string" ? code : null
+      } catch {
+        return null
+      }
+    })()
+    const message = errorData ?? fields["errorMessage"]
+    if (
+      structuredCode === "READ_TOKEN_INVALID" ||
+      structuredCode === "DEVICE_UNAUTHORIZED" ||
+      (typeof message === "string" && /unauthorized/i.test(message))
+    ) {
       return { status: "unauthorized" }
     }
     return { status: "unavailable", reason: "The deployment refused the query." }

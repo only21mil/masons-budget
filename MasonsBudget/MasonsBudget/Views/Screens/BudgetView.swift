@@ -55,7 +55,7 @@ struct BudgetView: View {
 
     private var monthSpent: Decimal {
         monthTransactions.reduce(Decimal(0)) { total, tx in
-            total + (tx.isSpend && !isExcludedSpendCategory(tx.category) ? tx.amount : 0)
+            total + (tx.isSpend && !BudgetSpendContract.isExcluded(tx.category) ? tx.amount : 0)
         } + monthBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
     }
 
@@ -73,7 +73,7 @@ struct BudgetView: View {
         let transactions = allTransactions.filter { tx in
             activeMember.sharesNetWorth(with: tx.ownerMember) &&
                 cal.isDate(tx.date, equalTo: date, toGranularity: .month) &&
-                tx.isSpend && !isExcludedSpendCategory(tx.category)
+                tx.isSpend && !BudgetSpendContract.isExcluded(tx.category)
         }.reduce(Decimal(0)) { $0 + $1.amount }
         let billPays = allBillPays.filter {
             activeMember.isSpendingScope(of: $0.ownerMember) &&
@@ -397,16 +397,16 @@ struct BudgetView: View {
     }
 
     private func spentInCategory(_ category: BudgetCategory) -> Decimal {
-        let categoryID = category.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let categoryID = BudgetSpendContract.categoryIdentity(category.displayName)
         let txSpend = monthTransactions
             .filter {
-                $0.isSpend && !isExcludedSpendCategory($0.category) &&
-                    $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID
+                $0.isSpend && !BudgetSpendContract.isExcluded($0.category) &&
+                    BudgetSpendContract.categoryIdentity($0.category) == categoryID
             }
             .reduce(Decimal(0)) { $0 + $1.amount }
         let billSpend = monthBillPays
             .filter {
-                guard $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == categoryID,
+                guard BudgetSpendContract.categoryIdentity($0.category) == categoryID,
                       let effect = try? $0.validatedBudgetEffect()
                 else { return false }
                 return effect == .budgetCategory
@@ -415,10 +415,6 @@ struct BudgetView: View {
         return txSpend + billSpend
     }
 
-    private func isExcludedSpendCategory(_ category: String) -> Bool {
-        let id = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return id == "income" || id == "credit card payment"
-    }
 }
 
 /// Both Apple navigation roots use BudgetView and this plan-only action.
@@ -481,7 +477,7 @@ struct BudgetPlanCarryAction: View {
                     .ledgerType(.rowMeta)
                     .accessibilityIdentifier("budget.copyPlan.feedback")
             }
-            if message != nil, ConvexConfig.hasReadToken, !submitting, !loading {
+            if message != nil, ConvexConfig.hasReadCredential, !submitting, !loading {
                 Button("Refresh budget plan") { Task { await loadPlan() } }
                     .ledgerType(.button)
                     .foregroundStyle(theme.accent)
@@ -553,7 +549,7 @@ struct BudgetPlanCarryAction: View {
         } catch {
             guard isActive, generation == requestGeneration, !Task.isCancelled else { return }
             message = acceptedIntent == nil
-                ? (ConvexConfig.hasReadToken
+                ? (ConvexConfig.hasReadCredential
                     ? "The budget plan could not be loaded. Refresh to try again."
                     : "Unavailable until this device is connected.")
                 : "The plan was copied, but refresh failed. Refresh before copying again."

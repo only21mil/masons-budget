@@ -32,6 +32,7 @@ data class LedgerCondition(
     val detail: String? = null,
     val priority: Int = 0,
     val retry: (() -> Unit)? = null,
+    val actionLabel: String = "Retry",
 )
 
 internal fun orderedConditions(conditions: List<LedgerCondition>): List<LedgerCondition> =
@@ -65,7 +66,7 @@ fun LedgerStatusLine(conditions: List<LedgerCondition>, modifier: Modifier = Mod
                     }
                     if (expanded) condition.detail?.let { Text(it, style = type.rowMeta, color = colors.foregroundSecondary) }
                 }
-                condition.retry?.let { retry -> TextButton(onClick = retry) { Text("Retry") } }
+                condition.retry?.let { retry -> TextButton(onClick = retry) { Text(condition.actionLabel) } }
             }
         }
     }

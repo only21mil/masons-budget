@@ -6,14 +6,17 @@ import Foundation
 import os
 import Security
 
-enum ConvexReachabilityClass: Equatable, Sendable {
-    case offTailnetOrUnreachable
-    case offline
+enum CredentialEpoch {
+    static let didChange = Notification.Name("vogel_vault_credential_epoch_changed")
+    private(set) static var value: UInt = 0
+    static func bump() {
+        value &+= 1
+        NotificationCenter.default.post(name: didChange, object: nil)
+    }
 }
 
 /// Configuration for the Convex deployment.
 enum ConvexConfig {
-    private static let offTailnetKey = "convex_off_tailnet"
     private static let rowReadsEnabledKey = "convex_row_reads_enabled"
     private static let writesEnabledKey = "convex_writes_enabled"
     private static let readTokenKey = "convex_read_token"
@@ -166,12 +169,18 @@ enum ConvexConfig {
         #endif
     }
 
+    static var hasReadCredential: Bool {
+        hasReadToken || (AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil)
+    }
+
     @discardableResult
     static func setReadToken(_ token: String) -> Bool {
         tokenCacheLock.lock()
         cachedReadToken = nil
         tokenCacheLock.unlock()
-        return readTokenStore.set(token)
+        let saved = readTokenStore.set(token)
+        if saved { CredentialEpoch.bump() }
+        return saved
     }
 
     @discardableResult
@@ -179,7 +188,9 @@ enum ConvexConfig {
         tokenCacheLock.lock()
         cachedReadToken = nil
         tokenCacheLock.unlock()
-        return readTokenStore.remove()
+        let removed = readTokenStore.remove()
+        if removed { CredentialEpoch.bump() }
+        return removed
     }
 
     /// Runtime kill switch for the public row API. Row reads are now the
@@ -197,9 +208,10 @@ enum ConvexConfig {
         defaults.set(enabled, forKey: rowReadsEnabledKey)
     }
 
-    static var isOffTailnet: Bool { UserDefaults.standard.bool(forKey: offTailnetKey) }
-    static func markReachable() { UserDefaults.standard.removeObject(forKey: offTailnetKey) }
-    static func markOffTailnet() { UserDefaults.standard.set(true, forKey: offTailnetKey) }
+    private static var offTailnet = false
+    static var isOffTailnet: Bool { offTailnet }
+    static func markReachable() { offTailnet = false }
+    static func markOffTailnet() { offTailnet = true }
 
     /// Runtime kill switch for every app-originated write.
     ///
@@ -610,6 +622,7 @@ enum AppWritebackConfig {
         deviceTokenCacheLock.lock()
         cachedDeviceToken = nil
         deviceTokenCacheLock.unlock()
+        CredentialEpoch.bump()
         return true
     }
 
@@ -623,6 +636,7 @@ enum AppWritebackConfig {
         deviceTokenCacheLock.lock()
         cachedDeviceToken = nil
         deviceTokenCacheLock.unlock()
+        CredentialEpoch.bump()
     }
 }
 
@@ -824,26 +838,33 @@ final class AppWritebackClient: Sendable {
                                    fromAccountKey: nil, toAccountKey: nil, sats: $0.sats, updatedAtMs: document.updatedAtMs)
             }
         }
-        let path: String
+        _ = try await ledgerSession(activeProfile: profile)
+        let reader = ConvexRowReader(client: ConvexClient(
+            deploymentURL: ConvexConfig.deploymentURL,
+            session: session,
+        ))
+        let viewer = AppWritebackConfig.boundProfile ?? profile
         switch kind {
-        case "BtcBuy": path = "tables:listBtcBuys"
-        case "BtcTransfer": path = "tables:listBtcTransfers"
-        case "BtcAccount": path = "tables:listBtcAccounts"
-        default: throw AppWritebackError.unexpectedResponse
+        case "BtcBuy":
+            return try await reader.btcBuyRows(viewer: viewer, scope: .netWorth).map {
+                BitcoinDeviceEntry(
+                    buyId: $0.buyId, transferId: nil, key: nil, owner: $0.owner,
+                    date: $0.date, label: nil, source: $0.source, custody: nil, asOf: nil,
+                    fromAccountKey: nil, toAccountKey: nil, sats: $0.sats, updatedAtMs: $0.updatedAtMs ?? 0,
+                )
+            }
+        case "BtcTransfer":
+            return try await reader.btcTransferRows(viewer: viewer, scope: .netWorth).map {
+                BitcoinDeviceEntry(
+                    buyId: nil, transferId: $0.transferId, key: nil, owner: $0.owner,
+                    date: $0.date, label: nil, source: nil, custody: nil, asOf: nil,
+                    fromAccountKey: $0.fromAccountKey, toAccountKey: $0.toAccountKey,
+                    sats: $0.sats, updatedAtMs: $0.updatedAtMs ?? 0,
+                )
+            }
+        default:
+            throw AppWritebackError.unexpectedResponse
         }
-        let device = try await ledgerSession(activeProfile: profile)
-        let value = try await convexMutation(baseURL: device.baseURL, path: path, args: [
-            "deviceId": device.deviceID, "deviceToken": device.deviceToken,
-            "viewer": (AppWritebackConfig.boundProfile ?? profile).rawValue, "scope": "netWorth",
-        ], endpointKind: "query")
-        let decoded = try ConvexTaggedInt64Decoder.decode(value)
-        let data = try JSONSerialization.data(withJSONObject: decoded)
-        let envelope = try JSONDecoder().decode(ConvexRowEnvelope<BitcoinDeviceEntry>.self, from: data)
-        let rows = try envelope.completeRows()
-        guard rows.allSatisfy({ profile.sharesNetWorth(with: $0.owner) && !$0.id.isEmpty }) else {
-            throw AppWritebackError.remote(.ownerMismatch)
-        }
-        return rows
     }
 
     /// Money routes share the same profile-bound device session as tasks.
@@ -1004,7 +1025,7 @@ final class AppWritebackClient: Sendable {
         activeProfile: FamilyMember,
         operation: TodoDeviceWriteOperation,
         baseUpdatedAtMs: Double?,
-    ) async throws -> Bool {
+    ) async throws -> Double? {
         let taskSession = try await taskSession(activeProfile: activeProfile)
         let args = try Self.todoUpsertArguments(
             try TodoDeviceWritePayload(todo),
@@ -1024,7 +1045,11 @@ final class AppWritebackClient: Sendable {
               object["entityId"] as? String == todo.id,
               object["outcome"] as? String == (operation == .create ? "inserted" : "updated")
         else { throw AppWritebackError.unexpectedResponse }
-        return true
+        if let revision = object["updatedAtMs"] as? Double,
+           Self.isValidTaskRevision(revision) {
+            return revision
+        }
+        return nil
     }
 
     /// Fetches the exact canonical revision after an accepted create or update.
@@ -1429,6 +1454,7 @@ final class AppWritebackClient: Sendable {
         ])
 
         let (data, response) = try await session.data(for: request)
+        ConvexConfig.markReachable()
         guard let http = response as? HTTPURLResponse else {
             throw AppWritebackError.httpError(0)
         }
@@ -1553,13 +1579,6 @@ enum ConvexError: LocalizedError {
         structuredCode == "READ_TOKEN_INVALID"
     }
 
-    var reachabilityClass: ConvexReachabilityClass? {
-        switch self {
-        case .offTailnetOrUnreachable: .offTailnetOrUnreachable
-        case .offline: .offline
-        default: nil
-        }
-    }
 }
 
 /// Strictly converts Convex's tagged int64 wire values into Swift `Int64` values.
@@ -1800,7 +1819,7 @@ final class ConvexClient: Sendable {
 
     /// Fetch canonical per-owner domain revisions for change detection.
     func fetchVersions() async throws -> [String: Double] {
-        let viewer = AppWritebackConfig.activeProfile
+        let viewer = AppWritebackConfig.boundProfile ?? AppWritebackConfig.activeProfile
         if AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil {
             let revisions = try await probeOwnerRevisions(viewer: viewer)
             return Self.flattenOwnerRevisions(revisions)
@@ -1833,7 +1852,7 @@ final class ConvexClient: Sendable {
         switch domain {
         case "todos": ["todos"]
         case "transactions": ["transactions", "mason-transactions", "maddox-transactions"]
-        case "income": ["budget"]
+        case "income": ["budget", "mason-budget"]
         case "budget": ["budget", "mason-budget"]
         case "btcBuys": ["bitcoin-buys", "mason-bitcoin-buys"]
         case "btcBillPays": ["bitcoin-bill-pays"]
@@ -2195,11 +2214,6 @@ final class ConvexClient: Sendable {
         // Attached centrally so every read and write path is covered; a new call
         // site cannot forget its token.
         var credentialArgs = args
-        let hasBoundDevice = AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil
-        if endpoint == "api/query", hasBoundDevice {
-            credentialArgs["deviceId"] = AppWritebackConfig.deviceID
-            credentialArgs["deviceToken"] = AppWritebackConfig.deviceToken
-        }
         let finalArgs = includeSharedCredential
             ? endpoint == "api/query"
                 ? Self.queryAuthenticationArguments(
@@ -2306,7 +2320,7 @@ final class ConvexClient: Sendable {
         let token: String?
         switch endpoint {
         case "api/mutation":
-            token = syncToken
+            token = AppWritebackConfig.boundProfile?.isAdult == false ? nil : syncToken
         case "api/query":
             token = readToken
         default:
@@ -2326,7 +2340,8 @@ final class ConvexClient: Sendable {
         readToken: String,
     ) -> [String: Any] {
         var result = args
-        if boundProfile != nil {
+        let hasBoundDevice = boundProfile != nil && !deviceID.isEmpty && !deviceToken.isEmpty
+        if hasBoundDevice {
             result["deviceId"] = deviceID
             result["deviceToken"] = deviceToken
         } else if !readToken.isEmpty {

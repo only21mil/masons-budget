@@ -3,11 +3,27 @@ import SwiftData
 import XCTest
 
 final class ConvexRowsTests: XCTestCase {
+    func testBundledOverCapLedgerContainsMultiOwnerRows() throws {
+        let bundle = Bundle(for: ConvexRowsTests.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: "over-cap-ledger", withExtension: "json")
+                ?? bundle.url(forResource: "over-cap-ledger", withExtension: "json", subdirectory: "fixtures")
+        )
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(object["contractVersion"] as? Int, 1)
+        let transactions = try XCTUnwrap(object["transactions"] as? [[String: Any]])
+        XCTAssertGreaterThan(transactions.count, 2_000)
+        XCTAssertGreaterThan(Set(transactions.compactMap { $0["owner"] as? String }).count, 1)
+    }
+
     func testBtcTupleContractUsesBuyAndBillPayTolerances() {
         XCTAssertTrue(BTCTupleContract.exactBuy(sats: 100_000, priceCents: 6_000_000, usdCents: 6_120))
         XCTAssertFalse(BTCTupleContract.exactBuy(sats: 100_000, priceCents: 6_000_000, usdCents: 6_124))
         XCTAssertTrue(BTCTupleContract.exactBillPay(sats: 50_141, priceCents: 6_000_000, amountCents: 2_975, feeCents: 25))
         XCTAssertFalse(BTCTupleContract.exactBillPay(sats: 49_584, priceCents: 6_000_000, amountCents: 2_975, feeCents: 25))
+        XCTAssertFalse(BTCTupleContract.exactBillPay(sats: 1, priceCents: 1, amountCents: .max, feeCents: 1))
     }
 
     func testSharedBTCTupleFixtureMatchesAppleContract() throws {
@@ -29,7 +45,7 @@ final class ConvexRowsTests: XCTestCase {
             let actual = BTCTupleContract.isConsistent(
                 sats: sats,
                 priceCents: price,
-                usdCents: item.kind == "bill_pay" ? usd : usd,
+                usdCents: usd,
                 toleranceBPS: bps,
             )
             XCTAssertEqual(actual, item.expect, item.id)
@@ -76,6 +92,26 @@ final class ConvexRowsTests: XCTestCase {
             billPays: billPays,
         )
         XCTAssertEqual(total, try XCTUnwrap(Int64(fixture.expect.adultTotalSpendCents)))
+        let categorizedTransactions = fixture.transactions.filter { $0.owner == "victor" }.reduce(Int64(0)) { sum, row in
+            let included = !BudgetSpendContract.isExcluded(row.category)
+                && adult.categories.contains { BudgetSpendContract.categoryIdentity($0.name) == BudgetSpendContract.categoryIdentity(row.category) }
+            return included ? sum + (Int64(row.amountCents) ?? 0) : sum
+        }
+        let categorizedBillPays = fixture.billPays.filter { $0.owner == "victor" }.reduce(Int64(0)) { sum, row in
+            let included = adult.categories.contains { BudgetSpendContract.categoryIdentity($0.name) == BudgetSpendContract.categoryIdentity(row.category) }
+            return included ? sum + (Int64(row.amountUsdCents) ?? 0) + (Int64(row.feeUsdCents) ?? 0) : sum
+        }
+        XCTAssertEqual(total - categorizedTransactions - categorizedBillPays, try XCTUnwrap(Int64(fixture.expect.adultUncategorisedCents)))
+        let mason = try XCTUnwrap(fixture.budgets["mason"])
+        let masonTransactions = try fixture.transactions.filter { $0.owner == "mason" }.map {
+            BudgetSpendContract.TransactionInput(category: $0.category, amountCents: try XCTUnwrap(Int64($0.amountCents)))
+        }
+        let masonTotal = BudgetSpendContract.totalSpend(
+            categories: mason.categories.map(\.name),
+            transactions: masonTransactions,
+            billPays: [],
+        )
+        XCTAssertEqual(masonTotal, try XCTUnwrap(Int64(fixture.expect.masonTotalSpendCents)))
 
         var moneyOut: Int64 = 0
         for day in Set(fixture.transactions.map(\.date) + fixture.billPays.map(\.date)) {
@@ -875,14 +911,6 @@ final class ConvexRowsTests: XCTestCase {
     }
 
     private func todoReader(serverRows: [[String: Any]]) throws -> ConvexRowReader {
-        let envelope: [String: Any] = [
-            "status": "success",
-            "value": [
-                "complete": true,
-                "rows": serverRows,
-            ],
-        ]
-        let data = try JSONSerialization.data(withJSONObject: envelope)
         let client = ConvexClient(
             deploymentURL: URL(string: "https://todo-privacy.invalid")!,
             requestExecutor: { request in
@@ -894,6 +922,22 @@ final class ConvexRowsTests: XCTestCase {
                           headerFields: ["Content-Type": "application/json"],
                       )
                 else { throw URLError(.badServerResponse) }
+                let body = try XCTUnwrap(request.httpBody)
+                let requestObject = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let args = try XCTUnwrap(requestObject["args"] as? [String: Any])
+                let done = args["done"] as? Bool ?? false
+                let envelope: [String: Any] = [
+                    "status": "success",
+                    "value": [
+                        "contractVersion": 1,
+                        "owner": "victor",
+                        "rows": done ? [] : serverRows,
+                        "nextCursor": NSNull(),
+                        "isDone": true,
+                        "domainRevision": 1,
+                    ],
+                ]
+                let data = try JSONSerialization.data(withJSONObject: envelope)
                 return (data, response)
             },
         )

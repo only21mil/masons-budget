@@ -40,6 +40,7 @@ const deviceCapabilities = [
   "budget:write",
   "bitcoin:write",
 ];
+export const PAIRING_REQUEST_TIMEOUT_MS = 10_000;
 
 function parseEnvFile(file) {
   const out = {};
@@ -200,9 +201,13 @@ async function convexMutation(fnPath, fnArgs) {
   const resp = await fetch(`${convexUrl}/api/mutation`, {
     method: "POST",
     redirect: "error",
+    signal: AbortSignal.timeout(PAIRING_REQUEST_TIMEOUT_MS),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: fnPath, args: fnArgs, format: "json" }),
   });
+  if (!resp.ok) {
+    throw new Error(`${fnPath} failed with HTTP ${resp.status}`);
+  }
   const body = await resp.json();
   if (body.status !== "success") {
     throw new Error(`${fnPath} failed: ${body.errorMessage || resp.status}`);
@@ -239,7 +244,7 @@ for (let i = 1; i <= count; i++) {
 }
 
 try {
-  await convexMutation("dataFiles:createMobilePairings", {
+  const result = await convexMutation("dataFiles:createMobilePairings", {
     slots,
     expiresAt,
     createdBy: `SAT-1508 build${build}`,
@@ -247,6 +252,19 @@ try {
     profile,
     token: syncToken,
   });
+  const expectedPairIds = slots.map((slot) => slot.pairId);
+  if (
+    !result ||
+    !Array.isArray(result.pairIds) ||
+    result.pairIds.length !== expectedPairIds.length ||
+    result.pairIds.some((pairId) => typeof pairId !== "string" || pairId.length === 0) ||
+    result.pairIds.some((pairId, index) => pairId !== expectedPairIds[index]) ||
+    !Number.isFinite(result.expiresAt) ||
+    result.expiresAt <= 0 ||
+    result.expiresAt !== expiresAt
+  ) {
+    throw new Error("dataFiles:createMobilePairings returned an invalid pairing result.");
+  }
   fs.mkdirSync(path.dirname(outFile), { recursive: true, mode: 0o700 });
   fs.writeFileSync(outFile, JSON.stringify(urls, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   fs.writeFileSync(manifestFile, JSON.stringify({ build, profile, mintedAt: new Date().toISOString(), expiresAt, note: "Redacted pairing slot manifest — no claim secrets. Distributable.", slots: redactedSlots }, null, 2) + "\n", { flag: "wx", mode: 0o600 });

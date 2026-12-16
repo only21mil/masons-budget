@@ -54,6 +54,7 @@ import com.sats21m.vogelvault.R
 import com.sats21m.vogelvault.domain.DisplayUnit
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Freshness
+import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.ui.components.HorizontalHairline
 import com.sats21m.vogelvault.ui.theme.LocalLedgerTheme
 import com.sats21m.vogelvault.ui.theme.VaultSpace
@@ -124,6 +125,7 @@ fun VaultApp(
     onEnableRemoteRows: (String) -> Unit = {},
     onRemoteRowsConnected: () -> Unit = {},
     onWriteSucceeded: () -> Unit = {},
+    onOpenTailscale: () -> Unit = {},
     onStartRiverBillPay: (BillPayPrefill) -> Unit = {},
     displayUnit: DisplayUnit = DisplayUnit.BTC,
     onDisplayUnitChange: (DisplayUnit) -> Unit = {},
@@ -240,6 +242,7 @@ fun VaultApp(
                                 onEnableRemoteRows = onEnableRemoteRows,
                                 onRemoteRowsConnected = onRemoteRowsConnected,
                                 onWriteSucceeded = onWriteSucceeded,
+                                onOpenTailscale = onOpenTailscale,
                                 onStartRiverBillPay = onStartRiverBillPay,
                                 displayUnit = displayUnit,
                                 onDisplayUnitChange = onDisplayUnitChange,
@@ -277,6 +280,7 @@ private fun VaultScreenContent(
     onEnableRemoteRows: (String) -> Unit,
     onRemoteRowsConnected: () -> Unit,
     onWriteSucceeded: () -> Unit,
+    onOpenTailscale: () -> Unit,
     onStartRiverBillPay: (BillPayPrefill) -> Unit,
     displayUnit: DisplayUnit,
     onDisplayUnitChange: (DisplayUnit) -> Unit,
@@ -294,7 +298,7 @@ private fun VaultScreenContent(
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.width(LocalLedgerPanePlan.current.listWidth)) {
                 com.sats21m.vogelvault.ui.components.LedgerStatusLine(
-                    shellConditions(state, refusal, onWriteSucceeded),
+                    shellConditions(state, refusal, onWriteSucceeded, onOpenTailscale),
                 )
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -356,6 +360,7 @@ internal fun shellConditions(
     state: VaultUiState,
     refusal: ProfileSwitchRefusal?,
     onRetry: () -> Unit,
+    onOpenTailscale: () -> Unit = {},
 ): List<com.sats21m.vogelvault.ui.components.LedgerCondition> {
     val conditions = mutableListOf<com.sats21m.vogelvault.ui.components.LedgerCondition>()
     refusal?.let {
@@ -372,7 +377,33 @@ internal fun shellConditions(
     val title = state.rowReadFailureTitleRes
     val detail = state.rowReadFailureDetailRes
     val projection = state.rowReadFailureProjectionRes
-    if (title != null && detail != null && projection != null) {
+    if (state.primaryRowReadFailure == RowReadFailure.OFF_TAILNET) {
+        val savedAt = listOf(
+            state.data.transactions.updatedAt,
+            state.data.todos.updatedAt,
+            state.data.btcBuys.updatedAt,
+            state.data.btcAccounts.updatedAt,
+        ).filterNotNull().maxOrNull()
+        val hasSnapshot = savedAt != null && listOf(
+            state.data.transactions,
+            state.data.todos,
+            state.data.btcBuys,
+            state.data.btcAccounts,
+        ).any { it.status == Freshness.STALE }
+        val detailText = if (hasSnapshot) {
+            stringResource(R.string.convex_row_failure_off_tailnet_detail, relativeSavedTime(state.now, savedAt!!))
+        } else {
+            stringResource(R.string.convex_row_failure_off_tailnet_no_snapshot_detail)
+        }
+        conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
+            "row-read", stringResource(R.string.convex_row_failure_off_tailnet_title), detailText,
+            80, onOpenTailscale, stringResource(R.string.convex_row_failure_open_tailscale),
+        )
+        conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
+            "off-tailnet-write", stringResource(R.string.convex_row_failure_off_tailnet_title),
+            stringResource(R.string.convex_row_failure_off_tailnet_write_detail), 79,
+        )
+    } else if (title != null && detail != null && projection != null) {
         conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
             "row-read", stringResource(title), stringResource(detail, stringResource(projection)), 80, onRetry,
         )
@@ -384,6 +415,19 @@ internal fun shellConditions(
         )
     }
     return conditions
+}
+
+private fun relativeSavedTime(now: Long, savedAt: Long): String {
+    val minutes = ((now - savedAt).coerceAtLeast(0L) / 60_000L)
+    return when {
+        minutes == 0L -> "just now"
+        minutes == 1L -> "1 minute ago"
+        minutes < 60L -> "$minutes minutes ago"
+        minutes / 60L == 1L -> "1 hour ago"
+        minutes < 24L * 60L -> "${minutes / 60L} hours ago"
+        minutes / (24L * 60L) == 1L -> "1 day ago"
+        else -> "${minutes / (24L * 60L)} days ago"
+    }
 }
 
 /** The 72dp unfolded rail holds five primary glyphs and scrolls at large font sizes. */

@@ -331,7 +331,7 @@ describe("main-process row repository", () => {
       },
     })
 
-    const result = await repository.query({ kind: "transactions" }, "rachel")
+    const result = await repository.query({ kind: "transactions", month: "2026-07" }, "rachel")
     expect(result).toEqual({
       status: "ok",
       kind: "transactions",
@@ -355,7 +355,7 @@ describe("main-process row repository", () => {
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
       path: "tables:listTransactionsPage",
-      args: { viewer: "rachel", token: SECRET },
+      args: { viewer: "rachel", month: "2026-07", token: SECRET },
       format: "convex_encoded_json",
     })
     expect(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain(SECRET)
@@ -946,7 +946,7 @@ describe("main-process row repository", () => {
     })
     expect(sent).toEqual([{
       path: "tables:listIncomePage",
-      args: { viewer: "rachel", owner: "victor", cursor: null, pageSize: 250, token: SECRET },
+      args: { viewer: "rachel", owner: "victor", month: "2026-01", cursor: null, pageSize: 250, token: SECRET },
       format: "convex_encoded_json",
     }])
 

@@ -246,6 +246,7 @@ type AndroidReadBootstrapErrorCode =
   | "CONFIG_MISSING"
   | "DEVICE_ID_CONFLICT"
   | "DEVICE_UNAUTHORIZED"
+  | "SYNC_UNAUTHORIZED"
   | "PAIRING_ID_CONFLICT"
   | "VALIDATION_FAILED";
 
@@ -306,7 +307,7 @@ function validateAndroidReadBootstrapSyncToken(token?: string) {
   const matchesCurrent = token !== undefined ? timingSafeEqualStrings(token, expected) : false;
   const matchesNext = next !== undefined && token !== undefined ? timingSafeEqualStrings(token, next) : false;
   if (!token || (!matchesCurrent && !matchesNext)) {
-    androidReadBootstrapFailure("DEVICE_UNAUTHORIZED");
+    androidReadBootstrapFailure("SYNC_UNAUTHORIZED");
   }
 }
 
@@ -846,11 +847,11 @@ export const claimMobilePairing = mutation({
     if (!proofMatches) {
       pairingFailure("PAIRING_PROOF_INVALID", "Invalid pairing proof");
     }
+    if (pairing.claimedAt !== undefined) {
+      pairingFailure("PAIRING_ALREADY_CLAIMED", "Pairing already claimed");
+    }
     if (pairing.cancelledAt !== undefined || pairing.expiresAt <= now) {
       pairingFailure("PAIRING_EXPIRED", "Pairing expired");
-    }
-    if (pairing.claimedAt) {
-      pairingFailure("PAIRING_ALREADY_CLAIMED", "Pairing already claimed");
     }
 
     const tokenHash = await hashDeviceToken(deviceToken);

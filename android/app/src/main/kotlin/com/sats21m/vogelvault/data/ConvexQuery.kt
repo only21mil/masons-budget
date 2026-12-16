@@ -171,10 +171,6 @@ internal sealed class ConvexQuery(val path: String) {
         override fun arguments(): JsonObject = JsonObject(emptyMap())
     }
 
-    data object RowCounts : ConvexQuery("tables:rowCounts") {
-        override fun arguments(): JsonObject = JsonObject(emptyMap())
-    }
-
     data class GetOwnerRevisions(val viewer: FamilyMember) : ConvexQuery("tables:getOwnerRevisions") {
         override fun arguments(): JsonObject = jsonArguments("viewer" to JsonPrimitive(viewer.key))
     }

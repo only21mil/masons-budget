@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 export const APPROVED_CONVEX_ORIGIN = "https://victors-macbook-pro.tail69757d.ts.net";
 export const RESPONSE_LIMIT_BYTES = 16 * 1024;
 export const REQUEST_TIMEOUT_MS = 10_000;
+export const CANCEL_RETRY_DELAYS_MS = [0, 100, 250];
 export const LINUX_DEVICE_CAPABILITIES = [
   "todos:write",
   "transactions:write",
@@ -163,22 +164,38 @@ export async function mintLinuxDevicePairing({
   const expiresAt = now + hours * 60 * 60 * 1000;
 
   async function cancelUnknownOutcome() {
-    try {
-      await fetchImpl(`${convexOrigin}/api/mutation`, {
-        method: "POST",
-        redirect: "error",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          path: "dataFiles:cancelMobilePairings",
-          args: { pairIds: [pairId], token: syncToken },
-          format: "json",
-        }),
-      });
-    } catch {
-      // The original failure is the useful result. The slot is still visible
-      // to the operator for manual cancellation if cleanup also fails.
+    let lastError;
+    for (const delay of CANCEL_RETRY_DELAYS_MS) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      try {
+        const response = await fetchImpl(`${convexOrigin}/api/mutation`, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            path: "dataFiles:cancelMobilePairings",
+            args: { pairIds: [pairId], token: syncToken },
+            format: "json",
+          }),
+        });
+        if (!response.ok) throw new Error(`cancellation HTTP ${response.status}`);
+        const body = await readCappedJson(response);
+        const value = body?.value;
+        const accountedFor =
+          body?.status === "success" &&
+          value !== null &&
+          typeof value === "object" &&
+          (value.cancelled === 1 ||
+            value.notFound === 1 ||
+            (Array.isArray(value.alreadyClaimed) && value.alreadyClaimed.includes(pairId)));
+        if (!accountedFor) throw new Error("cancellation response did not verify the pairing state");
+        return;
+      } catch (error) {
+        lastError = error;
+      }
     }
+    throw lastError instanceof Error ? lastError : new Error("Pairing cancellation failed.");
   }
 
   let response;
@@ -203,27 +220,29 @@ export async function mintLinuxDevicePairing({
       }),
     });
   } catch {
-    await cancelUnknownOutcome();
+    try { await cancelUnknownOutcome(); } catch { /* retain the request failure */ }
     throw new Error(
       "The approved Convex pairing request failed; no secret file was written.",
     );
   }
   if (!response.ok) {
-    if (response.status >= 400) await cancelUnknownOutcome();
-    throw new Error(
+    const failure = new Error(
       `The approved Convex pairing request failed (${response.status}); ` +
         "no secret file was written.",
     );
+    try { await cancelUnknownOutcome(); } catch { /* retain the original HTTP failure */ }
+    throw failure;
   }
   let body;
   try {
     body = await readCappedJson(response);
     validateSuccessResponse(body, pairId, expiresAt);
   } catch (error) {
-    await cancelUnknownOutcome();
+    try { await cancelUnknownOutcome(); } catch { /* retain the original response failure */ }
     throw error;
   }
 
+  let outputCreated = false;
   try {
     fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
     fs.writeFileSync(
@@ -241,9 +260,26 @@ export async function mintLinuxDevicePairing({
       )}\n`,
       { encoding: "utf8", flag: "wx", mode: 0o600 },
     );
+    outputCreated = true;
     fs.chmodSync(output, 0o600);
   } catch (error) {
-    await cancelUnknownOutcome();
+    try {
+      await cancelUnknownOutcome();
+    } catch {
+      // Preserve the output error while still ensuring every cancellation
+      // attempt was bounded and verified when the server accepted it.
+    } finally {
+      if (outputCreated) {
+        try {
+          fs.unlinkSync(output);
+        } catch (cleanupError) {
+          if (cleanupError?.code !== "ENOENT") {
+            // Preserve the original output failure. A non-ENOENT cleanup error
+            // is still safer than exposing a partial secret artifact.
+          }
+        }
+      }
+    }
     throw error;
   }
   return { output };

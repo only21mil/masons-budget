@@ -25,6 +25,7 @@ import {
   captureFullLegacyWorld,
   captureLegacyWorld,
   checksum,
+  classifyQueryFailure,
   discoverBlobCoverage,
   reduceFileVerification,
   renderEvidence,
@@ -54,6 +55,23 @@ const PRODUCTION_FILE_NAMES = Object.freeze([
   "income",
   "balances",
 ]);
+
+test("classifies structured read-token errors as auth failures", () => {
+  assert.throws(
+    () => classifyQueryFailure("200", {
+      status: "error",
+      errorData: { code: "READ_TOKEN_INVALID", message: "invalid read token" },
+    }),
+    (error) => error?.message === "AUTH-REJECTED",
+  );
+  assert.throws(
+    () => classifyQueryFailure("200", {
+      status: "error",
+      errorData: { code: "READ_TOKEN_INVALID", message: "read auth is not configured (fail-closed)." },
+    }),
+    (error) => error?.message === "TOKEN-UNCONFIGURED",
+  );
+});
 
 function productionFixture(overrides = {}) {
   const data = Object.fromEntries(

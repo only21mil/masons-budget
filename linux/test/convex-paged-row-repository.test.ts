@@ -153,10 +153,10 @@ describe("Linux paged row transport", () => {
     expect(read.calls.filter((call) => pageArgs(call).cursor === null)).toHaveLength(2)
   })
 
-  it("accepts an opaque cursor on a final page as well as a null final cursor", async () => {
+  it("rejects an opaque cursor on a final page", async () => {
     const read = repositoryForPages(() => [transaction("mason", 0)], () => 1, [], "opaque-end-cursor")
     const result = await read.repository.query({ kind: "transactions" }, "mason")
-    expect(result.status).toBe("ok")
+    expect(result).toEqual({ status: "error", code: "invalid-response" })
     expect(read.calls).toHaveLength(1)
     expect(pageArgs(read.calls[0] ?? {}).cursor).toBeNull()
   })
@@ -173,7 +173,7 @@ describe("Linux paged row transport", () => {
             httpStatus: 200,
             body: JSON.stringify({
               status: "error",
-              errorMessage: "Could not find function for tables:listTransactionsPage",
+              errorMessage: "Could not find public function for 'tables:listTransactionsPage'",
             }),
           }
         }

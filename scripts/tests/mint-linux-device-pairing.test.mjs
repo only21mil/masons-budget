@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -169,6 +169,9 @@ test("a redirect is rejected without issuing a second request", async () => {
       fetchImpl: async (_url, request) => {
         requests += 1;
         assert.equal(request.redirect, "error");
+        if (requests > 1) {
+          return new Response(JSON.stringify({ status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } }), { status: 200 });
+        }
         return new Response(null, {
           status: 307,
           headers: { Location: "https://attacker.example/steal" },
@@ -177,7 +180,7 @@ test("a redirect is rejected without issuing a second request", async () => {
     }),
     /failed \(307\)/,
   );
-  assert.equal(requests, 1);
+  assert.equal(requests, 2, "the failed mint must be followed by a verified cancellation request");
   await assert.rejects(readFile(output), /ENOENT/);
 });
 
@@ -208,7 +211,7 @@ test("caps lifetime at 24 hours and cancels a pairing when the request outcome i
       fetchImpl: async (url, request) => {
         requests.push({ url, request });
         if (requests.length === 1) throw new Error("synthetic timeout");
-        return new Response(JSON.stringify({ status: "success", value: {} }), { status: 200 });
+        return new Response(JSON.stringify({ status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } }), { status: 200 });
       },
     }),
     /request failed/,
@@ -243,6 +246,7 @@ test("oversized, malformed, and wrong-schema responses write no artifact", async
 
   for (const fixture of cases) {
     const output = await destination(`vv-linux-pair-${fixture.name}-`);
+    let calls = 0;
     await assert.rejects(
       mintLinuxDevicePairing({
         convexUrl: APPROVED_CONVEX_ORIGIN,
@@ -251,10 +255,41 @@ test("oversized, malformed, and wrong-schema responses write no artifact", async
         profile: "victor",
         hours: 24,
         output,
-        fetchImpl: async () => fixture.response,
+        fetchImpl: async () => {
+          calls += 1;
+          if (calls === 1) return fixture.response;
+          return new Response(JSON.stringify({ status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } }), { status: 200 });
+        },
       }),
       fixture.error,
     );
     await assert.rejects(readFile(output), /ENOENT/);
   }
+});
+
+test("output setup failure cancels the server slot and leaves no partial secret", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vv-linux-pair-output-failure-"));
+  const parentFile = path.join(directory, "parent-file");
+  await writeFile(parentFile, "not-a-directory\n");
+  const output = path.join(parentFile, "pairing.json");
+  const requests = [];
+  await assert.rejects(
+    mintLinuxDevicePairing({
+      convexUrl: APPROVED_CONVEX_ORIGIN,
+      syncToken: "test-token",
+      name: "Test Linux",
+      profile: "victor",
+      hours: 24,
+      output,
+      fetchImpl: async (url, request) => {
+        requests.push({ url, request });
+        if (requests.length === 1) return successResponseFor(request);
+        return new Response(JSON.stringify({ status: "success", value: { cancelled: 1, alreadyClaimed: [], notFound: 0 } }), { status: 200 });
+      },
+    }),
+    /EEXIST|ENOTDIR|not a directory/,
+  );
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.parse(requests[1].request.body).path, "dataFiles:cancelMobilePairings");
+  await assert.rejects(readFile(output), /ENOENT|ENOTDIR/);
 });

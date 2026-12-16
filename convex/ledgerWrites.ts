@@ -46,7 +46,10 @@ const allDomains = (): Record<RevisionDomain, number> => ({
   finance: 0,
 });
 
-const mutationTouches = new WeakMap<MutationCtx, Set<string>>();
+const mutationTouches = new WeakMap<MutationCtx, {
+  domains: Set<string>;
+  owners: Set<FamilyMember>;
+}>();
 
 function familyMember(value: unknown): FamilyMember | undefined {
   return value === "victor" || value === "rachel" || value === "mason" || value === "maddox"
@@ -82,11 +85,13 @@ async function bumpOwnerRevision(
   const key = `${owner}:${domain}`;
   let touched = mutationTouches.get(ctx);
   if (touched === undefined) {
-    touched = new Set<string>();
+    touched = { domains: new Set<string>(), owners: new Set<FamilyMember>() };
     mutationTouches.set(ctx, touched);
   }
-  if (touched.has(key)) return;
-  touched.add(key);
+  if (touched.domains.has(key)) return;
+  touched.domains.add(key);
+  const bumpRevision = !touched.owners.has(owner);
+  touched.owners.add(owner);
 
   const existing = await ctx.db
     .query("ownerRevisionState")
@@ -96,7 +101,7 @@ async function bumpOwnerRevision(
   const nextDomains = { ...domains, [domain]: domains[domain] + 1 };
   if (existing) {
     await ctx.db.patch(existing._id, {
-      revision: existing.revision + 1,
+      revision: existing.revision + (bumpRevision ? 1 : 0),
       domains: nextDomains,
       updatedAtMs: Date.now(),
     });
@@ -120,14 +125,6 @@ async function bumpForRows(
     for (const owner of ownersInRow(table, row)) owners.add(owner);
   }
   for (const owner of owners) await bumpOwnerRevision(ctx, owner, TABLE_DOMAIN[table]);
-}
-
-export async function touchOwnerRevision(
-  ctx: MutationCtx,
-  owner: FamilyMember,
-  domain: RevisionDomain,
-): Promise<void> {
-  await bumpOwnerRevision(ctx, owner, domain);
 }
 
 export async function ledgerInsert<T extends TrackedTable>(

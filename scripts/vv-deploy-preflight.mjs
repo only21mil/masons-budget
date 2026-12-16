@@ -46,11 +46,34 @@ async function call(origin, path, args, token, fetchImpl) {
   return { response, value };
 }
 
+async function mutationCall(origin, path, args, token, fetchImpl) {
+  const body = { path, args: token === undefined ? args : { ...args, token }, format: "json" };
+  const response = await fetchImpl(`${origin}/api/mutation`, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  const value = await response.json().catch(() => null);
+  return { response, value };
+}
+
 async function authProbe(origin, path, args, knownGood, fetchImpl) {
   const anonymous = await call(origin, path, args, undefined, fetchImpl);
   const wrong = await call(origin, path, args, "wave0-preflight-wrong-token", fetchImpl);
   const good = await call(origin, path, args, knownGood, fetchImpl);
   if (anonymous.value?.status === "success" || wrong.value?.status === "success" || good.value?.status !== "success") fail(`${path} auth probe did not match rejected/rejected/accepted.`);
+}
+
+async function syncAuthProbe(origin, fetchImpl) {
+  for (const token of [undefined, "wave0-preflight-wrong-sync-token"]) {
+    const result = await mutationCall(origin, "tables:upsertTodo", { todo: null }, token, fetchImpl);
+    const errorData = result.value?.errorData;
+    const code = errorData && typeof errorData === "object" ? errorData.code : undefined;
+    const message = `${typeof errorData === "string" ? errorData : JSON.stringify(errorData ?? "")} ${result.value?.errorMessage ?? ""}`;
+    if (
+      result.value?.status === "success" ||
+      result.value?.status !== "error" ||
+      (code !== "SYNC_UNAUTHORIZED" && !/unauthorized/i.test(message))
+    ) {
+      fail("tables:upsertTodo sync-auth probe did not reject with SYNC_UNAUTHORIZED.");
+    }
+  }
 }
 
 export async function runPreflight({ env = process.env, fetchImpl = fetch, runCommand } = {}) {
@@ -61,9 +84,10 @@ export async function runPreflight({ env = process.env, fetchImpl = fetch, runCo
   const token = env.CONVEX_READ_TOKEN;
   if (!token) fail("CONVEX_READ_TOKEN is required for live probes.");
   await authProbe(origin, "dataFiles:list", {}, token, fetchImpl);
-  await authProbe(origin, "tables:getOwnerRevisions", { viewer: "victor" }, token, fetchImpl);
+  await authProbe(origin, "tables:listTodos", { viewer: "victor", limit: 1 }, token, fetchImpl);
   await authProbe(origin, "marketQuotes:getSnapshot", {}, token, fetchImpl);
-  console.log("sync-auth: auth gate probe deferred until an invalid mutation is exercised");
+  await syncAuthProbe(origin, fetchImpl);
+  console.log("sync-auth: anonymous and wrong-token mutation probes rejected");
   console.log("MBP preflight: PASS");
 }
 

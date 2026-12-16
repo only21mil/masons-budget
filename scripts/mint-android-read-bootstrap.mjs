@@ -204,7 +204,7 @@ export async function mintAndroidReadBootstrap({
   syncToken,
   minutes = DEFAULT_TTL_MINUTES,
   profile,
-  capabilities = ANDROID_BOOTSTRAP_CAPABILITIES,
+  capabilities = [],
   output,
   homeDirectory,
   fetchImpl = fetch,

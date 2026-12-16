@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
 import com.sats21m.vogelvault.ui.components.LedgerTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +66,7 @@ import com.sats21m.vogelvault.domain.Budget
 import com.sats21m.vogelvault.domain.BudgetHealthStatus
 import com.sats21m.vogelvault.domain.CategorySpend
 import com.sats21m.vogelvault.domain.FamilyMember
+import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.IncomeEntry
 import com.sats21m.vogelvault.domain.Money
 import com.sats21m.vogelvault.domain.budgetHealth
@@ -257,6 +261,9 @@ internal fun btcBuyFromIncomeWriteRequest(
     if (income.amountCents <= 0L) {
         return WriteDraftResult.Invalid("Income amount must be positive.")
     }
+    if (!btcTupleConsistent(exactSats, priceCents, income.amountCents, BTC_BUY_TUPLE_TOLERANCE_BPS)) {
+        return WriteDraftResult.Invalid("Sats, price and dollars don't agree. Check for a missing or extra digit.")
+    }
     val normalizedIncomeSource = income.sourceName.trim()
     if (normalizedIncomeSource.isEmpty()) {
         return WriteDraftResult.Invalid("The income source is missing.")
@@ -376,6 +383,7 @@ internal fun btcBuyWriteRequest(
     priceUsd: String,
     purchaseUsd: String,
     feeUsd: String = "0",
+    bitcoinAccountKey: String? = null,
 ): WriteDraftResult<BtcBuyWriteRequest> {
     val normalizedDate =
         try {
@@ -403,6 +411,7 @@ internal fun btcBuyWriteRequest(
             priceUsdCents = priceCents,
             usdCents = purchaseCents,
             feeUsdCents = feeCents,
+            bitcoinAccountKey = bitcoinAccountKey.takeIf { owner.isAdult },
         ),
     )
 }
@@ -716,6 +725,7 @@ internal fun BtcBuyEntrySheet(
     onDismiss: () -> Unit,
     onWriteSucceeded: () -> Unit,
     quoteCents: Long = 0,
+    bitcoinAccounts: List<BtcAccount> = emptyList(),
 ) {
     val application = LocalContext.current.applicationContext as? VaultApplication
     val mutationClient = remember(application) { application?.deviceMutationClient }
@@ -736,6 +746,16 @@ internal fun BtcBuyEntrySheet(
     var sats by remember { mutableStateOf("") }
     var priceUsd by remember { mutableStateOf("") }
     var purchaseUsd by remember { mutableStateOf("") }
+    var feeUsd by remember { mutableStateOf("0") }
+    val defaultAccountKey = remember(owner, bitcoinAccounts) {
+        bitcoinAccounts.firstOrNull {
+            it.label.equals("River", ignoreCase = true) ||
+                it.key.equals("river", ignoreCase = true) ||
+                it.key.contains("river", ignoreCase = true)
+        }?.key ?: bitcoinAccounts.firstOrNull()?.key ?: "river".takeIf { owner.isAdult }
+    }
+    var selectedAccountKey by remember(owner, defaultAccountKey) { mutableStateOf(defaultAccountKey) }
+    var accountMenuExpanded by remember(owner) { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -758,6 +778,8 @@ internal fun BtcBuyEntrySheet(
                     derived.sats,
                     derived.priceUsd,
                     derived.purchaseUsd,
+                    feeUsd = feeUsd,
+                    bitcoinAccountKey = selectedAccountKey,
                 )
         ) {
             is WriteDraftResult.Invalid -> message = draft.reason
@@ -835,6 +857,31 @@ internal fun BtcBuyEntrySheet(
             R.string.btc_buy_purchase_amount_label,
             KeyboardType.Decimal,
         )
+        EditorField(feeUsd, { feeUsd = it }, R.string.btc_buy_fee_label, KeyboardType.Decimal)
+        if (owner.isAdult) {
+            Text(stringResource(R.string.btc_buy_account_label))
+            OutlinedButton(
+                onClick = { accountMenuExpanded = true },
+                enabled = !submitting,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(bitcoinAccounts.firstOrNull { it.key == selectedAccountKey }?.label ?: "River")
+            }
+            DropdownMenu(
+                expanded = accountMenuExpanded,
+                onDismissRequest = { accountMenuExpanded = false },
+            ) {
+                bitcoinAccounts.forEach { account ->
+                    DropdownMenuItem(
+                        text = { Text(account.label) },
+                        onClick = {
+                            selectedAccountKey = account.key
+                            accountMenuExpanded = false
+                        },
+                    )
+                }
+            }
+        }
         Text("Enter any two of sats, price and dollars. Leave the third blank to calculate it.")
         if (quoteCents > 0) Text("Live price: ${Money.formatUsd(quoteCents)}. Enter a price to override it.")
         deriveBitcoinBuy(sats, priceUsd, purchaseUsd, quoteCents).getOrNull()?.let { result ->
