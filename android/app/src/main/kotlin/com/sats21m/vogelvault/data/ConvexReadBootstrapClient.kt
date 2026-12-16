@@ -190,8 +190,6 @@ internal class ConvexReadBootstrapClient(
 ) {
     suspend fun claim(
         claim: ReadBootstrapClaim,
-        @Suppress("UNUSED_PARAMETER")
-        requestTodoWrite: Boolean = false,
     ): BootstrapClientResult = claimInternal(claim, retryOnConflict = true)
 
     private suspend fun claimInternal(
@@ -355,7 +353,6 @@ internal class ConvexReadBootstrapClient(
     private companion object {
         const val BOOTSTRAP_PATH = "dataFiles:claimAndroidReadBootstrap"
         const val CONVEX_RESPONSE_FORMAT = "convex_encoded_json"
-        const val TODO_WRITE_CAPABILITY = "todos:write"
         const val MAX_ERROR_DATA_BYTES = 4_096
         val JSON = Json { isLenient = false; allowSpecialFloatingPointValues = false }
 
@@ -387,16 +384,15 @@ internal class ConvexReadBootstrapRepository(
     private val effective: MutableConvexConfigSource,
     private val client: ConvexReadBootstrapClient = ConvexReadBootstrapClient(),
     private val storageLock: Any = Any(),
-    private val onBeforePublish: () -> Unit = {},
+    private val publishEffectiveConfig: (() -> Unit) -> Unit = { publish -> publish() },
 ) {
     suspend fun connect(
         bundledPair: String,
-        requestTodoWrite: Boolean = false,
     ): ReadBootstrapStatus {
         if (bundledPair.isEmpty()) return ReadBootstrapStatus.UNAVAILABLE
         val claim = ReadBootstrapClaim.parse(bundledPair)
             ?: return ReadBootstrapStatus.INVALID_BUNDLE
-        return when (val result = client.claim(claim, requestTodoWrite)) {
+        return when (val result = client.claim(claim)) {
             is BootstrapClientResult.Failure -> result.status
             is BootstrapClientResult.Success -> persist(result.credential)
         }
@@ -419,8 +415,7 @@ internal class ConvexReadBootstrapRepository(
                 if (durable.deviceCredential != deviceCredential || durable.readConfig.hasBoundDevice.not()) {
                     return@synchronized ReadBootstrapStatus.STORAGE_ERROR
                 }
-                onBeforePublish()
-                effective.update(durable.readConfig)
+                publishEffectiveConfig { effective.update(durable.readConfig) }
                 ReadBootstrapStatus.CONNECTED
             } catch (_: Exception) {
                 ReadBootstrapStatus.STORAGE_ERROR

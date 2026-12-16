@@ -234,12 +234,6 @@ internal class SecureConvexConfigSource internal constructor(
         runCatching { currentCredentialEpochLocked() }.getOrDefault(0L)
     }
 
-    internal fun advanceCredentialEpoch(): Long = synchronized(lock) {
-        val next = Math.addExact(currentCredentialEpochLocked(), 1L)
-        persistCredentialEpochLocked(next)
-        next
-    }
-
     internal fun persistCredentialEpoch(next: Long) = synchronized(lock) {
         require(next >= 0L) { "credential epoch must be non-negative" }
         persistCredentialEpochLocked(next)

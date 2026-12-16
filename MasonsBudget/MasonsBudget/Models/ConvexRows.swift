@@ -21,7 +21,6 @@ enum ConvexRowQuery: Sendable {
     case btcSnapshotMetadata(viewer: FamilyMember, scope: ConvexRowScope)
     case finance(viewer: FamilyMember)
     case marketQuotes
-    case ownerRevisions(viewer: FamilyMember)
 
     var path: String {
         switch self {
@@ -35,7 +34,6 @@ enum ConvexRowQuery: Sendable {
         case .btcSnapshotMetadata: "tables:getBtcSnapshotMetadata"
         case .finance: "tables:getFinanceDocument"
         case .marketQuotes: "marketQuotes:getSnapshot"
-        case .ownerRevisions: "tables:getOwnerRevisions"
         }
     }
 
@@ -53,8 +51,6 @@ enum ConvexRowQuery: Sendable {
             ["viewer": viewer.rawValue, "scope": ConvexRowScope.netWorth.rawValue]
         case let .finance(viewer):
             ["viewer": viewer.rawValue, "scope": ConvexRowScope.visible.rawValue]
-        case let .ownerRevisions(viewer):
-            ["viewer": viewer.rawValue]
         case .marketQuotes:
             [:]
         }

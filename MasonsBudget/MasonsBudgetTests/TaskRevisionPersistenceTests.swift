@@ -382,8 +382,18 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         let (container, context, service) = try makeSyncFixture()
         let id = "delete-in-flight"
         let fetchFence = TodoLocalWriteFence.generation
-        TaskUndoStore.shared.markDeleteInFlight(id)
-        defer { TaskUndoStore.shared.clearDeleteInFlight(id) }
+        let todo = TodoItem(
+            id: id, title: "Delete locally", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        XCTAssertTrue(TaskUndoStore.shared.delete(todo, in: context))
+        defer {
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(id)
+        }
+        TaskUndoStore.shared.dismiss()
 
         try service.replaceTodos(
             visibleTo: .mason,
@@ -396,7 +406,67 @@ final class TaskRevisionPersistenceTests: XCTestCase {
         XCTAssertEqual(try persistedIDs(in: container), [])
     }
 
-    func testMc2UndoRestoreAndPostFetchEditSurviveStaleSnapshot() throws {
+    func testDeleteDirectlyPresentsUndoBannerAndTracksTheDelete() throws {
+        let (_, context, _) = try makeSyncFixture()
+        let todo = TodoItem(
+            id: "undo-direct", title: "Delete me", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        defer {
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(todo.id)
+        }
+
+        XCTAssertTrue(TaskUndoStore.shared.delete(todo, in: context))
+        XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
+        XCTAssertTrue(TaskUndoStore.shared.inFlightDeleteIDs.contains(todo.id))
+    }
+
+    func testFastDeleteSuccessKeepsUndoBannerAfterRemovingItsToken() throws {
+        let (_, context, _) = try makeSyncFixture()
+        let todo = TodoItem(
+            id: "undo-success", title: "Keep banner", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        defer {
+            TaskUndoStore.shared.dismiss()
+            TaskUndoStore.shared.clearDeleteInFlight(todo.id)
+        }
+
+        XCTAssertTrue(TaskUndoStore.shared.delete(todo, in: context))
+        let token = try XCTUnwrap(TaskUndoStore.shared.inFlightDeleteTokens[todo.id])
+        TaskUndoStore.shared.finishDeleteSuccess(id: todo.id, token: token)
+        XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
+        XCTAssertFalse(TaskUndoStore.shared.inFlightDeleteIDs.contains(todo.id))
+    }
+
+    func testLateDeleteCallbacksCannotReapAnUndoRestore() throws {
+        let (_, context, _) = try makeSyncFixture()
+        let todo = TodoItem(
+            id: "undo-restore", title: "Restore me", owner: .mason, createdBy: "app",
+            updatedAtMs: 1, hasServerAuthority: true,
+        )
+        context.insert(todo)
+        try context.save()
+        let snapshot = DeletedTodoSnapshot(todo: todo)
+        let oldToken = TaskUndoStore.shared.beginDeleteTracking(snapshot)
+        context.delete(todo)
+        try context.save()
+        TaskUndoStore.shared.restore(in: context)
+        TaskUndoStore.shared.finishDeleteSuccess(id: todo.id, token: oldToken)
+        TaskUndoStore.shared.finishDeleteFailure(snapshot, token: oldToken, in: context)
+
+        XCTAssertNotNil(try context.fetch(FetchDescriptor<TodoItem>()).first(where: { $0.id == todo.id }))
+        XCTAssertEqual(TaskUndoStore.shared.pending?.id, todo.id)
+        TaskUndoStore.shared.dismiss()
+        TaskUndoStore.shared.clearDeleteInFlight(todo.id)
+    }
+
+    func testReplaceTodosPreservesPostFetchLocalEditOnMC2TodoWithOlderTimestamp() throws {
         let (_, context, service) = try makeSyncFixture()
         let restored = TodoItem(
             id: "mc2-restored", title: "Restored locally", owner: .mason, createdBy: "mc2",

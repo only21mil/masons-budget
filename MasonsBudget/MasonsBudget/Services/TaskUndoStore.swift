@@ -151,31 +151,31 @@ final class TaskUndoStore: ObservableObject {
     /// Delete requests outlive the six-second undo banner. A sync snapshot
     /// must not reinsert one of these rows until the remote operation reaches
     /// a terminal result.
-    private(set) var inFlightDeleteIDs: Set<String> = []
+    private var nextDeleteToken: UInt64 = 0
+    private(set) var inFlightDeleteTokens: [String: UInt64] = [:]
+    var inFlightDeleteIDs: Set<String> { Set(inFlightDeleteTokens.keys) }
 
     private var expiryTask: Task<Void, Never>?
 
     private init() {}
 
     func markDeleteInFlight(_ id: String) {
-        inFlightDeleteIDs.insert(id)
+        _ = beginDeleteToken(for: id)
     }
 
     func clearDeleteInFlight(_ id: String) {
-        inFlightDeleteIDs.remove(id)
+        inFlightDeleteTokens.removeValue(forKey: id)
     }
 
     @discardableResult
     func delete(_ todo: TodoItem, in modelContext: ModelContext) -> Bool {
         let snapshot = DeletedTodoSnapshot(todo: todo)
-        beginDeleteTracking(snapshot)
         let rollback = Self.beginTrackedDelete(todo, in: modelContext)
         let didSave = LocalMutationSave.perform(operation: "Delete todo", in: modelContext, rollbackMutation: {
             Self.restoreFailedDelete(rollback)
-            self.finishDeleteFailure(snapshot, in: modelContext)
         }) {
             rollback.commit()
-            clearPending()
+            let deleteToken = self.beginDeleteTracking(snapshot)
             AppWriteSyncService.deleteTodo(
                 id: snapshot.id,
                 owner: snapshot.ownerMember,
@@ -184,9 +184,9 @@ final class TaskUndoStore: ObservableObject {
                     if result.isOk {
                         // AppWriteSyncService records the completed-write
                         // fence before delivering this terminal result.
-                        self.finishDeleteSuccess(snapshot.id, in: modelContext)
+                        self.finishDeleteSuccess(id: snapshot.id, token: deleteToken)
                     } else if !result.isRetryable {
-                        self.finishDeleteFailure(snapshot, in: modelContext)
+                        self.finishDeleteFailure(snapshot, token: deleteToken, in: modelContext)
                     }
                 },
             )
@@ -198,7 +198,7 @@ final class TaskUndoStore: ObservableObject {
         guard let snapshot = pending else { return }
         // Undo owns the row again. Keep the banner pending until the restore
         // result arrives so an in-flight delete snapshot cannot reap it.
-        inFlightDeleteIDs.remove(snapshot.id)
+        inFlightDeleteTokens.removeValue(forKey: snapshot.id)
         let previous: DeletedTodoSnapshot?
         let todo: TodoItem
         if let existing = existingTodo(id: snapshot.id, in: modelContext) {
@@ -252,29 +252,23 @@ final class TaskUndoStore: ObservableObject {
         }
     }
 
-    private func beginDeleteTracking(_ snapshot: DeletedTodoSnapshot) {
-        markDeleteInFlight(snapshot.id)
+    @discardableResult
+    func beginDeleteTracking(_ snapshot: DeletedTodoSnapshot) -> UInt64 {
+        let token = beginDeleteToken(for: snapshot.id)
         present(snapshot)
+        return token
     }
 
-    private func finishDeleteSuccess(_ id: String, in modelContext: ModelContext) {
-        inFlightDeleteIDs.remove(id)
-        clearPending(matching: id)
-        if let existing = existingTodo(id: id, in: modelContext) {
-            modelContext.delete(existing)
-            do {
-                try modelContext.save()
-            } catch {
-                SyncStatusStore.shared.recordLocalFailure(
-                    "Delete todo",
-                    failure: .persistence,
-                )
-            }
-        }
+    /// Test and callback seam for the token associated with one delete.
+    func finishDeleteSuccess(id: String, token: UInt64) {
+        guard inFlightDeleteTokens[id] == token else { return }
+        inFlightDeleteTokens.removeValue(forKey: id)
     }
 
-    private func finishDeleteFailure(_ snapshot: DeletedTodoSnapshot, in modelContext: ModelContext) {
-        inFlightDeleteIDs.remove(snapshot.id)
+    /// Test and callback seam for a terminal delete failure.
+    func finishDeleteFailure(_ snapshot: DeletedTodoSnapshot, token: UInt64, in modelContext: ModelContext) {
+        guard inFlightDeleteTokens[snapshot.id] == token else { return }
+        inFlightDeleteTokens.removeValue(forKey: snapshot.id)
         if existingTodo(id: snapshot.id, in: modelContext) == nil {
             modelContext.insert(snapshot.restoredTodo())
         }
@@ -303,6 +297,12 @@ final class TaskUndoStore: ObservableObject {
             },
         )
         return try? modelContext.fetch(descriptor).first
+    }
+
+    private func beginDeleteToken(for id: String) -> UInt64 {
+        nextDeleteToken &+= 1
+        inFlightDeleteTokens[id] = nextDeleteToken
+        return nextDeleteToken
     }
 
     static func beginTrackedDelete(

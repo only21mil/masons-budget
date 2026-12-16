@@ -44,20 +44,24 @@ struct AddTransactionFormState: Equatable {
         guard txType != newType else { return false }
         txType = newType
         guard newType != .btcBuy else { return false }
-        let nextMethod = TransactionSourceCatalog.defaultSource(for: activityType(for: newType))
+        let nextMethod = TransactionSourceCatalog.defaultSource(for: Self.activityType(for: newType))
         guard method != nextMethod else { return false }
         method = nextMethod
         return true
     }
 
     /// Applies defaults only for an explicit user method selection.
-    mutating func applyUserMethodChange(to newMethod: String, defaults: EntryFormDefaults) {
+    mutating func applyUserMethodChange(
+        to newMethod: String,
+        defaults: EntryFormDefaults,
+        validCategories: [String],
+    ) {
         method = newMethod
-        selectedCategory = defaults.category
+        selectedCategory = validCategories.contains(defaults.category) ? defaults.category : ""
         merchant = defaults.merchant
     }
 
-    private func activityType(for type: AddTransactionView.TxType) -> TransactionActivityType {
+    static func activityType(for type: AddTransactionView.TxType) -> TransactionActivityType {
         switch type {
         case .spend: .spend
         case .income: .income
@@ -178,7 +182,7 @@ struct AddTransactionView: View {
         }
     }
 
-    enum TxType: String, CaseIterable, Equatable {
+    enum TxType: String, CaseIterable, Hashable {
         case spend = "Spend"
         case income = "Income"
         case transfer = "Transfer"
@@ -542,8 +546,19 @@ struct AddTransactionView: View {
     private func restoreDefaults() {
         guard let member = activeMember else { selectedCategory = ""; merchant = ""; return }
         let defaults = EntryFormDefaults.load(owner: member.ledgerOwner, method: method)
-        selectedCategory = scopedCategories.contains { $0.name == defaults.category || $0.displayName == defaults.category } ? defaults.category : ""
-        merchant = defaults.merchant
+        var form = AddTransactionFormState(
+            txType: txType,
+            method: method,
+            merchant: merchant,
+            selectedCategory: selectedCategory,
+        )
+        form.applyUserMethodChange(
+            to: method,
+            defaults: defaults,
+            validCategories: scopedCategories.flatMap { [$0.name, $0.displayName] },
+        )
+        selectedCategory = form.selectedCategory
+        merchant = form.merchant
         defaultBitcoinAccountIfNeeded()
     }
     private func defaultBitcoinAccountIfNeeded() {
@@ -567,16 +582,7 @@ struct AddTransactionView: View {
     /// Spend, income, and transfer map to the shared activity types; all
     /// selectable cases here are payment-source activities.
     private var activityType: TransactionActivityType {
-        activityTypeFor(txType)
-    }
-
-    private func activityTypeFor(_ t: TxType) -> TransactionActivityType {
-        switch t {
-        case .spend: .spend
-        case .income: .income
-        case .transfer: .transfer
-        case .btcBuy: .spend
-        }
+        AddTransactionFormState.activityType(for: txType)
     }
 
     private var pickerOptions: [TransactionSourceOption] {
@@ -810,7 +816,7 @@ struct AddTransactionView: View {
     }
 
     private func saveIncome(member: FamilyMember) {
-        let savedDefaults = EntryFormDefaults(category: selectedCategory, merchant: merchant)
+        let savedDefaults = EntryFormDefaults(category: "", merchant: merchant)
         let defaultsMethod = method
         let amountUSD = inputUnit == .usd ? numericAmount : computedSats / 100_000_000 * conversionBTCPrice
         guard amountUSD > 0 else {
@@ -841,8 +847,6 @@ struct AddTransactionView: View {
 
     private func saveBTCBuy(owner activeMember: FamilyMember) {
         let ledgerOwner = activeMember.ledgerOwner
-        let savedDefaults = EntryFormDefaults(category: selectedCategory, merchant: merchant)
-        let defaultsMethod = method
         let sats = roundedSats(from: abs(computedSats))
         guard sats > 0 else {
             rejectSave("Enter an amount")
@@ -915,7 +919,7 @@ struct AddTransactionView: View {
             },
             afterResult: { [createIDs, dismiss, haptic = $commitHaptic] result in
                 haptic.wrappedValue.fire(result.isOk ? .success : .error)
-                if createIDs.recordServerResult(result, for: .bitcoinBuy) { savedDefaults.save(owner: ledgerOwner, method: defaultsMethod); dismiss() }
+                if createIDs.recordServerResult(result, for: .bitcoinBuy) { dismiss() }
             },
         )
     }

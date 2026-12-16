@@ -92,7 +92,6 @@ class ConvexReadBootstrapClientTest {
         val poster = EchoingWriteBootstrapPoster()
         val result = ConvexReadBootstrapClient(poster).claim(
             requireNotNull(ReadBootstrapClaim.parse(bundle)),
-            requestTodoWrite = true,
         )
 
         val success = assertIs<BootstrapClientResult.Success>(result)
@@ -126,7 +125,6 @@ class ConvexReadBootstrapClientTest {
             },
         ).claim(
             requireNotNull(ReadBootstrapClaim.parse(bundle)),
-            requestTodoWrite = true,
         )
 
         assertEquals(
@@ -181,7 +179,6 @@ class ConvexReadBootstrapClientTest {
                 ReadBootstrapDeviceCredentialGenerator { requested },
             ).claim(
                 requireNotNull(ReadBootstrapClaim.parse(bundle)),
-                requestTodoWrite = true,
             )
             assertEquals(
                 ReadBootstrapStatus.INVALID_RESPONSE,
@@ -201,7 +198,7 @@ class ConvexReadBootstrapClientTest {
             val result = ConvexReadBootstrapClient(
                 RecordingBootstrapPoster("""{"status":"success","value":$value}"""),
                 ReadBootstrapDeviceCredentialGenerator { requested },
-            ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)), requestTodoWrite = true)
+            ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)))
             assertEquals(grants.toSet(), assertIs<BootstrapClientResult.Success>(result).credential.deviceCredential?.capabilities)
         }
     }
@@ -295,7 +292,7 @@ class ConvexReadBootstrapClientTest {
 
         assertEquals(
             ReadBootstrapStatus.CONNECTED,
-            repository.connect(bundle, requestTodoWrite = true),
+            repository.connect(bundle),
         )
         assertEquals(device.copy(profile = FamilyMember.MASON), store.deviceCredential)
         assertNull(store.readConfig?.readTokenOrNull())

@@ -27,16 +27,18 @@ final class AddTransactionIntentTests: XCTestCase {
     }
 
     func testTypeSwitchesPreserveTypedFieldsAndOnlyChangeNonBuyMethods() {
-        let transitions: [(AddTransactionView.TxType, AddTransactionView.TxType)] = [
-            (.spend, .income), (.income, .spend),
-            (.spend, .transfer), (.transfer, .spend),
-            (.spend, .btcBuy),
-        ]
-        for (from, to) in transitions {
+        for to in AddTransactionView.TxType.selectableCases {
             var form = AddTransactionFormState(
-                txType: from, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
+                txType: .spend, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
             )
             form.switchType(to: to)
+            if to == .income {
+                XCTAssertEqual(form.method, TransactionSourceCatalog.defaultSource(for: .income))
+            } else if to == .spend {
+                XCTAssertEqual(form.method, "sofi_card")
+            } else {
+                XCTAssertEqual(form.method, "sofi_card")
+            }
             XCTAssertEqual(form.merchant, "Typed merchant")
             XCTAssertEqual(form.selectedCategory, "Typed category")
         }
@@ -57,10 +59,19 @@ final class AddTransactionIntentTests: XCTestCase {
         form.applyUserMethodChange(
             to: "capital_one_vx",
             defaults: EntryFormDefaults(category: "Travel", merchant: "Saved merchant"),
+            validCategories: ["Travel", "Food"],
         )
         XCTAssertEqual(form.method, "capital_one_vx")
         XCTAssertEqual(form.merchant, "Saved merchant")
         XCTAssertEqual(form.selectedCategory, "Travel")
+
+        form.applyUserMethodChange(
+            to: "sofi_card",
+            defaults: EntryFormDefaults(category: "Hidden", merchant: "Other merchant"),
+            validCategories: ["Travel", "Food"],
+        )
+        XCTAssertEqual(form.selectedCategory, "")
+        XCTAssertEqual(form.merchant, "Other merchant")
     }
 
     func testUSDIncomeOmitsBitcoinMarkerAndSats() {

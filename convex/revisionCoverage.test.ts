@@ -54,7 +54,7 @@ describe("owner revision coverage", () => {
   });
 
   it("annotates every direct patch, replace, or delete outside the choke point in every Convex module", () => {
-    // Modules that write only device, pairing, bootstrap, or cache tables carry
+    // Modules that write only device, pairing, bootstrap, cache, or legacy data-file tables carry
     // no per-line annotations. Each is audited here: the direct-write count is
     // pinned (a new write fails this test until re-audited) and the module must
     // never name a tracked table, so none of its writes can touch one.

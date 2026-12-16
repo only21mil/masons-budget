@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
 
 class LedgerCachePurgerTest {
     @Test
-    fun `epoch advance reads before write and queues purge before publishing`() {
+    fun `epoch advance publishes persist purge config and epoch in order`() {
         val events = mutableListOf<String>()
         var reads = 0
         var persisted: Long? = null
@@ -38,9 +38,12 @@ class LedgerCachePurgerTest {
                 check(persisted == 8L)
                 events += "purge-queued"
             },
+            publishConfig = {
+                events += "config-published"
+            },
             publishEpoch = {
                 published = it
-                events += "publish"
+                events += "epoch-published"
             },
         )
 
@@ -48,7 +51,10 @@ class LedgerCachePurgerTest {
         assertEquals(8L, next)
         assertEquals(8L, persisted)
         assertEquals(8L, published)
-        assertEquals(listOf("persist", "purge-queued", "publish"), events)
+        assertEquals(
+            listOf("persist", "purge-queued", "config-published", "epoch-published"),
+            events,
+        )
     }
 
     @Test
@@ -65,8 +71,8 @@ class LedgerCachePurgerTest {
         val purgeScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
         try {
             mutex.lock() // an older-epoch commit is still in flight
-            epoch = 2L // the rejected read token advanced the epoch
             val purge = purger.launch(purgeScope, epoch = 2L)
+            epoch = 2L // the epoch publishes after the purge is queued
             // The retry reads epoch 2 and queues its commit after the purge request.
             val retry = launch(start = CoroutineStart.UNDISPATCHED) {
                 mutex.withLock { if (epoch == 2L) events += "retry-commit" }
@@ -112,7 +118,7 @@ class LedgerCachePurgerTest {
         val idle = CoroutineScope(SupervisorJob())
         try {
             purger.launch(idle, epoch = 1L) { }
-            epoch = 2L // a fresh bootstrap connected; it requested no purge
+            epoch = 2L // a fresh bootstrap published its epoch without a purge
 
             purger.purge(expectedEpoch = 1L)
             purger.purge(expectedEpoch = null)

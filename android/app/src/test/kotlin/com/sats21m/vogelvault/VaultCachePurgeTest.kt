@@ -17,8 +17,9 @@ import org.robolectric.annotation.Config
 internal class PurgeRecordingApplication : VaultApplication() {
     var purgeLaunches = 0
 
-    override fun launchLedgerCachePurge() {
+    override fun publishConfigAfterPurgeAndEpoch(publishConfig: () -> Unit) {
         purgeLaunches++
+        publishConfig()
     }
 }
 

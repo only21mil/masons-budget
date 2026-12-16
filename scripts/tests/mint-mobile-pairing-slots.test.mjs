@@ -403,6 +403,7 @@ test("a destination raced in after preflight is never overwritten or removed", a
     await mkdir(path.dirname(outA), { recursive: true });
     const raceA = await harness.mint(outA, outA);
     assert.equal(raceA.status, 1);
+    assert.match(raceA.output, /ERROR:/);
     assert.equal(await readFile(outA, "utf8"), "raced-in\n");
     await assert.rejects(access(manifestA), /ENOENT/);
 
@@ -413,6 +414,7 @@ test("a destination raced in after preflight is never overwritten or removed", a
     await mkdir(path.dirname(outB), { recursive: true });
     const raceB = await harness.mint(outB, manifestB);
     assert.equal(raceB.status, 1);
+    assert.match(raceB.output, /ERROR:/);
     assert.equal(await readFile(manifestB, "utf8"), "raced-in\n");
     await assert.rejects(access(outB), /ENOENT/);
 

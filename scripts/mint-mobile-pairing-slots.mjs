@@ -3,12 +3,13 @@
 //
 // Creates N one-time pairing slots in Convex (dataFiles:createMobilePairings)
 // and writes the matching app pairing URLs to a private file. The URLs embed
-// the pair secret; the server stores only sha256(pairId.secret). The app's
+// the pair secret; the server stores only a domain-separated SHA-256 digest of
+// the pairing proof sha256hex(pairId.secret), never the secret. The app's
 // MC2MobileWritebackClient.pairFragment parses `#pair=<pairId>.<secret>` and
 // sends (pairId, sha256hex(rawPair)) to claimMobilePairing.
 //
 // SECURITY (audit 2026-09-02, L-10): each pairing URL is a complete claim
-// credential for a 365-day slot. They are therefore minted ON DEMAND, one
+// credential for a slot that lives at most 24 hours. They are therefore minted ON DEMAND, one
 // install at a time, and delivered out of band to that install only. This
 // script deliberately no longer produces the base64 payload that the build
 // pipeline embedded in distributable archives via MC2_BUNDLED_PAIRING_URLS_B64
@@ -308,6 +309,7 @@ try {
   for (const output of createdOutputs) {
     try { fs.unlinkSync(output); } catch { /* retain the original failure */ }
   }
+  console.error(`ERROR: ${error instanceof Error ? error.message : "Pairing failed."}`);
   process.exit(1);
 }
 

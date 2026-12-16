@@ -14,8 +14,9 @@ import kotlinx.coroutines.sync.withLock
  * Purges and [CachedRowDataSource] commits share one [ledgerMutex], and a
  * coroutine mutex grants the lock first come, first served. [launch] starts the
  * purge `UNDISPATCHED`, so before it returns the purge either holds the mutex
- * or is already queued for it. The caller publishes the new credential epoch
- * only after this queueing point, so any load that reads the new epoch,
+ * or is already queued for it. The caller publishes configuration and then the
+ * new credential epoch only after this queueing point, so any load that reads
+ * the new epoch,
  * including the fallback retry after a rejected read token, queues its commit
  * behind this purge and can never be wiped by it.
  */
@@ -41,9 +42,12 @@ internal class LedgerCachePurger(
      *
      * A purge requested for [expectedEpoch] is skipped only when the credential
      * epoch has since moved on and a newer purge was requested; that newer purge
-     * is queued behind this one and clears instead. An epoch advance without a
-     * purge (for example a fresh bootstrap) never cancels a pending purge, so a
-     * reset cannot leave the old ledger behind. A null epoch always clears.
+     * is queued behind this one and clears instead. [latestRequestedEpoch] also
+     * keeps an undispatched purge from skipping itself while an old epoch is
+     * still visible and a later request has already superseded it. An epoch
+     * advance without a purge (for example a fresh bootstrap) never cancels a
+     * pending purge, so a reset cannot leave the old ledger behind. A null epoch
+     * always clears.
      */
     suspend fun purge(expectedEpoch: Long?) {
         ledgerMutex.withLock {
