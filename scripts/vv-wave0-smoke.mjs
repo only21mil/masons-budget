@@ -56,6 +56,7 @@ async function runSyntheticTodoLifecycle({ origin, device, fetchImpl, now }) {
   );
   if (typeof before !== "number") throw new Error("A16 did not return the pre-create todos revision.");
   let created;
+  let failure;
   try {
     created = requireSuccess(
       await request(origin, "mutation", "tables:upsertTodoFromDevice", {
@@ -65,8 +66,8 @@ async function runSyntheticTodoLifecycle({ origin, device, fetchImpl, now }) {
       }, fetchImpl),
       "A16 create",
     );
-    if (typeof created.updatedAtMs !== "number") {
-      throw new Error("A16 create did not return updatedAtMs.");
+    if (typeof created?.updatedAtMs !== "number") {
+      throw new Error(`A16 create did not return updatedAtMs; synthetic todo ${todoId} needs manual cleanup.`);
     }
     const afterCreate = revision(
       await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
@@ -74,8 +75,15 @@ async function runSyntheticTodoLifecycle({ origin, device, fetchImpl, now }) {
     if (afterCreate !== before + 1) {
       throw new Error(`A16 create did not advance todos revision by one (expected ${before + 1}).`);
     }
-  } finally {
-    if (created !== undefined) {
+  } catch (error) {
+    failure = error;
+  }
+  // Cleanup needs the created row's revision. A cleanup failure never
+  // replaces the root failure; the delete revision check runs only when the
+  // create half passed, because a failed create half may have left the
+  // revision anywhere.
+  if (typeof created?.updatedAtMs === "number") {
+    try {
       requireSuccess(
         await request(origin, "mutation", "tables:deleteTodoFromDevice", {
           ...auth,
@@ -84,14 +92,26 @@ async function runSyntheticTodoLifecycle({ origin, device, fetchImpl, now }) {
         }, fetchImpl),
         "A16 delete",
       );
-      const afterDelete = revision(
-        await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
-      );
-      if (afterDelete !== before + 2) {
-        throw new Error(`A16 delete did not advance todos revision by one (expected ${before + 2}).`);
+      if (failure === undefined) {
+        const afterDelete = revision(
+          await read(origin, "tables:getOwnerRevisions", { viewer: "victor" }, device.readToken, fetchImpl),
+        );
+        if (afterDelete !== before + 2) {
+          throw new Error(`A16 delete did not advance todos revision by one (expected ${before + 2}).`);
+        }
+      }
+    } catch (cleanupError) {
+      if (failure === undefined) {
+        failure = cleanupError;
+      } else {
+        console.error(
+          `A16 cleanup also failed (${cleanupError instanceof Error ? cleanupError.message : "unknown error"}); ` +
+            `synthetic todo ${todoId} may need manual cleanup.`,
+        );
       }
     }
   }
+  if (failure !== undefined) throw failure;
 }
 
 export async function runSmoke({

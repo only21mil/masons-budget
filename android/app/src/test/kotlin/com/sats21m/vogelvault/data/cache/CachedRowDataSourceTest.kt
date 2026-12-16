@@ -12,7 +12,6 @@ import com.sats21m.vogelvault.data.ConvexResult
 import com.sats21m.vogelvault.data.HttpTextResponse
 import com.sats21m.vogelvault.data.MutableConvexConfigSource
 import com.sats21m.vogelvault.data.RecordingPoster
-import com.sats21m.vogelvault.data.RowCounts
 import com.sats21m.vogelvault.data.IncomeRow
 import com.sats21m.vogelvault.data.RowQueryRepository
 import com.sats21m.vogelvault.data.RowQueryRepositories
@@ -90,6 +89,32 @@ class CachedRowDataSourceTest {
             assertEquals(Long.MIN_VALUE, loaded.data.transactions.value.single().amount)
             assertEquals(listOf("authorized"), dao.observeTransactions(key).first().map { it.transactionId })
             assertTrue(dao.observeActiveSnapshot(key).first() != null)
+        }
+
+    @Test
+    fun `uncached source still loads live rows and reports the cache unavailable`() =
+        runBlocking {
+            val remote =
+                FakeRows().apply {
+                    transactions =
+                        ConvexResult.Ok(
+                            RowSnapshot(rows = listOf(transaction("live-only", 500L)), complete = true),
+                        )
+                }
+            val source = CachedRowDataSource(remote, dao = null, clock = { 100L })
+
+            val observed = source.observe(FamilyMember.VICTOR).first()
+            val loaded = source.load(FamilyMember.VICTOR)
+
+            assertFalse(source.cacheAvailable)
+            assertFalse(observed.staleAuthorization)
+            // Not LOADING: the UI settles on the live read instead of waiting forever.
+            assertEquals(Freshness.EMPTY, observed.data.transactions.status)
+            assertTrue(observed.data.transactions.source.endsWith("cache unavailable"))
+            assertEquals(Freshness.LIVE, loaded.data.transactions.status)
+            assertEquals(listOf("live-only"), loaded.data.transactions.value.map { it.id })
+            // Nothing was persisted to the (healthy) test database either.
+            assertTrue(dao.observeTransactions(CacheQueryKeys.transactions("victor")).first().isEmpty())
         }
 
     @Test
@@ -709,13 +734,6 @@ private class FakeRows : RowQueryRepository {
         viewer: FamilyMember,
         scope: RowVisibilityScope,
     ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> =
-        when {
-            unauthorized -> ConvexResult.Unauthorized
-            failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))
-            else -> ConvexResult.Disabled
-        }
-
-    override suspend fun rowCounts(): ConvexResult<RowCounts> =
         when {
             unauthorized -> ConvexResult.Unauthorized
             failedReason != null -> ConvexResult.Failed(requireNotNull(failedReason))

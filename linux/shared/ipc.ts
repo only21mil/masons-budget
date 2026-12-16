@@ -743,8 +743,8 @@ export type VogelVaultMutationResult =
       /** For budgetPlan.copyForward this is the month the plan now names. */
       readonly entityId: string
       /**
-       * Authoritative revision receipt; present only for todo.restore and
-       * budgetPlan.copyForward.
+       * Authoritative revision receipt; any device upsert receipt may carry it
+       * (optional), including todo.restore and budgetPlan.copyForward.
        */
       readonly updatedAtMs?: number
     })

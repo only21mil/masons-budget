@@ -401,6 +401,11 @@ internal fun btcBuyWriteRequest(
         ?: return WriteDraftResult.Invalid("Purchase amount must be positive with at most two decimal places.")
     val feeCents = Money.exactPositiveMinorUnitsOrNull(feeUsd, 2, allowZero = true)
         ?: return WriteDraftResult.Invalid("Fee must be zero or a nonnegative amount with at most two decimal places.")
+    // BtcBuyWriteRequest's init repeats this check with require(); validating
+    // here keeps a digit slip a user-facing refusal instead of a thrown crash.
+    if (!btcTupleConsistent(exactSats, priceCents, purchaseCents, BTC_BUY_TUPLE_TOLERANCE_BPS)) {
+        return WriteDraftResult.Invalid("Sats, price and dollars don't agree. Check for a missing or extra digit.")
+    }
     return WriteDraftResult.Valid(
         BtcBuyWriteRequest(
             id = id,
@@ -415,6 +420,20 @@ internal fun btcBuyWriteRequest(
         ),
     )
 }
+
+/**
+ * The buy sheet's preselected destination account.
+ *
+ * Prefers a loaded River account, then the first loaded account. With no
+ * loaded accounts it returns null, so the write omits `accountKey` and the
+ * server resolves its canonical River account instead of a guessed key.
+ */
+internal fun defaultBtcBuyAccountKey(bitcoinAccounts: List<BtcAccount>): String? =
+    bitcoinAccounts.firstOrNull {
+        it.label.equals("River", ignoreCase = true) ||
+            it.key.equals("river", ignoreCase = true) ||
+            it.key.contains("river", ignoreCase = true)
+    }?.key ?: bitcoinAccounts.firstOrNull()?.key
 
 /**
  * Category remaining amount and planned limit, followed by the spend progress bar.
@@ -747,12 +766,10 @@ internal fun BtcBuyEntrySheet(
     var priceUsd by remember { mutableStateOf("") }
     var purchaseUsd by remember { mutableStateOf("") }
     var feeUsd by remember { mutableStateOf("0") }
+    // With no loaded accounts the key is omitted (null) so the server resolves
+    // its canonical River account; a guessed literal key could name no row.
     val defaultAccountKey = remember(owner, bitcoinAccounts) {
-        bitcoinAccounts.firstOrNull {
-            it.label.equals("River", ignoreCase = true) ||
-                it.key.equals("river", ignoreCase = true) ||
-                it.key.contains("river", ignoreCase = true)
-        }?.key ?: bitcoinAccounts.firstOrNull()?.key ?: "river".takeIf { owner.isAdult }
+        defaultBtcBuyAccountKey(bitcoinAccounts)
     }
     var selectedAccountKey by remember(owner, defaultAccountKey) { mutableStateOf(defaultAccountKey) }
     var accountMenuExpanded by remember(owner) { mutableStateOf(false) }

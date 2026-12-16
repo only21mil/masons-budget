@@ -90,6 +90,18 @@ auth_rejection() {
   printf '%s' '200'
 }
 
+structured_rejection() {
+  # Structured ConvexError data whose text never says "unauthorized", so only
+  # the SYNC_UNAUTHORIZED code can classify it as an auth rejection.
+  printf '%s' '{"status":"error","errorData":{"code":"SYNC_UNAUTHORIZED","message":"SERVER-AUTHORED-ERROR-DETAIL"},"errorMessage":"SERVER-AUTHORED-ERROR-DETAIL"}' >"$output"
+  printf '%s' '200'
+}
+
+structured_other_rejection() {
+  printf '%s' '{"status":"error","errorData":{"code":"VALIDATION_FAILED","message":"SERVER-AUTHORED-OUTAGE-DETAIL"},"errorMessage":"Server Error"}' >"$output"
+  printf '%s' '200'
+}
+
 other_rejection() {
   printf '%s' '{"status":"error","errorData":"SERVER-AUTHORED-OUTAGE-DETAIL","errorMessage":"Server Error"}' >"$output"
   printf '%s' '200'
@@ -98,6 +110,12 @@ other_rejection() {
 case "${VERIFY_SYNC_AUTH_TEST_SCENARIO:?}" in
   enforced)
     if [ "$kind" = "known_good" ]; then success; else auth_rejection "Unauthorized: invalid sync token"; fi
+    ;;
+  enforced_structured)
+    if [ "$kind" = "known_good" ]; then success; else structured_rejection; fi
+    ;;
+  structured_non_auth)
+    if [ "$kind" = "known_good" ]; then success; else structured_other_rejection; fi
     ;;
   wrong_known_good)
     auth_rejection "Unauthorized: invalid sync token"
@@ -223,6 +241,8 @@ assert_contains "$default_output" "STATE: ENFORCED"
 printf 'ok - default MBP URL without --url\n'
 
 run_case "verified write enforcement" enforced present 0 ENFORCED
+run_case "structured SYNC_UNAUTHORIZED enforcement" enforced_structured present 0 ENFORCED
+run_case "structured non-auth rejection is not enforcement" structured_non_auth present 1 OUTAGE
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED
 run_case "wrong supplied known-good credential" wrong_known_good present 1 WRONG-KNOWN-GOOD
 run_case "deployment token unconfigured" unconfigured present 1 TOKEN-UNCONFIGURED

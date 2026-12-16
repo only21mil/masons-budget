@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { APPROVED_CONVEX_ORIGIN, assertApprovedOrigin, runPreflight } from "../vv-deploy-preflight.mjs";
+import { APPROVED_CONVEX_ORIGIN, assertApprovedOrigin, isAuthRejection, runPreflight } from "../vv-deploy-preflight.mjs";
 
 test("preflight rejects the retired Framework Desktop origin", () => {
   assert.equal(assertApprovedOrigin(APPROVED_CONVEX_ORIGIN), APPROVED_CONVEX_ORIGIN);
@@ -14,9 +14,14 @@ test("offline preflight checks version, env posture, read gates, and sync reject
     requests.push({ url, init });
     if (url.endsWith("/version")) return new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } });
     const body = JSON.parse(init.body);
+    const accepted = body.path !== "tables:upsertTodo" && body.args.token === "good-read-token";
     return new Response(JSON.stringify({
-      status: body.path === "tables:upsertTodo" ? "error" : body.args.token === "good-read-token" ? "success" : "error",
-      ...(body.path === "tables:upsertTodo" ? { errorData: { code: "SYNC_UNAUTHORIZED", message: "invalid sync token" } } : {}),
+      status: accepted ? "success" : "error",
+      ...(accepted ? { value: {} } : {
+        errorData: body.path === "tables:upsertTodo"
+          ? { code: "SYNC_UNAUTHORIZED", message: "invalid sync token" }
+          : { code: "READ_TOKEN_INVALID", message: "invalid read token" },
+      }),
     }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -38,3 +43,72 @@ test("preflight fails closed when a hatch is present", async () => {
     runCommand: () => ({ status: 0, stdout: "ALLOW_TOKENLESS_READ=x\nCONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\n", stderr: "" }),
   }), /ALLOW_TOKENLESS_READ/);
 });
+
+const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
+  status,
+  headers: { "content-type": "application/json" },
+});
+
+async function probeResult(response) {
+  return { response, value: await response.json().catch(() => null) };
+}
+
+test("only an HTTP-ok structured auth error counts as a rejection", async () => {
+  const readReject = { status: "error", errorData: { code: "READ_TOKEN_INVALID" }, errorMessage: "" };
+  assert.equal(isAuthRejection(await probeResult(json(readReject)), "READ_TOKEN_INVALID"), true);
+  assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorMessage: "Unauthorized read" })), "READ_TOKEN_INVALID"), true);
+  assert.equal(isAuthRejection(await probeResult(json({ status: "error", errorData: { code: "SYNC_UNAUTHORIZED" } })), "SYNC_UNAUTHORIZED"), true);
+  for (const [label, response] of [
+    ["HTTP 500 with an auth-shaped body", json(readReject, 500)],
+    ["HTTP 502 proxy page", new Response("<html>Bad gateway</html>", { status: 502 })],
+    ["non-JSON 200", new Response("unauthorized", { status: 200 })],
+    ["non-auth function error", json({ status: "error", errorData: { code: "VALIDATION_FAILED" }, errorMessage: "bad args" })],
+    ["success", json({ status: "success", value: [] })],
+  ]) {
+    assert.equal(isAuthRejection(await probeResult(response), "READ_TOKEN_INVALID"), false, label);
+  }
+});
+
+function preflightWith(rejection) {
+  return runPreflight({
+    env: { CONVEX_SELF_HOSTED_URL: APPROVED_CONVEX_ORIGIN, CONVEX_READ_TOKEN: "good-read-token" },
+    runCommand: () => ({ status: 0, stdout: "CONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\n", stderr: "" }),
+    fetchImpl: async (url, init = {}) => {
+      if (url.endsWith("/version")) return new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } });
+      const body = JSON.parse(init.body);
+      if (body.path === "tables:upsertTodo") return json({ status: "error", errorData: { code: "SYNC_UNAUTHORIZED" } });
+      if (body.args.token === "good-read-token") return json({ status: "success", value: {} });
+      return rejection();
+    },
+  });
+}
+
+test("read probes fail closed on HTTP 500 or non-JSON instead of counting them as rejected", async () => {
+  await assert.rejects(
+    preflightWith(() => json({ status: "error", errorData: { code: "READ_TOKEN_INVALID" } }, 500)),
+    /dataFiles:list auth probe did not match/,
+  );
+  await assert.rejects(
+    preflightWith(() => new Response("upstream timeout", { status: 200 })),
+    /dataFiles:list auth probe did not match/,
+  );
+  await assert.rejects(
+    preflightWith(() => json({ status: "error", errorData: { code: "VALIDATION_FAILED" } })),
+    /dataFiles:list auth probe did not match/,
+  );
+});
+
+test("sync probe fails closed on HTTP 500 even with a SYNC_UNAUTHORIZED body", async () => {
+  await assert.rejects(runPreflight({
+    env: { CONVEX_SELF_HOSTED_URL: APPROVED_CONVEX_ORIGIN, CONVEX_READ_TOKEN: "good-read-token" },
+    runCommand: () => ({ status: 0, stdout: "CONVEX_READ_TOKEN=x\nCONVEX_SYNC_TOKEN=y\n", stderr: "" }),
+    fetchImpl: async (url, init = {}) => {
+      if (url.endsWith("/version")) return new Response("unknown", { status: 200, headers: { "content-type": "text/plain" } });
+      const body = JSON.parse(init.body);
+      if (body.path === "tables:upsertTodo") return json({ status: "error", errorData: { code: "SYNC_UNAUTHORIZED" } }, 500);
+      if (body.args.token === "good-read-token") return json({ status: "success", value: {} });
+      return json({ status: "error", errorData: { code: "READ_TOKEN_INVALID" } });
+    },
+  }), /sync-auth probe did not reject/);
+});
+

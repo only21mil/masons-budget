@@ -214,8 +214,7 @@ final class TaskUndoStore: ObservableObject {
                 owner: snapshot.ownerMember,
                 baseUpdatedAtMs: snapshot.updatedAtMs,
                 onAcceptedRevision: { revision in
-                    todo.updatedAtMs = revision
-                    todo.hasServerAuthority = true
+                    TodoLocalWriteFence.installAcceptedRevision(revision, on: todo)
                 },
                 onResult: { result in
                     completion(result)

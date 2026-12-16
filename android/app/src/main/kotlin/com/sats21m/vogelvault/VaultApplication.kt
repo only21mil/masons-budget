@@ -22,6 +22,8 @@ import com.sats21m.vogelvault.data.SecureConvexConfigSource
 import com.sats21m.vogelvault.data.SecureConvexDeviceCredentialSource
 import com.sats21m.vogelvault.data.ReadBootstrapStatus
 import com.sats21m.vogelvault.data.cache.CachedRowDataSource
+import com.sats21m.vogelvault.data.cache.LedgerCachePurger
+import com.sats21m.vogelvault.data.cache.VaultCacheDao
 import com.sats21m.vogelvault.data.cache.VaultDatabase
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.ui.BtcBillPayMutationGateway
@@ -34,6 +36,7 @@ import com.sats21m.vogelvault.ui.TodoMutationGateway
 import com.sats21m.vogelvault.ui.VaultViewModel
 import java.io.IOException
 import java.util.UUID
+import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +47,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Application-owned identity leases for drafts awaiting a definitive server
@@ -316,33 +318,66 @@ open class VaultApplication : Application() {
 
     private val ledgerMutex = Mutex()
 
+    private val ledgerCachePurger: LedgerCachePurger by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LedgerCachePurger(
+            ledgerMutex = ledgerMutex,
+            currentEpoch = { credentialEpoch.value },
+            clear = ::clearLedgerTables,
+        )
+    }
+
     /**
-     * Destroys the plaintext Room mirror of the household ledger.
+     * Destroys the on-device Room mirror of the household ledger.
      *
      * The cached rows (transactions, merchants, notes, card values, todo text,
      * BTC buys and accounts) are bulkier and more sensitive-adjacent than the
-     * credentials guarding them, yet they live unencrypted in vogel-vault.db.
-     * Whenever the app's authorization ends — a user reset or a server
-     * rejection — the cached ledger must not outlive the credential, or the
-     * reset would remove the keys while leaving the data they protected.
-     * clearAllTables() runs off the main thread; a failure here is allowed to
-     * surface rather than be swallowed, because silently keeping the ledger is
-     * exactly the state this purge exists to prevent.
+     * credentials guarding them. Whenever the app's authorization ends — a user
+     * reset or a server rejection — the cached ledger must not outlive the
+     * credential, or the reset would remove the keys while leaving the data
+     * they protected.
+     *
+     * [expectedEpoch] is the credential epoch this purge was requested for. The
+     * purge is skipped only when a newer purge superseded it (see
+     * [LedgerCachePurger.purge]); null always clears.
      */
-    internal open suspend fun purgeLedgerCache() {
-        ledgerMutex.withLock {
-            withContext(Dispatchers.IO) {
-                database.clearAllTables()
+    internal open suspend fun purgeLedgerCache(expectedEpoch: Long? = null) {
+        ledgerCachePurger.purge(expectedEpoch)
+    }
+
+    /**
+     * Clears every cache table off the main thread without crashing the process.
+     *
+     * A database that never opened (for example a Keystore or SQLCipher failure
+     * in [VaultDatabase.create]) has no Room instance to clear, so its
+     * unreadable file is deleted instead. A clear that fails on an opened
+     * database is logged: the credential epoch has already advanced, so the old
+     * generation can no longer be served.
+     */
+    private suspend fun clearLedgerTables() {
+        withContext(Dispatchers.IO) {
+            val opened = runCatching { database }.getOrElse { error ->
+                applicationLog.warning(
+                    "Ledger cache never opened (${error.javaClass.simpleName}); deleting its file",
+                )
+                runCatching { deleteDatabase(VaultDatabase.DATABASE_NAME) }
+                return@withContext
+            }
+            runCatching { opened.clearAllTables() }.onFailure { error ->
+                applicationLog.warning("Ledger cache clear failed: ${error.javaClass.simpleName}")
             }
         }
     }
 
-    /** Process-owned, fire-and-forget entry point for [purgeLedgerCache]. */
+    /**
+     * Process-owned, fire-and-forget entry point for [purgeLedgerCache].
+     *
+     * The epoch advances first, then the purge is queued on the ledger mutex
+     * before this returns, so a load that reads the new epoch (including the
+     * fallback retry after a rejected read token) commits after the purge.
+     */
     internal open fun launchLedgerCachePurge() {
-        advanceCredentialEpoch()
-        applicationScope.launch {
-            purgeLedgerCache()
-        }
+        val epoch = advanceCredentialEpoch()
+        ledgerCachePurger.launch(applicationScope, epoch) { purgeLedgerCache(it) }
     }
 
     private val convexConfigLock = Any()
@@ -358,14 +393,21 @@ open class VaultApplication : Application() {
     internal val credentialEpoch: StateFlow<Long>
         get() = credentialEpochState
 
-    private fun advanceCredentialEpoch() {
-        val next = runCatching {
-            synchronized(convexConfigLock) {
-                storedConvexConfigSource.advanceCredentialEpoch()
-            }
-        }.getOrElse { credentialEpochState.value + 1L }
-        credentialEpochState.value = next
-    }
+    /**
+     * Advances the durable and in-process credential epochs together under the
+     * config lock and returns the new epoch.
+     *
+     * The in-process epoch never moves backward or repeats: when the durable
+     * write fails it still advances past its current value.
+     */
+    private fun advanceCredentialEpoch(): Long =
+        synchronized(convexConfigLock) {
+            val durable = runCatching { storedConvexConfigSource.advanceCredentialEpoch() }
+                .getOrDefault(Long.MIN_VALUE)
+            val next = maxOf(durable, credentialEpochState.value + 1L)
+            credentialEpochState.value = next
+            next
+        }
 
     /**
      * A valid manually entered credential is restored from encrypted storage.
@@ -406,20 +448,32 @@ open class VaultApplication : Application() {
     internal open fun boundProfile(): FamilyMember? =
         synchronized(convexConfigLock) { storedConvexConfigSource.currentDeviceCredential()?.profile }
 
-    private val rowDataSource: CachedRowDataSource? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        runCatching {
-            CachedRowDataSource(
-                remote = RowQueryRepositories.convex(convexConfigSource),
-                dao = database.cacheDao(),
-                configSource = convexConfigSource,
-                onUnauthorized = ::recoverRejectedConvexConfig,
-                onReadTokenInvalid = ::recoverRejectedReadToken,
-                credentialEpoch = { credentialEpoch.value },
-                credentialEpochState = credentialEpoch,
-                ledgerMutex = ledgerMutex,
-            )
-        }.getOrNull()
+    /**
+     * Row reads always have a source. When the encrypted cache cannot be opened
+     * the source falls back to live, uncached remote reads (never persisted)
+     * instead of stranding every row slice in `LOADING`.
+     */
+    private val rowDataSource: CachedRowDataSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        CachedRowDataSource(
+            remote = RowQueryRepositories.convex(convexConfigSource),
+            dao = openLedgerCacheDao(),
+            configSource = convexConfigSource,
+            onUnauthorized = ::recoverRejectedConvexConfig,
+            onReadTokenInvalid = ::recoverRejectedReadToken,
+            credentialEpoch = { credentialEpoch.value },
+            credentialEpochState = credentialEpoch,
+            ledgerMutex = ledgerMutex,
+        )
     }
+
+    /** The Room DAO, or null with a non-secret diagnostic when the cache cannot open. */
+    private fun openLedgerCacheDao(): VaultCacheDao? =
+        runCatching { database.cacheDao() }.getOrElse { error ->
+            applicationLog.warning(
+                "Offline ledger cache unavailable (${error.javaClass.simpleName}); serving uncached reads",
+            )
+            null
+        }
 
     internal val transactionActions by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ConvexTransactionActions(deviceMutationClient)
@@ -616,6 +670,10 @@ open class VaultApplication : Application() {
                 storedConvexConfigSource.removeReadToken()
                 val updated = storedConvexConfigSource.current()
                 convexConfigSource.update(updated)
+                // When a device credential survives, the caller retries at the
+                // advanced epoch. The purge is already queued on the ledger
+                // mutex when this returns, so it runs before that retry's
+                // commit and cannot wipe it.
                 launchLedgerCachePurge()
                 updated.allowsRemoteRead
             } catch (_: IOException) {
@@ -623,6 +681,8 @@ open class VaultApplication : Application() {
             }
         }
 }
+
+private val applicationLog: Logger = Logger.getLogger(VaultApplication::class.java.name)
 
 // Public routing configuration, not a credential.
 internal const val PRODUCTION_DEPLOYMENT = com.sats21m.vogelvault.data.HOUSEHOLD_DEPLOYMENT_URL

@@ -53,24 +53,41 @@ async function mutationCall(origin, path, args, token, fetchImpl) {
   return { response, value };
 }
 
+/**
+ * True only for a Convex function-level auth rejection: an HTTP 2xx answer
+ * whose JSON body is `status: "error"` with the structured code or an
+ * unauthorized message. A 5xx, a proxy page, or non-JSON never counts as a
+ * rejection, because none of them proves the deployment checked the token.
+ */
+export function isAuthRejection({ response, value }, code) {
+  if (!response.ok || value?.status !== "error") return false;
+  const errorData = value.errorData;
+  const structured =
+    errorData !== null && typeof errorData === "object" && !Array.isArray(errorData)
+      ? errorData.code
+      : undefined;
+  const message = `${typeof errorData === "string" ? errorData : JSON.stringify(errorData ?? "")} ${value.errorMessage ?? ""}`;
+  return structured === code || /unauthorized/i.test(message);
+}
+
 async function authProbe(origin, path, args, knownGood, fetchImpl) {
   const anonymous = await call(origin, path, args, undefined, fetchImpl);
   const wrong = await call(origin, path, args, "wave0-preflight-wrong-token", fetchImpl);
   const good = await call(origin, path, args, knownGood, fetchImpl);
-  if (anonymous.value?.status === "success" || wrong.value?.status === "success" || good.value?.status !== "success") fail(`${path} auth probe did not match rejected/rejected/accepted.`);
+  if (
+    !isAuthRejection(anonymous, "READ_TOKEN_INVALID") ||
+    !isAuthRejection(wrong, "READ_TOKEN_INVALID") ||
+    !good.response.ok ||
+    good.value?.status !== "success"
+  ) {
+    fail(`${path} auth probe did not match rejected/rejected/accepted.`);
+  }
 }
 
 async function syncAuthProbe(origin, fetchImpl) {
   for (const token of [undefined, "wave0-preflight-wrong-sync-token"]) {
     const result = await mutationCall(origin, "tables:upsertTodo", { todo: null }, token, fetchImpl);
-    const errorData = result.value?.errorData;
-    const code = errorData && typeof errorData === "object" ? errorData.code : undefined;
-    const message = `${typeof errorData === "string" ? errorData : JSON.stringify(errorData ?? "")} ${result.value?.errorMessage ?? ""}`;
-    if (
-      result.value?.status === "success" ||
-      result.value?.status !== "error" ||
-      (code !== "SYNC_UNAUTHORIZED" && !/unauthorized/i.test(message))
-    ) {
+    if (!isAuthRejection(result, "SYNC_UNAUTHORIZED")) {
       fail("tables:upsertTodo sync-auth probe did not reject with SYNC_UNAUTHORIZED.");
     }
   }

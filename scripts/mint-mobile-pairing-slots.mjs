@@ -221,7 +221,7 @@ async function cancelPairings(pairIds) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     try {
       const result = await convexMutation("dataFiles:cancelMobilePairings", { pairIds, token: syncToken });
-      console.log(`cancelled=${result.cancelled} alreadyClaimed=${result.alreadyClaimed?.length ?? 0} notFound=${result.notFound}`);
+      console.log(`cancelled=${result.cancelled} alreadyCancelled=${result.alreadyCancelled ?? 0} alreadyClaimed=${result.alreadyClaimed?.length ?? 0} notFound=${result.notFound}`);
       return result;
     } catch (error) { lastError = error; }
   }

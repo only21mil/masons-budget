@@ -13,7 +13,7 @@ import com.sats21m.vogelvault.domain.ReadModel
 import com.sats21m.vogelvault.domain.Slice
 import java.util.logging.Logger
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /**
  * A non-secret diagnosis for a rejected row projection.
@@ -88,6 +88,12 @@ data class RowReadDiagnostic(
     }
 }
 
+/** A loaded model plus the owner revisions its paged reads were fenced against. */
+internal data class RevisionedReadModel(
+    val model: ReadModel,
+    val ownerRevisions: OwnerRevisions?,
+)
+
 /** Every failed projection retained by this model's slices. */
 val ReadModel.rowReadDiagnostics: Set<RowReadDiagnostic>
     get() =
@@ -118,13 +124,17 @@ class RowReadModelLoader(
     private val repository: RowQueryRepository,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
-    internal var lastOwnerRevisions: OwnerRevisions? = null
+    suspend fun load(viewer: FamilyMember): ReadModel = loadWithOwnerRevisions(viewer).model
 
-    suspend fun load(viewer: FamilyMember): ReadModel {
-        val scoped = repository as? RevisionScopeController
-        scoped?.beginRevisionScope(viewer)
-        return try {
-            coroutineScope {
+    /**
+     * Loads every projection under one per-load [OwnerRevisionScope].
+     *
+     * The scope lives in this call's coroutine context, so concurrent loads on
+     * the same repository never share or clear each other's revision probe.
+     */
+    internal suspend fun loadWithOwnerRevisions(viewer: FamilyMember): RevisionedReadModel {
+        val revisionScope = OwnerRevisionScope(viewer)
+        val model = withContext(revisionScope) {
         val transactions = async { repository.listTransactions(viewer) }
         val todos = async { repository.listTodos(viewer) }
         // VISIBLE is intentional for the oversight surfaces. Net-worth totals
@@ -202,10 +212,7 @@ class RowReadModelLoader(
                 RowReadProjection.BITCOIN_TRANSFERS.sourceName, stamp, { it }, completeEmptyIsLive = true),
             )
         }
-        } finally {
-            lastOwnerRevisions = scoped?.revisionSnapshot(viewer)
-            scoped?.endRevisionScope(viewer)
-        }
+        return RevisionedReadModel(model, revisionScope.snapshot)
     }
 }
 

@@ -1018,6 +1018,87 @@ final class ConvexSyncServiceTests: XCTestCase {
         XCTAssertNil(store.object(forKey: ConvexSyncService.nextRetryKey))
     }
 
+    /// SB2-N2 / CT2-N3 end to end: local writes that complete while the todo
+    /// snapshot is in flight survive it, and the next fresh snapshot still
+    /// removes rows another device deleted (no permanent zombies).
+    @MainActor
+    func testInFlightTodoSnapshotYieldsToLocalWritesCommittedAfterFetchStart() async throws {
+        let store = RecordingSyncMetadataStore()
+        store.set("maddox", forKey: ConvexSyncService.selectedMemberKey)
+        let schema = Schema([TodoItem.self, TodoProject.self, TodoArea.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        let created = TodoItem(id: "created-mid-fetch", title: "New", owner: .maddox, createdBy: "app")
+        let edited = TodoItem(
+            id: "edited-mid-fetch", title: "Before", owner: .maddox, createdBy: "app",
+            updatedAtMs: 1_800_000_000_100, hasServerAuthority: true,
+        )
+        let removedRemotely = TodoItem(
+            id: "removed-remotely", title: "Gone", owner: .maddox, createdBy: "app",
+            updatedAtMs: 1_800_000_000_050, hasServerAuthority: true,
+        )
+        for todo in [created, edited, removedRemotely] { context.insert(todo) }
+        try context.save()
+
+        // Runs while the first open-partition page is being served, i.e.
+        // after the snapshot fetch started.
+        let commitLocalWrites = OneShotMainActorHook {
+            TodoLocalWriteFence.installAcceptedRevision(1_800_000_000_200, on: created)
+            edited.title = "After"
+            TodoLocalWriteFence.installAcceptedRevision(1_800_000_000_300, on: edited)
+        }
+        let serverRows = LockedTodoRows([[
+            "todoId": "edited-mid-fetch", "owner": "maddox", "title": "Stale server copy",
+            "done": false, "flagged": false, "updatedAtMs": 1_800_000_000_100,
+        ]])
+        let client = ConvexClient(
+            deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+            requestExecutor: { request in
+                let body = try XCTUnwrap(request.httpBody)
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let path = object["path"] as? String
+                let args = object["args"] as? [String: Any] ?? [:]
+                let value: Any
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "maddox", "owners": [[
+                        "owner": "maddox", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42],
+                    ]]]
+                } else if path == "tables:listTodosPage" {
+                    let done = args["done"] as? Bool ?? false
+                    if !done { await commitLocalWrites.fire() }
+                    value = [
+                        "contractVersion": 1, "owner": "maddox",
+                        "rows": done ? [] : serverRows.current,
+                        "nextCursor": NSNull(), "isDone": true, "domainRevision": 7,
+                    ]
+                } else {
+                    throw URLError(.notConnectedToInternet)
+                }
+                let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
+                let response = try XCTUnwrap(HTTPURLResponse(
+                    url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil,
+                ))
+                return (data, response)
+            },
+        )
+        let reader = ConvexDataReader(client: client, rowReadsEnabled: { true })
+
+        await ConvexSyncService(reader: reader, context: context, metadataStore: store).syncAll()
+        var remaining = try context.fetch(FetchDescriptor<TodoItem>(sortBy: [SortDescriptor(\.id)]))
+        XCTAssertEqual(remaining.map(\.id), ["created-mid-fetch", "edited-mid-fetch"])
+        XCTAssertEqual(edited.title, "After")
+        XCTAssertEqual(edited.updatedAtMs, 1_800_000_000_300)
+        XCTAssertTrue(created.hasServerAuthority)
+
+        // The next snapshot starts after both writes. Another device has
+        // deleted every todo, so the empty snapshot removes them all.
+        serverRows.current = []
+        await ConvexSyncService(reader: reader, context: context, metadataStore: store).syncAll()
+        remaining = try context.fetch(FetchDescriptor<TodoItem>())
+        XCTAssertEqual(remaining.map(\.id), [])
+    }
+
     @MainActor
     func testTransactionOnlyRefreshPreservesBudgetPaychecks() throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
@@ -1105,6 +1186,43 @@ private struct PartialRowsRefreshHarness: View {
     }
 }
 #endif
+
+/// Runs a main-actor action exactly once from a transport callback.
+private final class OneShotMainActorHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@MainActor () -> Void)?
+
+    init(_ action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    private func take() -> (@MainActor () -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = action
+        action = nil
+        return pending
+    }
+
+    func fire() async {
+        guard let pending = take() else { return }
+        await MainActor.run { pending() }
+    }
+}
+
+private final class LockedTodoRows: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [[String: Any]]
+
+    init(_ rows: [[String: Any]]) {
+        self.rows = rows
+    }
+
+    var current: [[String: Any]] {
+        get { lock.lock(); defer { lock.unlock() }; return rows }
+        set { lock.lock(); rows = newValue; lock.unlock() }
+    }
+}
 
 private final class RecordingSyncMetadataStore: SyncMetadataStoring {
     private var values: [String: Any] = [:]

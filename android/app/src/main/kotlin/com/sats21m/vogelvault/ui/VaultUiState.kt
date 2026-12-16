@@ -13,7 +13,7 @@ import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.data.RowReadProjection
 import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.cache.CachedReadModel
-import com.sats21m.vogelvault.data.cache.CachedRowDataSource
+import com.sats21m.vogelvault.data.cache.RowDataSource
 import com.sats21m.vogelvault.data.rowReadDiagnostics
 import com.sats21m.vogelvault.data.toRowReadFailure
 import com.sats21m.vogelvault.domain.FamilyMember
@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -214,7 +215,7 @@ data class VaultUiState(
 }
 
 class VaultViewModel(
-    private val rowSource: CachedRowDataSource? = null,
+    private val rowSource: RowDataSource? = null,
     private val financeSource: FinanceReadSource? = null,
     remoteInitiallyEnabled: Boolean = rowSource != null || financeSource != null,
     effectiveReadReady: StateFlow<Boolean>? = null,
@@ -287,8 +288,9 @@ class VaultViewModel(
     internal fun switchAuthorizedProfile(next: FamilyMember) = switchProfile(next, authorized = true)
 
     private fun switchProfile(next: FamilyMember, authorized: Boolean) {
-        ownerRevisionTracker.clear()
+        var accepted = false
         _state.update { current ->
+            accepted = false
             val targets = if (authorized) {
                 current.activeProfile.gatedSwitchTargets
             } else {
@@ -297,6 +299,7 @@ class VaultViewModel(
             if (current.boundProfile?.isAdult == false) return@update current
             if (next !in targets) return@update current
 
+            accepted = true
             current.copy(
                 activeProfile = next,
                 boundProfile = current.boundProfile,
@@ -316,6 +319,9 @@ class VaultViewModel(
                 selectedMonth = null,
             )
         }
+        // A refused switch keeps the current profile and its revision baseline;
+        // only an accepted switch starts the next profile from a clean tracker.
+        if (accepted) ownerRevisionTracker.clear()
         if (
             readReady.value &&
             (rowSource != null || financeSource != null) &&
@@ -469,10 +475,28 @@ class VaultViewModel(
             viewModelScope.launch load@{
                 try {
                     supervisorScope {
-                        launch { loadFinance(profile, generation) }
+                        // supervisorScope children report failures to the
+                        // process handler, not to the catch below, so each one
+                        // fails closed locally instead of crashing the app.
+                        launch {
+                            try {
+                                loadFinance(profile, generation)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (_: Exception) {
+                                failFinanceClosed(profile, generation)
+                            }
+                        }
                         val source = rowSource ?: return@supervisorScope
                         launch {
-                            source.observe(profile).collect { cached ->
+                            source.observe(profile)
+                                .catch { error ->
+                                    // For example a lazy SQLiteException from an
+                                    // encrypted cache opened with the wrong key.
+                                    if (error is CancellationException) throw error
+                                    dropUnreadableCache(profile, generation)
+                                }
+                                .collect { cached ->
                         if (!isCurrentLoad(profile, generation)) return@collect
                         cachedModel = cached
                         _state.update { current ->
@@ -548,6 +572,50 @@ class VaultViewModel(
                     }
                 }
             }
+    }
+
+    /**
+     * The Room cache became unreadable mid-observation. Stop using it: show
+     * the live rows if they arrived, otherwise keep loading until the live
+     * read (still running in the same load) lands without a cache fallback.
+     */
+    private fun dropUnreadableCache(profile: FamilyMember, generation: Long) {
+        if (!isCurrentLoad(profile, generation)) return
+        cachedModel = null
+        _state.update { current ->
+            if (!isCurrentLoad(current, profile, generation)) {
+                current
+            } else {
+                current.copy(
+                    data = liveModel ?: loadingModel(profile),
+                    rowUnauthorized = liveUnauthorized,
+                    staleAuthorization = liveUnauthorized || current.financeUnauthorized,
+                    rowReadDiagnostics = liveModel?.rowReadDiagnostics.orEmpty(),
+                )
+            }
+        }
+    }
+
+    /** An unexpected finance failure shows no values rather than crashing. */
+    private fun failFinanceClosed(profile: FamilyMember, generation: Long) {
+        if (!isCurrentLoad(profile, generation)) return
+        _state.update { current ->
+            if (!isCurrentLoad(current, profile, generation)) {
+                current
+            } else {
+                current.copy(
+                    financeDocument = null,
+                    financeStatus = Freshness.ERROR,
+                    marketQuotes = null,
+                    marketQuoteStatus = Freshness.ERROR,
+                    financeReadDiagnostics = setOf(
+                        RowReadDiagnostic(RowReadProjection.FINANCE, RowReadFailure.MALFORMED_PAYLOAD),
+                        RowReadDiagnostic(RowReadProjection.MARKET_QUOTES, RowReadFailure.MALFORMED_PAYLOAD),
+                    ),
+                    now = clock(),
+                )
+            }
+        }
     }
 
     private suspend fun loadFinance(

@@ -37,11 +37,30 @@ enum CredentialScrubber {
 
     /// Child devices never retain an administrator write token. This is
     /// intentionally unconditional and idempotent on every launch.
+    ///
+    /// Returns false only when a child-bound device still holds the token after
+    /// the removal attempt. Adult and unbound devices return true: adult phones
+    /// intentionally keep their administrator token (Contract 5 section 5.5).
     @discardableResult
-    static func scrubChildSyncTokenIfNeeded(profile: FamilyMember? = AppWritebackConfig.boundProfile) -> Bool {
+    static func scrubChildSyncTokenIfNeeded(
+        profile: FamilyMember? = AppWritebackConfig.boundProfile,
+        readToken: () -> String = { ConvexConfig.syncToken },
+        removeToken: () -> Bool = { ConvexConfig.removeSyncToken() },
+    ) -> Bool {
         guard let profile, !profile.isAdult else { return true }
-        guard !ConvexConfig.syncToken.isEmpty else { return true }
-        _ = ConvexConfig.removeSyncToken()
-        return ConvexConfig.syncToken.isEmpty
+        guard !readToken().isEmpty else { return true }
+        _ = removeToken()
+        return readToken().isEmpty
+    }
+
+    /// The red launch banner. It fires only for a child-bound device whose
+    /// administrator token survived the scrub, never for an adult phone.
+    static func adminTokenDiagnostic(childScrubbed: Bool) -> String? {
+        childScrubbed ? nil : "Admin token still present — contact Victor"
+    }
+
+    /// Pairing confirmation, gated by the same child-only scrub result.
+    static func pairingStatusMessage(childScrubbed: Bool) -> String {
+        childScrubbed ? "Device pairing saved." : "Device pairing saved. Admin token still present."
     }
 }

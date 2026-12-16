@@ -274,7 +274,6 @@ final class ConvexSubscriptionClient: @unchecked Sendable {
                 // `.initial`; from then on the connection counts as healthy.
                 if version != .initial {
                     healthy = true
-                    ConvexConfig.markReachable()
                 }
             case .data:
                 // The sync protocol only sends text frames.

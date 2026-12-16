@@ -313,6 +313,7 @@ val sharedAppTestFixtures =
         repositoryRoot.file("shared/domain/fixtures/finance-market-cases.json"),
         repositoryRoot.file("shared/domain/fixtures/payment-source-cases.json"),
         repositoryRoot.file("shared/domain/fixtures/btc-tuple-cases.json"),
+        repositoryRoot.file("shared/domain/fixtures/over-cap-ledger.json"),
         repositoryRoot.dir("shared/domain/fixtures/convex-wire-golden"),
     )
 

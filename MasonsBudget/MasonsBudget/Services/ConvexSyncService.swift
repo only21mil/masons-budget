@@ -278,6 +278,40 @@ final class ConvexSyncRetryController {
 
 extension UserDefaults: SyncMetadataStoring {}
 
+/// Monotonic fence for completed local todo writes.
+///
+/// A todo snapshot is only as fresh as the moment its fetch started. When a
+/// local create, edit, restore or delete for a todo completes after that
+/// moment, the in-flight snapshot cannot prove the todo's absence or presence,
+/// and must not install its older revision on that row. Every other row is
+/// reconciled normally, so a remote delete of the newest todo, or an empty
+/// snapshot, still removes the server-authoritative local copies.
+@MainActor
+enum TodoLocalWriteFence {
+    private(set) static var generation: UInt64 = 0
+    /// Last completion generation per todo id. Bounded by the number of
+    /// distinct todos this process has written.
+    private static var completedAt: [String: UInt64] = [:]
+
+    static func recordCompletedWrite(id: String) {
+        generation &+= 1
+        completedAt[id] = generation
+    }
+
+    /// True when a local write for `id` completed after `fence` was taken.
+    static func completedWrite(for id: String, after fence: UInt64) -> Bool {
+        (completedAt[id] ?? 0) > fence
+    }
+
+    /// Installs an accepted server revision for a local write and records the
+    /// completion in the same main-actor step.
+    static func installAcceptedRevision(_ revision: Double, on todo: TodoItem) {
+        todo.updatedAtMs = revision
+        todo.hasServerAuthority = true
+        recordCompletedWrite(id: todo.id)
+    }
+}
+
 @MainActor
 final class ConvexSyncService {
     private let reader: ConvexDataReader
@@ -648,6 +682,9 @@ final class ConvexSyncService {
 
     private func syncTodos(_ errors: inout [String]) async -> Int {
         do {
+            // Taken before the request leaves: any local write that completes
+            // while this snapshot is in flight is newer than the snapshot.
+            let fetchFence = TodoLocalWriteFence.generation
             let batch = try await reader.readTodos(viewer: currentMember)
             try checkSyncActive()
             let models = LedgerMapper.mapTodos(batch.value, viewer: currentMember)
@@ -655,6 +692,7 @@ final class ConvexSyncService {
                 visibleTo: currentMember,
                 with: models,
                 replacementOwners: batch.replacementOwners,
+                fetchFence: fetchFence,
             )
             return models.count
         } catch {
@@ -1100,10 +1138,13 @@ final class ConvexSyncService {
         }
     }
 
+    /// - Parameter fetchFence: `TodoLocalWriteFence.generation` read before the
+    ///   snapshot was requested. Nil treats the snapshot as fetched now.
     func replaceTodos(
         visibleTo viewer: FamilyMember,
         with remoteTodos: [TodoItem],
         replacementOwners: Set<FamilyMember>? = nil,
+        fetchFence: UInt64? = nil,
     ) throws {
         guard remoteTodos.allSatisfy({ viewer.canAccessTodo(ownedBy: $0.ownerMember) }) else {
             throw ConvexRowDecodeError.ownerOutOfScope
@@ -1128,9 +1169,13 @@ final class ConvexSyncService {
         // existing @Attribute(.unique) id (app-created or out-of-scope owner).
         let existingById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let remoteById = Dictionary(remoteTodos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let snapshotMaxRevision = remoteTodos.map { todo in
-            todo.updatedAtMs ?? todo.updatedAt.timeIntervalSince1970 * 1_000
-        }.max() ?? -1
+        let fence = fetchFence ?? TodoLocalWriteFence.generation
+        // A local write that completed after the fetch started is newer than
+        // this snapshot for that one todo. Freshness is per row, never
+        // inferred from the snapshot's largest revision.
+        func writtenAfterFetch(_ id: String) -> Bool {
+            TodoLocalWriteFence.completedWrite(for: id, after: fence)
+        }
         // A todo the user just deleted is removed locally immediately and its
         // remote delete starts immediately. Do not resurrect it if a sync lands
         // while that delete is still in flight. Same-actor (@MainActor) read.
@@ -1151,9 +1196,15 @@ final class ConvexSyncService {
                         continue
                     }
                     if !local.hasServerAuthority {
-                        Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                        // An accepted local write whose revision readback has
+                        // not landed must not adopt the stale snapshot revision.
+                        if !writtenAfterFetch(local.id) {
+                            Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                        }
                         continue
                     }
+                    // Strict server-revision order: an older in-flight
+                    // snapshot never overwrites a newer local edit.
                     guard let remoteRevision = remote.updatedAtMs,
                           remoteRevision > (local.updatedAtMs ?? -1)
                     else { continue }
@@ -1196,19 +1247,22 @@ final class ConvexSyncService {
                     local.sourceFile = remote.sourceFile
                     local.createdBy = "mc2"
                 }
-                Self.installTodoRevision(local, revision: remote.updatedAtMs)
-            } else if remote.id != pendingDeleteID {
+                if local.hasServerAuthority || !writtenAfterFetch(local.id) {
+                    Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                }
+            } else if remote.id != pendingDeleteID, !writtenAfterFetch(remote.id) {
+                // A delete that completed after the fetch started outranks the
+                // stale snapshot that still lists the todo.
                 context.insert(remote)
             }
         }
 
-        for local in scopedLegacyImports {
-            if remoteById[local.id] == nil {
-                context.delete(local)
-            }
+        for local in scopedLegacyImports where remoteById[local.id] == nil && !writtenAfterFetch(local.id) {
+            context.delete(local)
         }
-        for local in scopedAuthoritativeApp where remoteById[local.id] == nil && local.id != pendingDeleteID {
-            guard (local.updatedAtMs ?? -1) <= snapshotMaxRevision else { continue }
+        for local in scopedAuthoritativeApp
+            where remoteById[local.id] == nil && local.id != pendingDeleteID && !writtenAfterFetch(local.id)
+        {
             context.delete(local)
         }
     }

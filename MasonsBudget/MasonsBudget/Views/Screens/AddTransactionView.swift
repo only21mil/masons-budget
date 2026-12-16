@@ -241,7 +241,11 @@ struct AddTransactionView: View {
         .onAppear { restoreDefaults() }
         .onChange(of: method) { _, _ in restoreDefaults() }
         .onChange(of: selectedMemberRaw) { _, _ in restoreDefaults() }
-        .onChange(of: txType) { _, _ in restoreDefaults() }
+        // Only the BTC buy account needs a default on a type switch; the
+        // merchant and category the user already typed stay put.
+        .onChange(of: txType) { _, newType in
+            if newType == .btcBuy { defaultBitcoinAccountIfNeeded() }
+        }
     }
 
     private var saveButton: some View {
@@ -487,9 +491,11 @@ struct AddTransactionView: View {
         let defaults = EntryFormDefaults.load(owner: member.ledgerOwner, method: method)
         selectedCategory = scopedCategories.contains { $0.name == defaults.category || $0.displayName == defaults.category } ? defaults.category : ""
         merchant = defaults.merchant
-        if txType == .btcBuy, member.ledgerOwner.isAdult, bitcoinAccountKey == nil {
-            bitcoinAccountKey = adultBtcAccounts.first(where: { $0.key == "river" })?.key ?? adultBtcAccounts.first?.key
-        }
+        defaultBitcoinAccountIfNeeded()
+    }
+    private func defaultBitcoinAccountIfNeeded() {
+        guard txType == .btcBuy, activeMember?.ledgerOwner.isAdult == true, bitcoinAccountKey == nil else { return }
+        bitcoinAccountKey = adultBtcAccounts.first(where: { $0.key == "river" })?.key ?? adultBtcAccounts.first?.key
     }
     private func fieldRow(label: String, @ViewBuilder content: () -> some View) -> some View {
         HStack {

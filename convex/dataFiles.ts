@@ -757,11 +757,18 @@ export const createMobilePairings = mutation({
   },
 });
 
-/** Idempotently expire unclaimed slots after a failed mint/file write. */
+/**
+ * Idempotently expire unclaimed slots after a failed mint/file write.
+ *
+ * Every requested id lands in exactly one bucket. `alreadyCancelled` counts
+ * unclaimed slots an earlier call already cancelled, so a retry after a lost
+ * response can verify the slot is dead instead of seeing it unaccounted for.
+ */
 export const cancelMobilePairings = mutation({
   args: { pairIds: v.array(v.string()), token: v.string() },
   returns: v.object({
     cancelled: v.float64(),
+    alreadyCancelled: v.float64(),
     alreadyClaimed: v.array(v.string()),
     notFound: v.float64(),
   }),
@@ -772,6 +779,7 @@ export const cancelMobilePairings = mutation({
     }
     const now = Date.now();
     let cancelled = 0;
+    let alreadyCancelled = 0;
     let notFound = 0;
     const alreadyClaimed: string[] = [];
     for (const pairId of args.pairIds) {
@@ -784,9 +792,11 @@ export const cancelMobilePairings = mutation({
       } else if (pairing.cancelledAt === undefined) {
         await ctx.db.patch(pairing._id, { expiresAt: now, cancelledAt: now });
         cancelled += 1;
+      } else {
+        alreadyCancelled += 1;
       }
     }
-    return { cancelled, alreadyClaimed, notFound };
+    return { cancelled, alreadyCancelled, alreadyClaimed, notFound };
   },
 });
 

@@ -8,9 +8,21 @@ import Security
 
 enum CredentialEpoch {
     static let didChange = Notification.Name("vogel_vault_credential_epoch_changed")
-    private(set) static var value: UInt = 0
+    // Credential writes can happen off the main actor (pairing, scrubbing),
+    // so the counter uses the same lock discipline as the token cache.
+    private static let lock = NSLock()
+    private static var storage: UInt = 0
+
+    static var value: UInt {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
     static func bump() {
-        value &+= 1
+        lock.lock()
+        storage &+= 1
+        lock.unlock()
         NotificationCenter.default.post(name: didChange, object: nil)
     }
 }
@@ -207,11 +219,6 @@ enum ConvexConfig {
     static func setRowReadsEnabled(_ enabled: Bool, in defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: rowReadsEnabledKey)
     }
-
-    private static var offTailnet = false
-    static var isOffTailnet: Bool { offTailnet }
-    static func markReachable() { offTailnet = false }
-    static func markOffTailnet() { offTailnet = true }
 
     /// Runtime kill switch for every app-originated write.
     ///
@@ -1454,7 +1461,6 @@ final class AppWritebackClient: Sendable {
         ])
 
         let (data, response) = try await session.data(for: request)
-        ConvexConfig.markReachable()
         guard let http = response as? HTTPURLResponse else {
             throw AppWritebackError.httpError(0)
         }
@@ -2250,14 +2256,12 @@ final class ConvexClient: Sendable {
             case .notConnectedToInternet:
                 throw ConvexError.offline
             case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .timedOut, .networkConnectionLost:
-                ConvexConfig.markOffTailnet()
                 throw ConvexError.offTailnetOrUnreachable
             default:
                 throw ConvexError.networkError(error)
             }
         }
         let (data, response) = result
-        ConvexConfig.markReachable()
 
         guard let http = response as? HTTPURLResponse else {
             throw ConvexError.httpError(0)

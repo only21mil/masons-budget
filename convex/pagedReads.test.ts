@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { freshSecret, setDeploymentEnv, testConvex, useIsolatedDeploymentEnv } from "./harness.test-utils";
 
 useIsolatedDeploymentEnv();
+type Page = { rows: Array<Record<string, unknown>>; isDone: boolean; nextCursor: string | null; domainRevision: number };
 const page = "tables:listTransactionsPage" as unknown as FunctionReference<"query", "public", { viewer: "victor" | "mason" | "maddox"; owner: "victor" | "mason" | "maddox"; cursor: string | null; pageSize: number; token: string }, { rows: Array<Record<string, unknown>>; isDone: boolean; nextCursor: string | null; domainRevision: number }>;
 const fixture = JSON.parse(readFileSync(new URL("../shared/domain/fixtures/over-cap-ledger.json", import.meta.url), "utf8")) as {
   transactions: Array<{ txId: string; owner: "victor" | "mason" | "maddox"; date: string; amountCents: string; category: string }>;
@@ -40,7 +41,7 @@ describe("cursor-paged reads", () => {
     let cursor: string | null = null;
     let pages = 0;
     while (true) {
-      const result = await t.query(page, { viewer: "victor", owner: "victor", cursor, pageSize: 2, token });
+      const result: Page = await t.query(page, { viewer: "victor", owner: "victor", cursor, pageSize: 2, token });
       pages += 1;
       if (result.isDone) {
         expect(result.nextCursor).toBeNull();
@@ -75,7 +76,7 @@ describe("cursor-paged reads", () => {
       let cursor: string | null = null;
       const rows: Array<{ amountCents: bigint }> = [];
       while (true) {
-        const result = await t.query(page, { viewer: owner, owner, cursor, pageSize: 500, token });
+        const result: Page = await t.query(page, { viewer: owner, owner, cursor, pageSize: 500, token });
         rows.push(...result.rows as Array<{ amountCents: bigint }>);
         if (result.isDone) return rows;
         cursor = result.nextCursor;

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { FunctionReference } from "convex/server";
 import { describe, expect, it } from "vitest";
 import { api, freshSecret, setDeploymentEnv, testConvex, useIsolatedDeploymentEnv } from "./harness.test-utils";
 
@@ -26,5 +27,33 @@ describe("Wave 0 mobile pairing proof contract", () => {
     const token = freshSecret();
     setDeploymentEnv({ CONVEX_SYNC_TOKEN: token });
     await expect(t.mutation(api.createMobilePairing, { pairId: "vv-wave0-slot-2", proofHash: "b".repeat(64), expiresAt: Date.now() + 24 * 60 * 60 * 1000 + 1000, profile: "victor", token })).rejects.toThrow(/24 hours/);
+  });
+
+  it("verifies a retried cancellation after the first response was lost", async () => {
+    const t = testConvex();
+    const token = freshSecret();
+    setDeploymentEnv({ CONVEX_SYNC_TOKEN: token });
+    const cancel = "dataFiles:cancelMobilePairings" as unknown as FunctionReference<
+      "mutation",
+      "public",
+      { pairIds: string[]; token: string },
+      { cancelled: number; alreadyCancelled: number; alreadyClaimed: string[]; notFound: number }
+    >;
+    const expiresAt = Date.now() + 60_000;
+    await t.mutation(api.createMobilePairing, { pairId: "vv-wave0-cancel", proofHash: "c".repeat(64), expiresAt, profile: "victor", token });
+    await t.mutation(api.createMobilePairing, { pairId: "vv-wave0-claimed", proofHash: "d".repeat(64), expiresAt, profile: "victor", token });
+    await t.mutation(api.claimMobilePairing, { pairId: "vv-wave0-claimed", proofHash: "d".repeat(64), deviceName: "Wave 0", deviceId: "wave0-claimed-device", deviceToken: freshSecret() });
+
+    // Attempt 1 lands on the server; its response is lost in transit.
+    await expect(t.mutation(cancel, { pairIds: ["vv-wave0-cancel"], token })).resolves.toEqual({
+      cancelled: 1, alreadyCancelled: 0, alreadyClaimed: [], notFound: 0,
+    });
+    const cancelled = await t.run((ctx) => ctx.db.query("mobilePairings").withIndex("by_pair_id", (q) => q.eq("pairId", "vv-wave0-cancel")).unique());
+    // The retry accounts for the same slot without writing again.
+    await expect(t.mutation(cancel, { pairIds: ["vv-wave0-cancel", "vv-wave0-claimed", "vv-wave0-missing"], token })).resolves.toEqual({
+      cancelled: 0, alreadyCancelled: 1, alreadyClaimed: ["vv-wave0-claimed"], notFound: 1,
+    });
+    expect(await t.run((ctx) => ctx.db.query("mobilePairings").withIndex("by_pair_id", (q) => q.eq("pairId", "vv-wave0-cancel")).unique())).toEqual(cancelled);
+    await expect(t.mutation(api.claimMobilePairing, { pairId: "vv-wave0-cancel", proofHash: "c".repeat(64), deviceName: "Wave 0", deviceId: "wave0-cancel-device", deviceToken: freshSecret() })).rejects.toThrow();
   });
 });

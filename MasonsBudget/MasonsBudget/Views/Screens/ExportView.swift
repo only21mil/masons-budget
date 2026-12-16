@@ -31,6 +31,20 @@ struct ExportView: View {
         transactions.filter { member.canSee(dataOwnedBy: $0.ownerMember) }
     }
 
+    /// Budget Summary rows use the spending scope shared with bill pays and
+    /// Home, so a child's purchases never roll into an adult export.
+    static func budgetSummaryTransactions(
+        _ transactions: [Transaction],
+        viewer: FamilyMember,
+        now: Date,
+        calendar: Calendar = .current,
+    ) -> [Transaction] {
+        transactions.filter {
+            viewer.isSpendingScope(of: $0.ownerMember) &&
+                calendar.isDate($0.date, equalTo: now, toGranularity: .month)
+        }
+    }
+
     /// The CSV Card column renders the display label; label(forWire:)
     /// falls back to the stored wire verbatim, so an unrecognised legacy
     /// card exports byte-for-byte exactly as it is stored.
@@ -140,7 +154,7 @@ struct ExportView: View {
         let monthKey = df.string(from: Date())
         let cal = Calendar.current
 
-        let monthTxns = myTransactions.filter { cal.isDate($0.date, equalTo: Date(), toGranularity: .month) }
+        let monthTxns = Self.budgetSummaryTransactions(myTransactions, viewer: activeMember, now: Date(), calendar: cal)
         let monthBillPays = allBillPays.filter {
             activeMember.isSpendingScope(of: $0.ownerMember) &&
                 cal.isDate($0.date, equalTo: Date(), toGranularity: .month) &&

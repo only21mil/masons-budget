@@ -479,8 +479,7 @@ enum AppWriteSyncService {
             write: write,
             readRevision: readRevision,
             onAcceptedRevision: { revision in
-                todo.updatedAtMs = revision
-                todo.hasServerAuthority = true
+                TodoLocalWriteFence.installAcceptedRevision(revision, on: todo)
             },
             onResult: onResult,
         )
@@ -542,10 +541,13 @@ enum AppWriteSyncService {
             }
             let revision = AcceptedRevisionBox()
             if accepted {
+                // The server holds this write now, even if the revision
+                // readback below fails; fence any snapshot already in flight.
+                TodoLocalWriteFence.recordCompletedWrite(id: payload.id)
                 if let writeRevision, AppWritebackClient.isValidTaskRevision(writeRevision) {
                     revision.value = writeRevision
                 } else {
-                    let revisionResult = await withRetry(
+                    await withRetry(
                         label: "refresh accepted todo revision \(payload.id)",
                         maxRetryCount: automaticRetries,
                         retryDelayNanoseconds: retryDelayNanoseconds,
@@ -556,7 +558,6 @@ enum AppWriteSyncService {
                         }
                         revision.value = acceptedRevision
                     }
-                    if !revisionResult.isOk { writeRevision = nil }
                 }
                 if let acceptedRevision = revision.value {
                     onAcceptedRevision?(acceptedRevision)
@@ -626,6 +627,9 @@ enum AppWriteSyncService {
                     owner: owner,
                     baseUpdatedAtMs: baseUpdatedAtMs,
                 )
+                // Fence before returning so no snapshot fetched earlier can
+                // resurrect the row once the undo window closes.
+                TodoLocalWriteFence.recordCompletedWrite(id: todoId)
                 return nil
             },
             onResult: onResult,

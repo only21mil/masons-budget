@@ -1,9 +1,10 @@
 package com.sats21m.vogelvault.data
 
 import com.sats21m.vogelvault.domain.FamilyMember
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 
 class PagedRowAssemblerTest {
@@ -50,5 +51,54 @@ class PagedRowAssemblerTest {
             comparator = compareBy<Int> { it },
         ).exceptionOrNull()
         assertEquals(PagedRowsFailure.PAGE_CEILING.name, failure?.message)
+    }
+
+    @Test
+    fun `done page that still carries a cursor is malformed`() = runBlocking {
+        var calls = 0
+        val failure = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, _ ->
+                calls++
+                PagedRows(1, owner, listOf(calls), "dangling-cursor", true, 1.0)
+            },
+            comparator = compareBy<Int> { it },
+        ).exceptionOrNull()
+        assertEquals(PagedRowsFailure.MALFORMED_PAYLOAD.name, failure?.message)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `cancellation from a page fetch is rethrown rather than reported as malformed`() {
+        assertFailsWith<CancellationException> {
+            runBlocking {
+                PagedRowAssembler.collect(
+                    owners = listOf(FamilyMember.VICTOR),
+                    fetch = { _, _ -> throw CancellationException("load cancelled") },
+                    comparator = compareBy<Int> { it },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `one shared fence restarts a second partition that moved to a newer revision`() = runBlocking {
+        val fence = PagedRowsRevisionFence()
+        val first = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, _ -> PagedRows(1, owner, listOf(1), null, true, 4.0) },
+            comparator = compareBy<Int> { it },
+            attempts = 1,
+            revisionFence = fence,
+        )
+        val second = PagedRowAssembler.collect(
+            owners = listOf(FamilyMember.VICTOR),
+            fetch = { owner, _ -> PagedRows(1, owner, listOf(2), null, true, 5.0) },
+            comparator = compareBy<Int> { it },
+            attempts = 1,
+            revisionFence = fence,
+        )
+        assertEquals(listOf(1), first.getOrThrow())
+        assertEquals(PagedRowsFailure.REVISION_CHANGED.name, second.exceptionOrNull()?.message)
     }
 }

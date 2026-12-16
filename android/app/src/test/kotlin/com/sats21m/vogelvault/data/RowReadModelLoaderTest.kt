@@ -687,20 +687,4 @@ private class FakeRows(
         balanceDocumentScope = scope
         return balanceDocuments
     }
-
-    override suspend fun rowCounts(): ConvexResult<RowCounts> =
-        ConvexResult.Ok(
-            RowCounts(
-                transactions = 0,
-                todos = 0,
-                btcBuys = 0,
-                btcBillPays = 0,
-                btcAccounts = 0,
-                income = 0,
-                balanceDocuments = 0,
-                budgetDocuments = 0,
-                btcBalanceDocuments = 0,
-                financeDocuments = 0,
-            ),
-        )
 }

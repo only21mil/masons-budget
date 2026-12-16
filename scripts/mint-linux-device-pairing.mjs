@@ -137,6 +137,7 @@ export async function mintLinuxDevicePairing({
   fetchImpl = fetch,
   randomBytes = crypto.randomBytes,
   now = Date.now(),
+  fileSystem = fs,
 }) {
   const convexOrigin = approvedConvexOrigin(convexUrl);
   if (!DEVICE_PROFILES.includes(profile)) {
@@ -150,7 +151,9 @@ export async function mintLinuxDevicePairing({
   if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
     throw new Error("--hours must be greater than 0 and at most 24.");
   }
-  if (fs.existsSync(output)) {
+  // lstat, not exists: a dangling symlink must stop the run before a server
+  // slot is minted, because the exclusive create below would refuse it anyway.
+  if (fileSystem.lstatSync(output, { throwIfNoEntry: false }) !== undefined) {
     throw new Error("Refusing to overwrite the existing pairing file.");
   }
 
@@ -182,11 +185,14 @@ export async function mintLinuxDevicePairing({
         if (!response.ok) throw new Error(`cancellation HTTP ${response.status}`);
         const body = await readCappedJson(response);
         const value = body?.value;
+        // A retry after a lost response finds the slot already cancelled;
+        // that is as verified as the first cancellation.
         const accountedFor =
           body?.status === "success" &&
           value !== null &&
           typeof value === "object" &&
           (value.cancelled === 1 ||
+            value.alreadyCancelled === 1 ||
             value.notFound === 1 ||
             (Array.isArray(value.alreadyClaimed) && value.alreadyClaimed.includes(pairId)));
         if (!accountedFor) throw new Error("cancellation response did not verify the pairing state");
@@ -242,26 +248,45 @@ export async function mintLinuxDevicePairing({
     throw error;
   }
 
+  const contents = Buffer.from(
+    `${JSON.stringify(
+      {
+        version: 1,
+        pairingCode,
+        expiresAt,
+        capabilities: LINUX_DEVICE_CAPABILITIES,
+        profile,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
   let outputCreated = false;
   try {
-    fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(
-      output,
-      `${JSON.stringify(
-        {
-          version: 1,
-          pairingCode,
-          expiresAt,
-          capabilities: LINUX_DEVICE_CAPABILITIES,
-          profile,
-        },
-        null,
-        2,
-      )}\n`,
-      { encoding: "utf8", flag: "wx", mode: 0o600 },
-    );
+    fileSystem.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
+    // Exclusive create (O_EXCL also refuses any symlink). The file exists from
+    // this point on, so every later failure, including a short or failed write
+    // such as ENOSPC or EIO, removes it below.
+    const fd = fileSystem.openSync(output, "wx", 0o600);
     outputCreated = true;
-    fs.chmodSync(output, 0o600);
+    let written = false;
+    try {
+      let offset = 0;
+      while (offset < contents.length) {
+        offset += fileSystem.writeSync(fd, contents, offset, contents.length - offset);
+      }
+      fileSystem.fchmodSync(fd, 0o600);
+      written = true;
+    } finally {
+      try {
+        fileSystem.closeSync(fd);
+      } catch (closeError) {
+        // A close failure after a clean write still loses data; a close
+        // failure after a write failure must not mask the write failure.
+        if (written) throw closeError;
+      }
+    }
   } catch (error) {
     try {
       await cancelUnknownOutcome();
@@ -271,7 +296,7 @@ export async function mintLinuxDevicePairing({
     } finally {
       if (outputCreated) {
         try {
-          fs.unlinkSync(output);
+          fileSystem.unlinkSync(output);
         } catch (cleanupError) {
           if (cleanupError?.code !== "ENOENT") {
             // Preserve the original output failure. A non-ENOENT cleanup error

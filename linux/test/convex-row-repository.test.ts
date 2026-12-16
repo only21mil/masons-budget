@@ -355,9 +355,11 @@ describe("main-process row repository", () => {
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
       path: "tables:listTransactionsPage",
-      args: { viewer: "rachel", month: "2026-07", token: SECRET },
+      args: { viewer: "rachel", token: SECRET },
       format: "convex_encoded_json",
     })
+    // tables:listTransactionsPage strictly validates its args; month is filtered client-side.
+    expect((sent[0]?.["args"] as Record<string, unknown>)).not.toHaveProperty("month")
     expect(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain(SECRET)
     expect(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("convex.cloud")
   })
@@ -946,7 +948,7 @@ describe("main-process row repository", () => {
     })
     expect(sent).toEqual([{
       path: "tables:listIncomePage",
-      args: { viewer: "rachel", owner: "victor", month: "2026-01", cursor: null, pageSize: 250, token: SECRET },
+      args: { viewer: "rachel", owner: "victor", cursor: null, pageSize: 250, token: SECRET },
       format: "convex_encoded_json",
     }])
 

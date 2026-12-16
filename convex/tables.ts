@@ -3258,11 +3258,19 @@ async function upsertBtcBillPayRow(
     const existingCategory = existingBudgetEffect === "credit_card_payment"
       ? "Credit Card Payment"
       : existing.category;
+    // A budget-category row stores the budget's canonical spelling, and the
+    // incoming name resolves through the same trimmed, case-folded identity.
+    // Comparing that identity keeps an exact retry sent with different casing
+    // a no-op instead of an edit that demands a revision.
+    const sameCategory =
+      existingBudgetEffect === "budget_category" && row.budgetEffect === "budget_category"
+        ? budgetCategoryIdentity(existingCategory) === budgetCategoryIdentity(row.category)
+        : existingCategory === row.category;
     const same =
       existing.date === row.date &&
       existing.month === row.month &&
       existing.merchant === row.merchant &&
-      existingCategory === row.category &&
+      sameCategory &&
       existingBudgetEffect === row.budgetEffect &&
       existing.amountUsdCents === row.amountUsdCents &&
       existing.btcSpentSats === row.btcSpentSats &&
@@ -3768,6 +3776,11 @@ function requireBillPayBudgetEffect(billPay: {
   }
 }
 
+/** Identity used to match a bill-pay category against the owner's budget. */
+function budgetCategoryIdentity(name: string): string {
+  return name.trim().toLocaleLowerCase("en-US");
+}
+
 async function requireBudgetCategory(ctx: MutationCtx, owner: FamilyMember, category: string): Promise<string> {
   const sourceFile = budgetSourceFor(owner);
   if (!sourceFile) {
@@ -3779,8 +3792,8 @@ async function requireBudgetCategory(ctx: MutationCtx, owner: FamilyMember, cate
     );
   }
   const document = await ctx.db.query("budgetDocuments").withIndex("by_source_file", (q) => q.eq("sourceFile", sourceFile)).unique();
-  const identity = category.trim().toLocaleLowerCase("en-US");
-  const match = document?.categories.find((entry) => entry.name.trim().toLocaleLowerCase("en-US") === identity);
+  const identity = budgetCategoryIdentity(category);
+  const match = document?.categories.find((entry) => budgetCategoryIdentity(entry.name) === identity);
   if (!match) deviceFailure("CATEGORY_NOT_IN_BUDGET", "Bill-pay category is not present in the owner's budget.", "btcBillPay", category);
   return match.name;
 }

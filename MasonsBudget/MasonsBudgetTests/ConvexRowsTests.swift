@@ -167,6 +167,210 @@ final class ConvexRowsTests: XCTestCase {
         XCTAssertEqual(sorted.map(\.todoId), ["todo-10", "todo-2"])
     }
 
+    // MARK: - Paged reader contract (SB2-O4 / SB2-N5 / SB2-O8 / CT2-N6)
+
+    func testOverCapLedgerFixtureAssemblesEveryOwnerThroughThePagedReader() async throws {
+        let bundle = Bundle(for: ConvexRowsTests.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: "over-cap-ledger", withExtension: "json")
+                ?? bundle.url(forResource: "over-cap-ledger", withExtension: "json", subdirectory: "fixtures")
+        )
+        let fixture = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        func rows(_ key: String) throws -> [[String: Any]] { try XCTUnwrap(fixture[key] as? [[String: Any]], key) }
+        func int(_ row: [String: Any], _ key: String) -> Int64 { Int64(row[key] as? String ?? "") ?? 0 }
+        func month(_ row: [String: Any]) -> String { String((row["date"] as? String ?? "").prefix(7)) }
+        func wire(_ value: Int64) -> [String: String] { ConvexTaggedInt64Encoder.encode(value) }
+
+        let transactionRows = try rows("transactions")
+        let transactions = transactionRows.map { row -> [String: Any] in
+            ["txId": row["txId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
+             "merchant": "Synthetic", "amountCents": wire(int(row, "amountCents")),
+             "category": row["category"] ?? "Other", "updatedAtMs": 1]
+        }
+        let buys = try rows("btcBuys").map { row -> [String: Any] in
+            ["buyId": row["buyId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
+             "source": "Synthetic", "sats": wire(int(row, "sats")),
+             "priceUsdCents": wire(6_000_000), "usdCents": wire(1)]
+        }
+        let billPayRows = try rows("btcBillPays")
+        let billPays = billPayRows.map { row -> [String: Any] in
+            ["billPayId": row["billPayId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
+             "merchant": "Synthetic", "category": "Bills", "amountUsdCents": wire(int(row, "amountUsdCents")),
+             "btcSpentSats": wire(1), "btcPriceCents": wire(6_000_000), "budgetEffect": "budget_category"]
+        }
+        let transfers = try rows("btcTransfers").map { row -> [String: Any] in
+            ["transferId": row["transferId"] ?? "", "owner": row["owner"] ?? "", "date": row["date"] ?? "", "month": month(row),
+             "fromAccountKey": "cold", "toAccountKey": "hot", "sats": wire(int(row, "sats"))]
+        }
+        let log = PagedRequestLog()
+        let client = pagedFixtureClient([
+            "tables:listTransactionsPage": transactions,
+            "tables:listBtcBuysPage": buys,
+            "tables:listBtcBillPaysPage": billPays,
+            "tables:listBtcTransfersPage": transfers,
+        ], log: log)
+
+        // One owner through the pager itself: 1,400 Victor rows in six pages.
+        let pager = ConvexPagedRowReader(client: client)
+        let victorOnly = try await pager.read(
+            .transactions(viewer: .victor, owner: .victor, cursor: nil, pageSize: pager.pageSize),
+            as: ConvexTransactionRow.self,
+        )
+        XCTAssertEqual(victorOnly.count, 1_400)
+        XCTAssertEqual(log.count, 6)
+
+        let reader = ConvexRowReader(client: client)
+        let merged = try await reader.transactions(viewer: .victor)
+        XCTAssertEqual(merged.count, transactionRows.count)
+        XCTAssertEqual(Set(merged.map(\.id)), Set(transactionRows.compactMap { $0["txId"] as? String }))
+        let expectedCents = transactionRows.reduce(Int64(0)) { $0 + int($1, "amountCents") }
+        XCTAssertEqual(merged.reduce(Decimal(0)) { $0 + $1.amount }, Decimal(expectedCents) / 100)
+        XCTAssertTrue(isDateIDDescending(merged.map { ($0.date, $0.id) }))
+
+        let child = try await reader.transactions(viewer: .mason)
+        XCTAssertEqual(child.count, 700)
+        XCTAssertTrue(child.allSatisfy { $0.owner == .mason })
+
+        // Multi-owner merges are re-sorted, not left in per-owner blocks.
+        let buyRows = try await reader.btcBuyRows(viewer: .victor, scope: .visible)
+        XCTAssertEqual(buyRows.count, 2_010)
+        XCTAssertEqual(Set(buyRows.map(\.owner)), [.victor, .mason])
+        XCTAssertTrue(isDateIDDescending(buyRows.map { ($0.date, $0.buyId) }))
+
+        let transferRows = try await reader.btcTransferRows(viewer: .victor, scope: .visible)
+        XCTAssertEqual(transferRows.count, 2_001)
+        XCTAssertTrue(isDateIDDescending(transferRows.map { ($0.date, $0.transferId) }))
+
+        let ledger = try await reader.canonicalBTCBillPayLedger(viewer: .victor, scope: .netWorth)
+        XCTAssertEqual(ledger.value?.count, 2_005)
+        XCTAssertEqual(ledger.value?.totalUSDCents, billPayRows.reduce(Int64(0)) { $0 + int($1, "amountUsdCents") })
+    }
+
+    func testPagedReaderRejectsAContinuationThatContradictsIsDone() async throws {
+        let reader = ConvexPagedRowReader(client: ConvexClient(deploymentURL: URL(string: "https://paged.invalid")!))
+        let contradictions: [(cursor: String?, isDone: Bool)] = [("more", true), (nil, false)]
+        for (cursor, isDone) in contradictions {
+            do {
+                _ = try await reader.collect(makePage: { _ in
+                    ConvexPagedRows(contractVersion: 1, owner: .victor,
+                                    rows: [SyntheticPagedRow(id: "a", amount: 1)],
+                                    nextCursor: cursor, isDone: isDone, domainRevision: 1)
+                }, as: SyntheticPagedRow.self)
+                XCTFail("nextCursor \(cursor ?? "null") with isDone \(isDone) must fail closed")
+            } catch let error as ConvexRowDecodeError {
+                XCTAssertEqual(error, .malformedPagedResponse)
+            }
+        }
+    }
+
+    func testTodoPartitionsShareOneRevisionFenceAndHonorTheReaderPageSize() async throws {
+        let todos: [[String: Any]] = (0 ..< 5).map {
+            ["todoId": "open-\($0)", "owner": "victor", "title": "Open", "done": false, "flagged": false, "updatedAtMs": Double($0 + 1)]
+        } + (0 ..< 3).map {
+            ["todoId": "done-\($0)", "owner": "victor", "title": "Done", "done": true, "flagged": false, "updatedAtMs": Double($0 + 10)]
+        }
+        // Attempt one: a completion toggle lands between the partitions, so
+        // the done partition reports a newer revision than the open pages.
+        let log = PagedRequestLog()
+        let client = pagedFixtureClient(["tables:listTodosPage": todos], log: log) { call, args in
+            (args["done"] as? Bool == true || call > 3) ? 2 : 1
+        }
+        let rows = try await ConvexPagedRowReader(client: client, pageSize: 2).readTodoPartitions(viewer: .victor)
+        XCTAssertEqual(Set(rows.map(\.todoId)), Set(todos.compactMap { $0["todoId"] as? String }))
+        XCTAssertEqual(rows.count, 8)
+        // 3 open pages + 1 rejected done page, then 3 open + 2 done pages.
+        XCTAssertEqual(log.count, 9)
+        XCTAssertTrue(log.all.allSatisfy { $0["pageSize"] as? Int == 2 })
+
+        // A fence that never agrees across the partitions fails closed.
+        let split = pagedFixtureClient(["tables:listTodosPage": todos]) { _, args in
+            args["done"] as? Bool == true ? 2 : 1
+        }
+        do {
+            _ = try await ConvexPagedRowReader(client: split, pageSize: 2).readTodoPartitions(viewer: .victor)
+            XCTFail("mixed-generation todo partitions must not assemble")
+        } catch let error as ConvexRowDecodeError {
+            XCTAssertEqual(error, .pagedRevisionChanged)
+        }
+    }
+
+    func testBillPayPagesRejectARowOutsideTheViewerScope() async throws {
+        // Victor's page smuggles a child's row; the page owner is not proof.
+        let rows: [[String: Any]] = ["adult", "smuggled"].map { id in
+            ["pageOwner": "victor", "billPayId": id, "owner": id == "adult" ? "victor" : "mason",
+             "date": "2026-09-01", "month": "2026-09", "merchant": "Power", "category": "Utilities",
+             "amountUsdCents": 1_000, "btcSpentSats": 1_000, "btcPriceCents": 6_000_000,
+             "budgetEffect": "budget_category"]
+        }
+        let reader = ConvexRowReader(client: pagedFixtureClient(["tables:listBtcBillPaysPage": rows]))
+        do {
+            _ = try await reader.canonicalBTCBillPayLedger(viewer: .victor, scope: .netWorth)
+            XCTFail("a child row on an adult page must not reach the net-worth ledger")
+        } catch {
+            XCTAssertEqual(error as? ConvexRowDecodeError, .ownerOutOfScope)
+        }
+        do {
+            _ = try await reader.btcBillPays(viewer: .victor, scope: .netWorth)
+            XCTFail("a child row on an adult page must not reach the sync DTOs")
+        } catch {
+            XCTAssertEqual(error as? ConvexRowDecodeError, .ownerOutOfScope)
+        }
+    }
+
+    /// Keys are (date, id) pairs; the reader's order is newest date first,
+    /// then the larger natural ID first.
+    private func isDateIDDescending(_ keys: [(String, String)]) -> Bool {
+        zip(keys, keys.dropFirst()).allSatisfy { lhs, rhs in
+            let dates = ConvexRowReader.naturalCompare(lhs.0, rhs.0)
+            return dates > 0 || (dates == 0 && ConvexRowReader.naturalCompare(lhs.1, rhs.1) > 0)
+        }
+    }
+
+    /// Serves fixture rows as contract-shaped cursor pages, one owner (and,
+    /// for todos, one `done` partition) at a time. `pageOwner` overrides the
+    /// owner a row is served under so a test can smuggle an out-of-scope row.
+    private func pagedFixtureClient(
+        _ rowsByPath: [String: [[String: Any]]],
+        log: PagedRequestLog? = nil,
+        domainRevision: @escaping @Sendable (_ call: Int, _ args: [String: Any]) -> Double = { _, _ in 1 },
+    ) -> ConvexClient {
+        let calls = LockedInt()
+        return ConvexClient(
+            deploymentURL: URL(string: "https://paged-fixture.invalid")!,
+            requestExecutor: { request in
+                let body = try XCTUnwrap(request.httpBody)
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let path = try XCTUnwrap(object["path"] as? String)
+                let args = try XCTUnwrap(object["args"] as? [String: Any])
+                log?.append(args)
+                let call = calls.increment()
+                let owner = try XCTUnwrap(args["owner"] as? String)
+                let pageSize = try XCTUnwrap(args["pageSize"] as? Int)
+                let offset = (args["cursor"] as? String).flatMap(Int.init) ?? 0
+                var ownerRows = (rowsByPath[path] ?? []).filter {
+                    ($0["pageOwner"] as? String ?? $0["owner"] as? String) == owner
+                }
+                if let done = args["done"] as? Bool {
+                    ownerRows = ownerRows.filter { $0["done"] as? Bool == done }
+                }
+                let end = min(offset + pageSize, ownerRows.count)
+                let value: [String: Any] = [
+                    "contractVersion": 1,
+                    "owner": owner,
+                    "rows": Array(ownerRows[offset ..< end]),
+                    "nextCursor": end < ownerRows.count ? String(end) : NSNull(),
+                    "isDone": end >= ownerRows.count,
+                    "domainRevision": domainRevision(call, args),
+                ]
+                let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
+                let response = try XCTUnwrap(HTTPURLResponse(
+                    url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil,
+                ))
+                return (data, response)
+            },
+        )
+    }
+
     private func loadSharedFixture<Fixture: Decodable>(_ name: String) throws -> Fixture {
         let bundle = Bundle(for: ConvexRowsTests.self)
         let url = bundle.url(forResource: name, withExtension: "json")
@@ -968,6 +1172,25 @@ final class ConvexRowsTests: XCTestCase {
 private struct SyntheticPagedRow: Decodable {
     let id: String
     let amount: Int64
+}
+
+private final class PagedRequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [[String: Any]] = []
+
+    func append(_ args: [String: Any]) {
+        lock.lock()
+        entries.append(args)
+        lock.unlock()
+    }
+
+    var all: [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+
+    var count: Int { all.count }
 }
 
 private final class LockedInt: @unchecked Sendable {

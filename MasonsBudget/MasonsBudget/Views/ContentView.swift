@@ -665,12 +665,17 @@ struct ContentView: View {
                 }
                 HStack {
                     if lastReadError.localizedCaseInsensitiveContains("OFF_TAILNET") {
-                        Button("Open Tailscale") {
-                            #if os(iOS)
-                                UIApplication.shared.open(URL(string: "tailscale://")!)
-                            #endif
-                        }
-                        .frame(minHeight: 44)
+                        // Offer the shortcut only where it can work: iOS with
+                        // the Tailscale app installed (scheme allow-listed in
+                        // the iOS Info.plist).
+                        #if os(iOS)
+                            if UIApplication.shared.canOpenURL(Self.tailscaleURL) {
+                                Button("Open Tailscale") {
+                                    UIApplication.shared.open(Self.tailscaleURL)
+                                }
+                                .frame(minHeight: 44)
+                            }
+                        #endif
                     } else if !lastReadError.localizedCaseInsensitiveContains("OFFLINE") {
                         Button("Open Sync Setup") { showSyncSetup = true }
                         .frame(minHeight: 44)
@@ -768,6 +773,10 @@ struct ContentView: View {
         retryingRead = false
     }
 
+    #if os(iOS)
+        private static let tailscaleURL = URL(string: "tailscale://")!
+    #endif
+
     static func readSyncMessage(
         hasReadToken: Bool,
         hasBoundDevice: Bool = false,
@@ -784,7 +793,10 @@ struct ContentView: View {
             return "The read access token is invalid. Re-enter it in Sync Setup."
         }
         if lastError.localizedCaseInsensitiveContains("OFF_TAILNET") {
-            return "Connect Tailscale to sync — viewing last saved snapshot\(savedTime)."
+            // With no successful read there is no saved snapshot to view.
+            return lastReadSuccess == 0
+                ? "Connect Tailscale to load your household data."
+                : "Connect Tailscale to sync — viewing last saved snapshot\(savedTime)."
         }
         if lastError.localizedCaseInsensitiveContains("OFFLINE") {
             return "You're offline — viewing last saved snapshot\(savedTime)."

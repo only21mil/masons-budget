@@ -63,9 +63,13 @@ That sequence is complete; it remains useful only for rollback and rotation.
 
 ## Auth posture and rollout
 
-The permissive hatches are absent from the deployed functions and must remain
-absent. A configured read token is meaningful only when tokenless reads are
-rejected by the deployed function validators.
+The function code still honors `ALLOW_TOKENLESS_READ` and
+`ALLOW_TOKENLESS_SYNC`; neither env var is set on the production deployment, and
+neither may be set. Check posture with `npx convex env list` or the preflight,
+not by reading the function code.
+
+Precedence warning: a set hatch outranks the token, so while either env var is
+set, a configured `CONVEX_READ_TOKEN` or `CONVEX_SYNC_TOKEN` proves nothing.
 
 The Linux desktop app must be updated to the Wave 0 build before Gate 0A is
 deployed. Gate 0A adds `updatedAtMs` to `*FromDevice` upsert results, and the
@@ -77,7 +81,7 @@ desktop client must understand that response shape before the gate is enabled.
 
 Every production config change is approval-gated. If an enforcing deployment
 locks out a legitimate reader, rollback is a function redeploy that restores
-the last known-good behavior. The permissive hatches remain absent. Run the
+the last known-good behavior. Both hatch env vars stay unset on the deployment. Run the
 preflight verification before treating the rollback as complete.
 
 ```bash
@@ -87,7 +91,8 @@ CONVEX_SELF_HOSTED_URL="https://victors-macbook-pro.tail69757d.ts.net" node scri
 ```
 The redeploy does not change environment credentials or reopen tokenless reads.
 After it completes, run the preflight, then run the read-auth verification with
-the approved known-good token and confirm both hatches are absent.
+the approved known-good token and confirm both hatch env vars are absent from
+the deployment environment.
 
 ---
 

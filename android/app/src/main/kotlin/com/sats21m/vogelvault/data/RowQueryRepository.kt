@@ -14,25 +14,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.math.BigInteger
-
-/** Public table counts used to verify a complete backfill. */
-data class RowCounts(
-    val transactions: Long,
-    val todos: Long,
-    val btcBuys: Long,
-    val btcBillPays: Long,
-    val btcAccounts: Long,
-    val income: Long,
-    val balanceDocuments: Long,
-    val budgetDocuments: Long,
-    val btcBalanceDocuments: Long,
-    val financeDocuments: Long,
-)
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** One server page, fenced to the owner-domain revision read in that query. */
 data class PagedRows<T>(
@@ -119,14 +106,37 @@ interface RowQueryRepository {
         viewer: FamilyMember,
         scope: RowVisibilityScope,
     ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>>
-
-    suspend fun rowCounts(): ConvexResult<RowCounts>
 }
 
-internal interface RevisionScopeController {
-    fun beginRevisionScope(viewer: FamilyMember)
-    fun endRevisionScope(viewer: FamilyMember)
-    fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions?
+/**
+ * One load's owner-revision probe, carried in the coroutine context.
+ *
+ * [RowReadModelLoader.load] installs a fresh scope with `withContext`, so every
+ * projection in that load shares one probe while overlapping loads (another
+ * profile, a refresh, a retry) each keep their own. Nothing is stored on the
+ * process-wide repository, so one load can never clear or overwrite another's
+ * revisions.
+ */
+internal class OwnerRevisionScope(
+    val viewer: FamilyMember,
+) : AbstractCoroutineContextElement(OwnerRevisionScope) {
+    companion object Key : CoroutineContext.Key<OwnerRevisionScope>
+
+    private val mutex = Mutex()
+
+    @Volatile
+    private var cached: ConvexResult<OwnerRevisions>? = null
+
+    /** The first probe result for this load; concurrent callers wait for it. */
+    suspend fun getOrFetch(
+        fetch: suspend () -> ConvexResult<OwnerRevisions>,
+    ): ConvexResult<OwnerRevisions> = mutex.withLock {
+        cached ?: fetch().also { cached = it }
+    }
+
+    /** The revisions this load read, when its probe succeeded. */
+    val snapshot: OwnerRevisions?
+        get() = cached?.valueOrNull()
 }
 
 object DisabledRowQueryRepository : RowQueryRepository {
@@ -186,34 +196,17 @@ object DisabledRowQueryRepository : RowQueryRepository {
         viewer: FamilyMember,
         scope: RowVisibilityScope,
     ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> = ConvexResult.Disabled
-
-    override suspend fun rowCounts(): ConvexResult<RowCounts> = ConvexResult.Disabled
 }
 
 internal class ConvexRowQueryRepository(
     private val client: ConvexQueryClient,
-) : RowQueryRepository, RevisionScopeController {
-    private val revisionMutex = Mutex()
-    private var scopedRevision: Pair<FamilyMember, ConvexResult<OwnerRevisions>>? = null
-
-    override fun beginRevisionScope(viewer: FamilyMember) {
-        scopedRevision = viewer to ConvexResult.Disabled
+) : RowQueryRepository {
+    /** Shares the current load's probe when one is in scope; otherwise probes directly. */
+    private suspend fun ownerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> {
+        val scope = currentCoroutineContext()[OwnerRevisionScope]?.takeIf { it.viewer == viewer }
+            ?: return probeOwnerRevisions(viewer)
+        return scope.getOrFetch { probeOwnerRevisions(viewer) }
     }
-
-    override fun endRevisionScope(viewer: FamilyMember) {
-        if (scopedRevision?.first == viewer) scopedRevision = null
-    }
-
-    override fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions? =
-        scopedRevision?.takeIf { it.first == viewer }?.second?.valueOrNull()
-
-    private suspend fun ownerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
-        revisionMutex.withLock {
-            scopedRevision?.takeIf { it.first == viewer && it.second !is ConvexResult.Disabled }?.second
-                ?: client.query(ConvexQuery.GetOwnerRevisions(viewer)).decodeOwnerRevisions().also {
-                    if (scopedRevision?.first == viewer) scopedRevision = viewer to it
-                }
-        }
 
     override suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
         client.query(ConvexQuery.GetOwnerRevisions(viewer)).decodeOwnerRevisions()
@@ -249,39 +242,44 @@ internal class ConvexRowQueryRepository(
                 comparator = todoComparator(),
             )
         }
-        return coroutineScope {
-            val revisions = ownerRevisions(viewer)
-            if (revisions !is ConvexResult.Ok) return@coroutineScope revisions.asFailure()
-            if (revisions.value.owners.none { it.owner == viewer }) {
-                return@coroutineScope ConvexResult.Ok(RowSnapshot(emptyList(), complete = true))
-            }
-            val fence = PagedRowsRevisionFence()
-            suspend fun page(doneValue: Boolean) = PagedRowAssembler.collect(
-                owners = listOf(viewer),
-                comparator = todoComparator(),
-                revisionFence = fence,
-                fetch = { owner, cursor ->
-                    when (val result = client.query(ConvexPagedQuery.Todos(viewer, owner, doneValue, cursor, PAGE_SIZE))
-                        .decodePagedRows(PublicTodoDto::decode, PublicTodoDto::toDomain)) {
-                        is ConvexResult.Ok -> result.value
-                        else -> throw PagedRowsFetchException(result)
-                    }
-                },
-            )
-            val open = async { page(false) }.await()
-            val closed = async { page(true) }.await()
-            val openRows = open.getOrElse { error ->
-                (error as? PagedRowsFetchException)?.result?.let { return@coroutineScope it.asFailure() }
-                return@coroutineScope ConvexResult.Failed(ConvexFailure.ServerRejected(code = error.message ?: "MALFORMED_PAYLOAD"))
-            }
-            val closedRows = closed.getOrElse { error ->
-                (error as? PagedRowsFetchException)?.result?.let { return@coroutineScope it.asFailure() }
-                return@coroutineScope ConvexResult.Failed(ConvexFailure.ServerRejected(code = error.message ?: "MALFORMED_PAYLOAD"))
-            }
-            val rows = (openRows + closedRows)
-                .sortedWith(todoComparator())
-            ConvexResult.Ok(RowSnapshot(limit?.let(rows::take) ?: rows, complete = true))
+        val revisions = ownerRevisions(viewer)
+        if (revisions !is ConvexResult.Ok) return revisions.asFailure()
+        if (revisions.value.owners.none { it.owner == viewer }) {
+            return ConvexResult.Ok(RowSnapshot(emptyList(), complete = true))
         }
+        // Open and done todos are two paged partitions of one owner domain, so
+        // both must come from one revision. Each attempt uses a fresh fence and
+        // restarts BOTH partitions from their first page: a write between the
+        // two partitions must never be merged as a mixed-revision ledger.
+        attempts@ for (attempt in 1..REVISION_ATTEMPTS) {
+            val fence = PagedRowsRevisionFence()
+            val rows = mutableListOf<TodoItem>()
+            for (doneValue in listOf(false, true)) {
+                val partition = PagedRowAssembler.collect(
+                    owners = listOf(viewer),
+                    comparator = todoComparator(),
+                    attempts = 1,
+                    pageCeiling = MAX_PAGES,
+                    revisionFence = fence,
+                    fetch = { owner, cursor ->
+                        fetchPage(
+                            ConvexPagedQuery.Todos(viewer, owner, doneValue, cursor, PAGE_SIZE),
+                            PublicTodoDto::decode,
+                            PublicTodoDto::toDomain,
+                        )
+                    },
+                )
+                val failure = partition.exceptionOrNull()
+                when {
+                    failure == null -> rows += partition.getOrThrow()
+                    failure.isRevisionChange() -> continue@attempts
+                    else -> return pagedFailure(failure)
+                }
+            }
+            val sorted = rows.sortedWith(todoComparator())
+            return ConvexResult.Ok(RowSnapshot(limit?.let(sorted::take) ?: sorted, complete = true))
+        }
+        return pagedFailure(IllegalStateException(PagedRowsFailure.REVISION_CHANGED.name))
     }
 
     override suspend fun listIncome(
@@ -365,9 +363,6 @@ internal class ConvexRowQueryRepository(
             map = { it },
         )
 
-    override suspend fun rowCounts(): ConvexResult<RowCounts> =
-        ConvexResult.Failed(ConvexFailure.ServerRejected(code = "ROW_COUNTS_REMOVED"))
-
     private suspend fun <Dto, Result> pageRows(
         viewer: FamilyMember,
         owners: List<FamilyMember>,
@@ -385,28 +380,45 @@ internal class ConvexRowQueryRepository(
         val assembled = PagedRowAssembler.collect(
             owners = selectedOwners,
             comparator = comparator,
+            attempts = REVISION_ATTEMPTS,
             pageCeiling = MAX_PAGES,
-            fetch = { owner, cursor ->
-                when (val pageResult = client.query(query(owner, cursor, PAGE_SIZE)).decodePagedRows(decode, map)) {
-                    is ConvexResult.Ok -> pageResult.value
-                    else -> throw PagedRowsFetchException(pageResult)
-                }
-            },
+            fetch = { owner, cursor -> fetchPage(query(owner, cursor, PAGE_SIZE), decode, map) },
         )
-        val rows = assembled.getOrElse { error ->
-            (error as? PagedRowsFetchException)?.result?.let { return it.asFailure() }
-            val code = when (error.message) {
-                PagedRowsFailure.REVISION_CHANGED.name -> "REVISION_RESTART_EXHAUSTED"
-                PagedRowsFailure.PAGE_CEILING.name,
-                PagedRowsFailure.MALFORMED_PAYLOAD.name,
-                -> "MALFORMED_PAYLOAD"
-                else -> "MALFORMED_PAYLOAD"
-            }
-            return ConvexResult.Failed(ConvexFailure.ServerRejected(code = code))
-        }
+        val rows = assembled.getOrElse { error -> return pagedFailure(error) }
         val filtered = month?.let { m -> rows.filter { rowMonth(it) == m } } ?: rows
         val bounded = limit?.let { filtered.take(it) } ?: filtered
         return ConvexResult.Ok(RowSnapshot(bounded, complete = true))
+    }
+
+    /** One decoded page, or the request's own failure carried to the assembler. */
+    private suspend fun <Dto, Result> fetchPage(
+        query: ConvexPagedQuery,
+        decode: (JsonElement) -> Dto?,
+        map: (Dto) -> Result,
+    ): PagedRows<Result> =
+        when (val page = client.query(query).decodePagedRows(decode, map)) {
+            is ConvexResult.Ok -> page.value
+            else -> throw PagedRowsFetchException(page)
+        }
+}
+
+private fun Throwable.isRevisionChange(): Boolean =
+    this !is PagedRowsFetchException && message == PagedRowsFailure.REVISION_CHANGED.name
+
+/**
+ * Maps an assembly failure to the closed failure taxonomy.
+ *
+ * A request failure keeps its own diagnosis. A page-ceiling overflow or a
+ * malformed page is a contract mismatch with this client ("update the app"),
+ * so it surfaces as [ConvexFailure.MalformedResponse] rather than a server
+ * rejection. Only exhausted revision restarts remain a server-side condition.
+ */
+private fun <T> pagedFailure(error: Throwable): ConvexResult<T> {
+    if (error is PagedRowsFetchException) return error.result.asFailure()
+    return if (error.message == PagedRowsFailure.REVISION_CHANGED.name) {
+        ConvexResult.Failed(ConvexFailure.ServerRejected(code = "REVISION_RESTART_EXHAUSTED"))
+    } else {
+        ConvexResult.Failed(ConvexFailure.MalformedResponse)
     }
 }
 
@@ -429,6 +441,7 @@ private fun <Dto, Result> ConvexResult<ConvexValue>.decodeRows(
 
 private const val PAGE_SIZE = 250
 private const val MAX_PAGES = 200
+private const val REVISION_ATTEMPTS = 3
 private val MONTH = Regex("\\d{4}-(0[1-9]|1[0-2])")
 private val NATURAL_PART = Regex("\\d+|\\D+")
 

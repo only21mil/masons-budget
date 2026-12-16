@@ -110,7 +110,7 @@ async function seedLedger(instance: T, activated: boolean) {
     ] as const) {
       await ctx.db.insert("budgetDocuments", {
         sourceFile, owner, month: "2026-08", coinbaseOneBalanceCents: 0n,
-        categories, mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 10,
+        categories: [...categories], mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 10,
       });
     }
     for (const account of accounts) {

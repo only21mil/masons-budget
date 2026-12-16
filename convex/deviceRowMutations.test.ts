@@ -17,6 +17,7 @@ type UpsertResult = {
   ok: true;
   entityId: string;
   outcome: "inserted" | "updated";
+  updatedAtMs: number;
 };
 type DeleteResult = { ok: true; entityId: string; removed: boolean };
 const CURRENT_MONTH = new Date().toISOString().slice(0, 7);
@@ -3069,5 +3070,86 @@ describe("money magnitude caps", () => {
     expect(
       budget!.categories.find((category) => category.name === "Parity"),
     ).toBeUndefined();
+  });
+});
+
+describe("bill-pay category casing retries", () => {
+  it("keeps an exact retry with non-canonical category casing a no-op on device and admin paths", async () => {
+    await seedBudgets();
+    await seedBtcLedger("victor");
+    const device = await fullDevice("bill-pay-casing-device");
+    const billPay = {
+      id: "bill-pay-casing",
+      owner: "victor" as const,
+      date: "2026-07-30",
+      merchant: "Utility",
+      category: "  food ",
+      budgetEffect: "budget_category" as const,
+      platform: "river_bitcoin_bill_pay",
+      amountUsdCents: 100n,
+      btcSpentSats: 1_250n,
+      btcPriceCents: 10_000_000n,
+      feeUsdCents: 25n,
+    };
+    const request = {
+      ...authArgs(device),
+      owner: "victor",
+      sourceFile: "bitcoin-bill-pays",
+      billPay,
+    };
+    const created = await t.mutation(api.upsertBtcBillPay, request);
+    expect(created).toMatchObject({ outcome: "inserted" });
+    const state = async () =>
+      t.run(async (ctx) => ({
+        row: await ctx.db
+          .query("btcBillPays")
+          .withIndex("by_source_bill_pay_id", (q) =>
+            q.eq("sourceFile", "bitcoin-bill-pays").eq("billPayId", billPay.id),
+          )
+          .unique(),
+        accounts: await ctx.db.query("btcAccounts").collect(),
+        revision: await ctx.db
+          .query("ownerRevisionState")
+          .withIndex("by_owner", (q) => q.eq("owner", "victor"))
+          .unique(),
+      }));
+    const before = await state();
+    expect(before.row!.category).toBe("Food");
+
+    // Device retry without a revision, sent with the original casing.
+    await expect(t.mutation(api.upsertBtcBillPay, request)).resolves.toMatchObject({
+      outcome: "updated",
+      updatedAtMs: before.row!.updatedAtMs,
+    });
+    // Device retry with yet another casing and the read revision.
+    await expect(
+      t.mutation(api.upsertBtcBillPay, {
+        ...request,
+        baseUpdatedAtMs: before.row!.updatedAtMs,
+        billPay: { ...billPay, category: "FOOD" },
+      }),
+    ).resolves.toMatchObject({ outcome: "updated", updatedAtMs: before.row!.updatedAtMs });
+    // The same retry through the administrative sync-token path.
+    const adminUpsertBtcBillPay =
+      "tables:upsertBtcBillPay" as unknown as Parameters<typeof t.mutation>[0];
+    await expect(
+      t.mutation(adminUpsertBtcBillPay, {
+        billPay: { ...billPay, category: "fOoD" },
+        sourceFile: "bitcoin-bill-pays",
+        token: syncToken,
+      } as never),
+    ).resolves.toMatchObject({ outcome: "updated" });
+    expect(await state()).toEqual(before);
+
+    // A real category change still needs the revision fence.
+    await expectDeviceError(
+      t.mutation(api.upsertBtcBillPay, {
+        ...request,
+        billPay: { ...billPay, category: "Fun" },
+      }),
+      "REVISION_REQUIRED",
+      billPay.id,
+    );
+    expect(await state()).toEqual(before);
   });
 });

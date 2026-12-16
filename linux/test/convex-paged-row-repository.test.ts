@@ -89,6 +89,45 @@ function repositoryForPages(
 }
 
 describe("Linux paged row transport", () => {
+  it("never sends month on paged transaction or income queries and filters the month on the client", async () => {
+    const pagedTransactions = repositoryForPages((args) => args.owner !== "victor" ? [] : [
+      transaction("victor", 0),
+      { ...transaction("victor", 1), txId: "syn-month-other", date: "2025-02-03", month: "2025-02" },
+    ])
+    const transactions = await pagedTransactions.repository.query({ kind: "transactions", month: "2025-02" }, "victor")
+    expect(transactions.status).toBe("ok")
+    if (transactions.status !== "ok" || transactions.kind !== "transactions") throw new Error("transactions failed")
+    expect(transactions.rows.map((row) => row.txId)).toEqual(["syn-month-other"])
+    expect(pagedTransactions.calls.length).toBeGreaterThan(0)
+    for (const call of pagedTransactions.calls) {
+      expect(call.path).toBe("tables:listTransactionsPage")
+      expect(Object.keys(pageArgs(call)).sort()).toEqual(["cursor", "owner", "pageSize", "token", "viewer"])
+    }
+
+    const incomeRow = (id: string, date: string): Record<string, unknown> => ({
+      incomeId: id,
+      owner: "victor",
+      date,
+      month: date.slice(0, 7),
+      amountCents: int64(1_000n),
+      source: "payroll",
+      updatedAtMs: 1,
+    })
+    const pagedIncome = repositoryForPages((args) => args.owner !== "victor" ? [] : [
+      incomeRow("income-jan", "2026-01-05"),
+      incomeRow("income-feb", "2026-02-05"),
+    ])
+    const income = await pagedIncome.repository.query({ kind: "income", month: "2026-01" }, "victor")
+    expect(income.status).toBe("ok")
+    if (income.status !== "ok" || income.kind !== "income") throw new Error("income failed")
+    expect(income.rows.map((row) => row.incomeId)).toEqual(["income-jan"])
+    expect(pagedIncome.calls.length).toBeGreaterThan(0)
+    for (const call of pagedIncome.calls) {
+      expect(call.path).toBe("tables:listIncomePage")
+      expect(Object.keys(pageArgs(call)).sort()).toEqual(["cursor", "owner", "pageSize", "token", "viewer"])
+    }
+  })
+
   it("assembles 2,150 transactions and both 1,005-row todo partitions", async () => {
     const transactionRows = new Map<string, readonly Record<string, unknown>[]>([
       ["victor", Array.from({ length: 1_400 }, (_, index) => transaction("victor", index))],

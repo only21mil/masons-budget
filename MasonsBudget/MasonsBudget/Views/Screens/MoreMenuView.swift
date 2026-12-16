@@ -153,10 +153,11 @@ struct SyncSetupView: View {
                     deviceID = AppWritebackConfig.deviceID
                     deviceTokenEntry = ""
                     hasDeviceToken = AppWritebackConfig.hasDeviceToken
+                    // The scrub may have removed the shared read token; keep
+                    // the Remove button and status line in step with storage.
+                    hasReadToken = ConvexConfig.hasReadToken
                     pairingURL = ""
-                    statusMessage = childScrubbed && ConvexConfig.syncToken.isEmpty
-                        ? "Device pairing saved."
-                        : "Device pairing saved. Admin token still present."
+                    statusMessage = CredentialScrubber.pairingStatusMessage(childScrubbed: childScrubbed)
                     isClaiming = false
                 }
             } catch {

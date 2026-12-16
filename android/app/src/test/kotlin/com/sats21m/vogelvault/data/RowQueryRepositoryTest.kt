@@ -156,6 +156,81 @@ class RowQueryRepositoryTest {
     }
 
     @Test
+    fun `todo partitions restart together when a write lands between them`() = runBlocking {
+        // Revision 1: a and b are open, c is done. A write completing b lands
+        // after the open partition was read, moving the todos domain to 2.
+        var revision = 1.0
+        val server = PagedRowTestServer(respondPage = { request ->
+            if (request.done == true && revision == 1.0) revision = 2.0
+            val ids = when {
+                request.done == true && revision == 1.0 -> listOf("todo-c")
+                request.done == true -> listOf("todo-b", "todo-c")
+                revision == 1.0 -> listOf("todo-a", "todo-b")
+                else -> listOf("todo-a")
+            }
+            PagedRowTestServer.offsetPage(
+                ids.map { todoRow(it, done = request.done == true) },
+                request,
+                revision,
+            )
+        })
+
+        val result = PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR)
+
+        val rows = kotlin.test.assertIs<ConvexResult.Ok<RowSnapshot<com.sats21m.vogelvault.domain.TodoItem>>>(result)
+            .value.rows
+        // Converged at revision 2: b appears once, as done; nothing is mixed.
+        assertEquals(
+            mapOf("todo-a" to false, "todo-b" to true, "todo-c" to true),
+            rows.associate { it.id to it.done },
+        )
+        assertEquals(3, rows.size)
+        // Both partitions restarted from their first page on the retry.
+        assertEquals(listOf(false, true, false, true), server.pageRequests.map { it.done })
+        assertEquals(listOf(null, null, null, null), server.pageRequests.map { it.cursor })
+    }
+
+    @Test
+    fun `todo partitions fail closed after three revision restarts`() = runBlocking {
+        var revision = 0.0
+        val server = PagedRowTestServer(respondPage = { request ->
+            revision += 1.0
+            PagedRowTestServer.offsetPage(listOf(todoRow("todo-a", request.done == true)), request, revision)
+        })
+
+        assertEquals(
+            ConvexResult.Failed(ConvexFailure.ServerRejected(code = "REVISION_RESTART_EXHAUSTED")),
+            PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR),
+        )
+        assertEquals(6, server.pageRequests.size)
+    }
+
+    @Test
+    fun `page ceiling and malformed pages surface as malformed response`() = runBlocking {
+        val endless = PagedRowTestServer(respondPage = { request ->
+            val next = (request.cursor?.toInt() ?: 0) + 1
+            PageReply(emptyList(), next.toString(), false, 1.0)
+        })
+        val overflow = PagedRowTestServer.repository(endless).listTransactions(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), overflow)
+        assertEquals(RowReadFailure.MALFORMED_PAYLOAD, overflow.toRowReadFailure())
+        assertEquals(200, endless.pageRequests.size)
+
+        val todoOverflow = PagedRowTestServer.repository(endless).listTodos(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), todoOverflow)
+
+        val dangling = PagedRowTestServer(respondPage = { PageReply(emptyList(), "dangling", true, 1.0) })
+        val repository = PagedRowTestServer.repository(dangling)
+        for (result in listOf(
+            repository.listTodos(FamilyMember.VICTOR),
+            repository.listBtcBuys(FamilyMember.VICTOR, RowVisibilityScope.VISIBLE),
+        )) {
+            assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), result)
+            assertEquals(RowReadFailure.MALFORMED_PAYLOAD, result.toRowReadFailure())
+        }
+    }
+
+    @Test
     fun `bitcoin queries require and send explicit visibility scope`() {
         val poster = RecordingPoster(rowSuccess("[]"))
         val repository = repositoryWith(poster)
@@ -404,7 +479,7 @@ class RowQueryRepositoryTest {
     }
 
     @Test
-    fun `bill pay money and row counts decode strictly`() {
+    fun `bill pay money decodes strictly`() {
         val billPoster = RecordingPoster(
             rowSuccess(
                 """[{"billPayId":"bp-1","owner":"victor","date":"2026-07-20","month":"2026-07","merchant":"Utility","category":"Bills","amountUsdCents":${convexInt64(12500)},"btcSpentSats":${convexInt64(13000)},"btcPriceCents":${convexInt64(9600000)},"feeUsdCents":${convexInt64(25)},"updatedAtMs":1785000000000.0}]""",
@@ -421,14 +496,6 @@ class RowQueryRepositoryTest {
         assertEquals(12_500L, bill.amountUsdCents)
         assertEquals(13_000L, bill.btcSpentSats)
         assertEquals("visible", sentArgs(billPoster)["scope"]?.jsonPrimitive?.content)
-
-        val countPoster = RecordingPoster(
-            success(
-                """{"transactions":905,"todos":25,"btcBuys":31,"btcBillPays":4,"btcAccounts":7,"income":16,"balanceDocuments":1,"budgetDocuments":2,"btcBalanceDocuments":2,"financeDocuments":1,"futureTable":99}""",
-            ),
-        )
-        val countResult = runBlocking { repositoryWith(countPoster).rowCounts() }
-        assertEquals(ConvexResult.Failed(ConvexFailure.ServerRejected(code = "ROW_COUNTS_REMOVED")), countResult)
     }
 
     @Test
@@ -601,7 +668,6 @@ class RowQueryRepositoryTest {
             ConvexResult.Disabled,
             repository.getBudgetDocument(FamilyMember.VICTOR, BudgetQueryScope.NET_WORTH),
         )
-        assertEquals(ConvexResult.Disabled, repository.rowCounts())
     }
 
     private fun repositoryWith(poster: RecordingPoster): RowQueryRepository =
@@ -629,6 +695,11 @@ class RowQueryRepositoryTest {
 
     private fun transaction(id: String, owner: String, amount: String): String =
         """{"txId":"$id","owner":"$owner","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":$amount,"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}"""
+
+    private fun todoRow(id: String, done: Boolean): kotlinx.serialization.json.JsonObject =
+        Json.parseToJsonElement(
+            """{"todoId":"$id","owner":"victor","title":"Synthetic task","done":$done,"flagged":false,"updatedAtMs":1}""",
+        ).jsonObject
 
     private fun account(key: String, owner: String, custody: String, sats: Long): String =
         """{"key":"$key","owner":"$owner","label":"$key","custody":"$custody","sats":${convexInt64(sats)},"fiatCents":${convexInt64(20)},"asOf":"2026-07-18T12:00:00Z","schemaVersion":${convexInt64(2)},"updatedAtMs":1785000000000.0}"""

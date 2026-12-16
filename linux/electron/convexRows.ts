@@ -1243,9 +1243,6 @@ function pagedArgs(
     pageSize: PAGE_SIZE,
   }
   if (request.kind === "todos") args.done = done
-  if ((request.kind === "transactions" || request.kind === "income") && request.month !== undefined) {
-    args.month = request.month
-  }
   if (request.kind === "btcBuys" || request.kind === "btcBillPays" || request.kind === "btcTransfers" || request.kind === "btcAccounts") {
     args.scope = request.scope
   }

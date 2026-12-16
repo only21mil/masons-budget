@@ -151,6 +151,102 @@ final class AppWritebackConfigTests: XCTestCase {
         XCTAssertTrue(AppWritebackConfig.profileSwitcherIsLocked)
     }
 
+    // MARK: - Child admin-token scrub (SB2-N1 / SB2-O1 / SB2-S1 / CT2-N2)
+
+    func testChildAdminTokenScrubSuccessClearsTheDiagnostic() {
+        for child in [FamilyMember.mason, .maddox] {
+            var token = "admin-token"
+            var removals = 0
+            let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+                profile: child,
+                readToken: { token },
+                removeToken: { removals += 1; token = ""; return true },
+            )
+            XCTAssertTrue(scrubbed, child.rawValue)
+            XCTAssertEqual(removals, 1, child.rawValue)
+            XCTAssertEqual(token, "", child.rawValue)
+            XCTAssertNil(CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed))
+            XCTAssertEqual(CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed), "Device pairing saved.")
+        }
+    }
+
+    func testChildAdminTokenScrubFailureRaisesTheDiagnostic() {
+        let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+            profile: .mason,
+            readToken: { "admin-token" },
+            removeToken: { false },
+        )
+        XCTAssertFalse(scrubbed)
+        XCTAssertEqual(
+            CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed),
+            "Admin token still present — contact Victor",
+        )
+        XCTAssertEqual(
+            CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed),
+            "Device pairing saved. Admin token still present.",
+        )
+    }
+
+    func testAdultAndUnboundDevicesKeepTheAdminTokenWithoutADiagnostic() {
+        // Contract 5 section 5.5: adult phones intentionally retain the token.
+        let profiles: [FamilyMember?] = [.victor, .rachel, nil]
+        for profile in profiles {
+            var removals = 0
+            let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+                profile: profile,
+                readToken: { "admin-token" },
+                removeToken: { removals += 1; return true },
+            )
+            XCTAssertTrue(scrubbed, profile?.rawValue ?? "unbound")
+            XCTAssertEqual(removals, 0, profile?.rawValue ?? "unbound")
+            XCTAssertNil(CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed))
+            XCTAssertEqual(CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed), "Device pairing saved.")
+        }
+    }
+
+    // MARK: - Profile switching follows the device binding
+
+    func testAdultBoundDeviceCanReturnFromAChildProfile() throws {
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "adult-phone",
+            deviceToken: "adult-device-token",
+            profile: .rachel,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        XCTAssertEqual(AppWritebackConfig.boundProfile, .rachel)
+        XCTAssertTrue(AppAuthenticationState.allowsTarget(.rachel, from: .mason, boundProfile: .rachel))
+        XCTAssertTrue(AppAuthenticationState.allowsTarget(.victor, from: .maddox, boundProfile: .rachel))
+
+        var state = AppAuthenticationState(profileRaw: FamilyMember.rachel.rawValue, lockEnabled: true)
+        _ = state.transition(to: .active)
+        let unlock = try XCTUnwrap(state.begin(.unlock))
+        XCTAssertEqual(state.complete(unlock, success: true, at: 100), .unlocked)
+        let toChild = try XCTUnwrap(state.begin(.switchProfile(.mason)))
+        XCTAssertEqual(state.complete(toChild, success: true, at: 101), .switched(.mason))
+        let back = try XCTUnwrap(state.begin(.switchProfile(.rachel)), "an adult-bound device must be able to leave the child profile")
+        XCTAssertEqual(state.complete(back, success: true, at: 102), .switched(.rachel))
+        XCTAssertEqual(state.profileRaw, FamilyMember.rachel.rawValue)
+    }
+
+    func testChildBoundDeviceStaysOnItsOwnProfile() throws {
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "child-phone",
+            deviceToken: "child-device-token",
+            profile: .mason,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        var state = AppAuthenticationState(profileRaw: FamilyMember.mason.rawValue, lockEnabled: true)
+        _ = state.transition(to: .active)
+        let unlock = try XCTUnwrap(state.begin(.unlock))
+        XCTAssertEqual(state.complete(unlock, success: true, at: 100), .unlocked)
+        for target in [FamilyMember.victor, .rachel, .maddox] {
+            XCTAssertFalse(AppAuthenticationState.allowsTarget(target, from: .mason, boundProfile: .mason))
+            XCTAssertNil(state.begin(.switchProfile(target)), target.rawValue)
+        }
+    }
+
     func testBundledPairingStopsAfterNonRetryableFailure() {
         XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.unexpectedResponse))
         XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.remote(.ownerMismatch)))

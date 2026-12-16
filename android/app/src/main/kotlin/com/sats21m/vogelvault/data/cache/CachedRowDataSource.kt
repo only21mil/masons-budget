@@ -9,14 +9,12 @@ import com.sats21m.vogelvault.data.BudgetDocumentSnapshot
 import com.sats21m.vogelvault.data.BudgetQueryScope
 import com.sats21m.vogelvault.data.ConvexConfig
 import com.sats21m.vogelvault.data.ConvexConfigSource
-import com.sats21m.vogelvault.data.RowCounts
 import com.sats21m.vogelvault.data.IncomeRow
 import com.sats21m.vogelvault.data.RowQueryRepository
 import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.RowReadModelLoader
 import com.sats21m.vogelvault.data.RowSnapshot
 import com.sats21m.vogelvault.data.RowVisibilityScope
-import com.sats21m.vogelvault.data.RevisionScopeController
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcTransfer
 import com.sats21m.vogelvault.domain.BtcBuy
@@ -29,10 +27,13 @@ import com.sats21m.vogelvault.domain.Slice
 import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Logger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +50,18 @@ data class LoadedReadModel(
     val unauthorized: Boolean,
     val ownerRevisions: OwnerRevisions? = null,
 )
+
+/**
+ * What the view model reads rows through: one live load per refresh plus a
+ * cached observation that may serve as a stale fallback.
+ */
+interface RowDataSource {
+    suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions>
+
+    fun observe(viewer: FamilyMember): Flow<CachedReadModel>
+
+    suspend fun load(viewer: FamilyMember): LoadedReadModel
+}
 
 private class CacheBatch {
     var transactions: List<TransactionCacheRow>? = null
@@ -73,10 +86,15 @@ private class CacheBatch {
  * and invalidates the matching Room generation on authorization rejection.
  * Room observations are always marked stale because they are only a fallback,
  * never proof that a network read just succeeded.
+ *
+ * A null [dao] means the encrypted cache could not be opened. The source then
+ * stays a live, uncached remote reader: loads run through [RowReadModelLoader]
+ * exactly as before but are never persisted, and [observe] reports the cache as
+ * unavailable instead of leaving every slice in `LOADING`.
  */
 class CachedRowDataSource(
     private val remote: RowQueryRepository,
-    private val dao: VaultCacheDao,
+    private val dao: VaultCacheDao?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val configSource: ConvexConfigSource? = null,
     private val onUnauthorized: (ConvexConfig) -> Boolean = { false },
@@ -84,12 +102,27 @@ class CachedRowDataSource(
     private val credentialEpoch: () -> Long = { 0L },
     private val credentialEpochState: StateFlow<Long>? = null,
     private val ledgerMutex: Mutex = Mutex(),
-) {
-    suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
+) : RowDataSource {
+    /** False when Room could not be opened and reads are served uncached. */
+    val cacheAvailable: Boolean
+        get() = dao != null
+
+    override suspend fun probeOwnerRevisions(viewer: FamilyMember): ConvexResult<OwnerRevisions> =
         remote.probeOwnerRevisions(viewer)
 
+    override fun observe(viewer: FamilyMember): Flow<CachedReadModel> {
+        val dao = dao
+            ?: return flowOf(
+                CachedReadModel(
+                    data = unavailableReadModel(CACHE_UNAVAILABLE),
+                    staleAuthorization = false,
+                ),
+            )
+        return observeRoom(dao, viewer)
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun observe(viewer: FamilyMember): Flow<CachedReadModel> {
+    private fun observeRoom(dao: VaultCacheDao, viewer: FamilyMember): Flow<CachedReadModel> {
         val transactionsKey = CacheQueryKeys.transactions(viewer.key)
         val todosKey = CacheQueryKeys.todos(viewer.key)
         val btcBuysKey = CacheQueryKeys.btcBuys(viewer.key, RowVisibilityScope.VISIBLE.cacheKey)
@@ -124,7 +157,7 @@ class CachedRowDataSource(
             combine(transactions, todos, btcBuys, btcAccounts, generation) { tx, task, buys, accounts, committed ->
             if (committed == null) {
                 return@combine CachedReadModel(
-                    data = unavailableReadModel(),
+                    data = unavailableReadModel(NO_GENERATION),
                     staleAuthorization = false,
                 )
             }
@@ -146,7 +179,7 @@ class CachedRowDataSource(
         }
     }
 
-    suspend fun load(viewer: FamilyMember): LoadedReadModel {
+    override suspend fun load(viewer: FamilyMember): LoadedReadModel {
         val startEpoch = credentialEpoch()
         val first = loadOnce(viewer)
         return if (first.retryWithFallback) {
@@ -161,19 +194,29 @@ class CachedRowDataSource(
     }
 
     private suspend fun commitIfCurrent(viewer: FamilyMember, startEpoch: Long, attempt: LoadAttempt) {
+        val dao = dao ?: return
         if (attempt.loaded.unauthorized || !attempt.loaded.data.isCompleteCacheGeneration() || !attempt.batch.complete()) return
         ledgerMutex.withLock {
             if (credentialEpoch() != startEpoch) return@withLock
-            withContext(Dispatchers.IO) {
-                dao.commitCachedRows(
-                    viewerKey = viewer.key,
-                    credentialEpoch = startEpoch,
-                    committedAtMs = clock(),
-                    transactions = requireNotNull(attempt.batch.transactions),
-                    todos = requireNotNull(attempt.batch.todos),
-                    btcBuys = requireNotNull(attempt.batch.btcBuys),
-                    btcAccounts = requireNotNull(attempt.batch.btcAccounts),
-                )
+            try {
+                withContext(Dispatchers.IO) {
+                    dao.commitCachedRows(
+                        viewerKey = viewer.key,
+                        credentialEpoch = startEpoch,
+                        committedAtMs = clock(),
+                        transactions = requireNotNull(attempt.batch.transactions),
+                        todos = requireNotNull(attempt.batch.todos),
+                        btcBuys = requireNotNull(attempt.batch.btcBuys),
+                        btcAccounts = requireNotNull(attempt.batch.btcAccounts),
+                    )
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                // The live read already succeeded and stays authoritative. A
+                // cache that cannot be written (for example an SQLCipher key
+                // mismatch) only loses the offline fallback, never the read.
+                cacheLog.warning("Ledger cache commit skipped: ${error.javaClass.simpleName}")
             }
         }
     }
@@ -205,8 +248,8 @@ class CachedRowDataSource(
                     }
                 },
             )
-        val loader = RowReadModelLoader(cachingRepository, clock)
-        val data = loader.load(viewer)
+        val revisioned = RowReadModelLoader(cachingRepository, clock).loadWithOwnerRevisions(viewer)
+        val data = revisioned.model
         val currentConfig = configSource?.current()
         val recoveredConcurrently =
             (unauthorized.get() || readTokenInvalid.get()) &&
@@ -214,7 +257,7 @@ class CachedRowDataSource(
                 currentConfig?.allowsRemoteRead == true &&
                 !currentConfig.hasSameReadConfigurationAs(requestConfig)
         return LoadAttempt(
-            loaded = LoadedReadModel(data, unauthorized.get(), loader.lastOwnerRevisions),
+            loaded = LoadedReadModel(data, unauthorized.get(), revisioned.ownerRevisions),
             retryWithFallback = retryWithFallback.get() || recoveredConcurrently,
             batch = batch,
         )
@@ -230,9 +273,14 @@ private fun ReadModel.isCompleteCacheGeneration(): Boolean =
         transactions, btcAccounts, btcBuys, todos,
     ).all { it.status == Freshness.LIVE || it.status == Freshness.EMPTY }
 
-private fun unavailableReadModel(): ReadModel {
+private const val NO_GENERATION = "unavailable"
+private const val CACHE_UNAVAILABLE = "cache unavailable"
+
+private val cacheLog: Logger = Logger.getLogger(CachedRowDataSource::class.java.name)
+
+private fun unavailableReadModel(reason: String): ReadModel {
     fun <T> unavailable(value: T, source: String) =
-        Slice(Freshness.EMPTY, value, null, "$source · unavailable")
+        Slice(Freshness.EMPTY, value, null, "$source · $reason")
     return ReadModel(
         transactions = unavailable(emptyList(), "Convex rows · transactions"),
         budget = unavailable(null, "Convex rows · budget"),
@@ -255,22 +303,12 @@ private data class LoadAttempt(
 
 private class CachingRowQueryRepository(
     private val remote: RowQueryRepository,
-    private val dao: VaultCacheDao,
+    private val dao: VaultCacheDao?,
     private val batch: CacheBatch,
     private val clock: () -> Long,
     private val onUnauthorized: () -> Unit,
     private val onReadTokenInvalid: () -> Unit,
-) : RowQueryRepository, RevisionScopeController {
-    override fun beginRevisionScope(viewer: FamilyMember) {
-        (remote as? RevisionScopeController)?.beginRevisionScope(viewer)
-    }
-
-    override fun endRevisionScope(viewer: FamilyMember) {
-        (remote as? RevisionScopeController)?.endRevisionScope(viewer)
-    }
-
-    override fun revisionSnapshot(viewer: FamilyMember): OwnerRevisions? =
-        (remote as? RevisionScopeController)?.revisionSnapshot(viewer)
+) : RowQueryRepository {
 
     override suspend fun listTransactions(
         viewer: FamilyMember,
@@ -303,7 +341,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao.markUnauthorized(key, clock())
+                dao?.markUnauthorized(key, clock())
             }
             else -> Unit
         }
@@ -344,7 +382,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao.markUnauthorized(key, clock())
+                dao?.markUnauthorized(key, clock())
             }
             else -> Unit
         }
@@ -392,7 +430,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao.markUnauthorized(key, clock())
+                dao?.markUnauthorized(key, clock())
             }
             else -> Unit
         }
@@ -432,7 +470,7 @@ private class CachingRowQueryRepository(
             ConvexResult.Unauthorized -> markUnauthorized(key)
             is ConvexResult.Failed -> if (result.failure == ConvexFailure.ReadTokenInvalid) {
                 onReadTokenInvalid()
-                dao.markUnauthorized(key, clock())
+                dao?.markUnauthorized(key, clock())
             }
             else -> Unit
         }
@@ -470,12 +508,9 @@ private class CachingRowQueryRepository(
     ): ConvexResult<RowSnapshot<BtcBalanceDocumentRow>> =
         reportUnauthorized(remote.listBtcBalanceDocuments(viewer, scope))
 
-    override suspend fun rowCounts(): ConvexResult<RowCounts> =
-        reportUnauthorized(remote.rowCounts())
-
     private suspend fun markUnauthorized(queryKey: String) {
         onUnauthorized()
-        dao.markUnauthorized(queryKey, clock())
+        dao?.markUnauthorized(queryKey, clock())
     }
 
     private fun <T> reportUnauthorized(result: ConvexResult<T>): ConvexResult<T> {

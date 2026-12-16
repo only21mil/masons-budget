@@ -1,12 +1,20 @@
 package com.sats21m.vogelvault.data
 
 import com.sats21m.vogelvault.domain.FamilyMember
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Failure is deliberately non-secret and stable for UI diagnostics. */
 enum class PagedRowsFailure { REVISION_CHANGED, PAGE_CEILING, MALFORMED_PAYLOAD }
 
 internal class PagedRowsFetchException(val result: ConvexResult<*>) : RuntimeException()
 
+/**
+ * Pins several paged reads to one domain revision.
+ *
+ * The first accepted page sets the revision. A fence is single-use: callers
+ * that restart after a drift must create a fresh fence, or every retry would
+ * stay pinned to the superseded revision.
+ */
 internal class PagedRowsRevisionFence {
     private var revision: Double? = null
 
@@ -42,6 +50,8 @@ internal object PagedRowAssembler {
                     }
                     val page = try {
                         fetch(owner, cursor)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
                     } catch (error: PagedRowsFetchException) {
                         return Result.failure(error)
                     } catch (_: Throwable) {
@@ -50,13 +60,14 @@ internal object PagedRowAssembler {
                     if (page.owner != owner || page.contractVersion != 1 || page.domainRevision < 0.0) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.MALFORMED_PAYLOAD.name))
                     }
-                    if (!page.isDone && page.nextCursor == null) {
+                    // A page is either the last one (no cursor) or has a next
+                    // cursor; either contradiction is a malformed page.
+                    if (page.isDone != (page.nextCursor == null)) {
                         return Result.failure(IllegalStateException(PagedRowsFailure.MALFORMED_PAYLOAD.name))
                     }
-                    if (fence == null) fence = page.domainRevision
-                    else if (fence != page.domainRevision ||
-                        revisionFence != null && !revisionFence.accepts(page.domainRevision)
-                    ) {
+                    if (fence == null) {
+                        fence = page.domainRevision
+                    } else if (fence != page.domainRevision) {
                         restart = true
                         break
                     }

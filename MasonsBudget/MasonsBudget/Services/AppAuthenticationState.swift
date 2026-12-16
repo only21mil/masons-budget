@@ -116,10 +116,17 @@ struct AppAuthenticationState {
 
     private func canSwitch(to target: FamilyMember) -> Bool {
         guard isUnlocked, let source = FamilyMember(rawValue: profileRaw) else { return false }
-        let authority = AppWritebackConfig.boundProfile ?? source
-        return target != source && (authority.isAdult
+        return target != source && Self.allowsTarget(target, from: source, boundProfile: AppWritebackConfig.boundProfile)
+    }
+
+    /// The device binding, not the profile currently on screen, decides switch
+    /// authority. An adult-bound device viewing a child can return to any
+    /// profile; a child-bound device stays on its own profile.
+    static func allowsTarget(_ target: FamilyMember, from source: FamilyMember, boundProfile: FamilyMember?) -> Bool {
+        let authority = boundProfile ?? source
+        return authority.isAdult
             ? authority.allowedSwitchTargets.contains(target)
-            : target == authority)
+            : target == authority
     }
 
     private mutating func commit(_ pending: Attempt, at: TimeInterval) -> Outcome? {
