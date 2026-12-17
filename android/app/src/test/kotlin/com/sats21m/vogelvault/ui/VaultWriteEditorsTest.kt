@@ -10,7 +10,9 @@ import com.sats21m.vogelvault.data.HttpPoster
 import com.sats21m.vogelvault.data.HttpTextResponse
 import com.sats21m.vogelvault.data.MutableConvexConfigSource
 import com.sats21m.vogelvault.data.testToken
+import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.CategorySpend
+import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.IncomeEntry
 import kotlin.test.Test
@@ -61,13 +63,13 @@ class VaultWriteEditorsTest {
                 source = "Strike",
                 sats = "123456",
                 priceUsd = "117000.25",
-                purchaseUsd = "121.99",
+                purchaseUsd = "144.44",
             ),
         )
 
         assertEquals(123_456L, result.request.sats)
         assertEquals(11_700_025L, result.request.priceUsdCents)
-        assertEquals(12_199L, result.request.usdCents)
+        assertEquals(14_444L, result.request.usdCents)
         assertEquals(0L, result.request.feeUsdCents)
     }
 
@@ -123,6 +125,60 @@ class VaultWriteEditorsTest {
                 "10.00",
             ),
         )
+    }
+
+    @Test
+    fun `btc entry refuses an inconsistent digit-slip tuple without throwing`() {
+        // buy-digit-slip: 1,000,000 sats at $60,000.00 is $600.00, not $60.00.
+        val result = btcBuyWriteRequest(
+            owner = FamilyMember.VICTOR,
+            id = "buy-digit-slip",
+            date = "2026-07-29",
+            source = "River",
+            sats = "1000000",
+            priceUsd = "60000.00",
+            purchaseUsd = "60.00",
+        )
+
+        val invalid = assertIs<WriteDraftResult.Invalid>(result)
+        assertEquals(
+            "Sats, price and dollars don't agree. Check for a missing or extra digit.",
+            invalid.reason,
+        )
+        assertIs<WriteDraftResult.Valid<BtcBuyWriteRequest>>(
+            btcBuyWriteRequest(
+                owner = FamilyMember.VICTOR,
+                id = "buy-digit-slip-fixed",
+                date = "2026-07-29",
+                source = "River",
+                sats = "1000000",
+                priceUsd = "60000.00",
+                purchaseUsd = "600.00",
+            ),
+        )
+    }
+
+    @Test
+    fun `btc buy omits the account key when no accounts are loaded`() {
+        assertEquals(null, defaultBtcBuyAccountKey(emptyList()))
+        val cold = BtcAccount("cold", "Cold storage", Custody.SELF_CUSTODY, 1L, 0L, FamilyMember.VICTOR)
+        val river = BtcAccount("river-main", "River", Custody.EXCHANGE, 1L, 0L, FamilyMember.VICTOR)
+        assertEquals("river-main", defaultBtcBuyAccountKey(listOf(cold, river)))
+        assertEquals("cold", defaultBtcBuyAccountKey(listOf(cold)))
+
+        val adultWithoutAccounts = assertIs<WriteDraftResult.Valid<BtcBuyWriteRequest>>(
+            btcBuyWriteRequest(
+                owner = FamilyMember.VICTOR,
+                id = "no-accounts",
+                date = "2026-07-29",
+                source = "River",
+                sats = "100000",
+                priceUsd = "60000.00",
+                purchaseUsd = "60.00",
+                bitcoinAccountKey = defaultBtcBuyAccountKey(emptyList()),
+            ),
+        )
+        assertEquals(null, adultWithoutAccounts.request.bitcoinAccountKey)
     }
 
     @Test
@@ -286,7 +342,7 @@ class VaultWriteEditorsTest {
             id = "paycheck-1",
             date = "2026-08-01",
             month = "2026-08",
-            amountCents = 650_000L,
+            amountCents = 6_500L,
             sourceName = "Payroll",
             note = "August paycheck",
             owner = owner,

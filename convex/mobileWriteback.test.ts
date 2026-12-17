@@ -36,6 +36,7 @@ describe("pairing", () => {
       proofHash,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
 
     await expect(
@@ -45,6 +46,7 @@ describe("pairing", () => {
         expiresAt: Date.now() + 120_000,
         capabilities: ["bitcoin:write"],
         token: syncToken,
+        profile: "victor",
       }),
     ).rejects.toThrow(/PAIRING_ID_CONFLICT/);
 
@@ -117,6 +119,7 @@ describe("pairing", () => {
       proofHash,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await expect(
       t.mutation(api.claimMobilePairing, {
@@ -152,6 +155,7 @@ describe("pairing", () => {
       proofHash,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await t.mutation(api.claimMobilePairing, {
       pairId,
@@ -187,6 +191,7 @@ describe("pairing", () => {
       expiresAt: Date.now() + 60_000,
       capabilities: ["bitcoin:write"],
       token: syncToken,
+      profile: "victor",
     });
     await expect(
       t.mutation(api.claimMobilePairing, {
@@ -223,6 +228,7 @@ describe("pairing", () => {
       proofHash: freshProofHash(),
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await expect(
       t.mutation(api.claimMobilePairing, {
@@ -246,6 +252,7 @@ describe("pairing", () => {
       proofHash,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await t.mutation(api.claimMobilePairing, {
       pairId: claimedPair,
@@ -256,11 +263,13 @@ describe("pairing", () => {
     });
 
     const expiredPair = `pair-${crypto.randomUUID()}`;
+    const expiredProof = freshProofHash();
     await t.mutation(api.createMobilePairing, {
       pairId: expiredPair,
-      proofHash: freshProofHash(),
+      proofHash: expiredProof,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await t.run(async (ctx) => {
       const row = await ctx.db
@@ -294,16 +303,7 @@ describe("pairing", () => {
     await expect(
       t.mutation(api.claimMobilePairing, {
         pairId: expiredPair,
-        proofHash: await (async () => {
-          const row = await t.run(async (ctx) => {
-            const record = await ctx.db
-              .query("mobilePairings")
-              .withIndex("by_pair_id", (q) => q.eq("pairId", expiredPair))
-              .unique();
-            return record!.proofHash;
-          });
-          return row;
-        })(),
+        proofHash: expiredProof,
         deviceName: "Phone",
         deviceId: "state-probe-expired",
         deviceToken: freshSecret(),
@@ -319,6 +319,7 @@ describe("pairing", () => {
       proofHash,
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     for (const invalid of [
       {

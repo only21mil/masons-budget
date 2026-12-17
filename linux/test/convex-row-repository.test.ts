@@ -331,7 +331,7 @@ describe("main-process row repository", () => {
       },
     })
 
-    const result = await repository.query({ kind: "transactions" }, "rachel")
+    const result = await repository.query({ kind: "transactions", month: "2026-07" }, "rachel")
     expect(result).toEqual({
       status: "ok",
       kind: "transactions",
@@ -354,10 +354,12 @@ describe("main-process row repository", () => {
     })
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
-      path: "tables:listTransactions",
+      path: "tables:listTransactionsPage",
       args: { viewer: "rachel", token: SECRET },
       format: "convex_encoded_json",
     })
+    // tables:listTransactionsPage strictly validates its args; month is filtered client-side.
+    expect((sent[0]?.["args"] as Record<string, unknown>)).not.toHaveProperty("month")
     expect(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain(SECRET)
     expect(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("convex.cloud")
   })
@@ -678,7 +680,7 @@ describe("main-process row repository", () => {
     }> = [
       {
         request: { kind: "todos" },
-        path: "tables:listTodos",
+        path: "tables:listTodosPage",
         row: {
           todoId: "todo-1",
           owner: "victor",
@@ -692,7 +694,7 @@ describe("main-process row repository", () => {
       },
       {
         request: { kind: "btcBuys", scope: "visible" },
-        path: "tables:listBtcBuys",
+        path: "tables:listBtcBuysPage",
         row: {
           buyId: "buy-1",
           owner: "mason",
@@ -708,7 +710,7 @@ describe("main-process row repository", () => {
       },
       {
         request: { kind: "btcAccounts", scope: "netWorth" },
-        path: "tables:listBtcAccounts",
+        path: "tables:listBtcAccountsPage",
         row: {
           key: "coldcard",
           owner: "victor",
@@ -724,7 +726,7 @@ describe("main-process row repository", () => {
       },
       {
         request: { kind: "btcBillPays", scope: "visible" },
-        path: "tables:listBtcBillPays",
+        path: "tables:listBtcBillPaysPage",
         row: {
           billPayId: "pay-1",
           owner: "mason",
@@ -742,7 +744,7 @@ describe("main-process row repository", () => {
       },
       {
         request: { kind: "btcTransfers", scope: "netWorth" },
-        path: "tables:listBtcTransfers",
+        path: "tables:listBtcTransfersPage",
         row: {
           transferId: "transfer-1",
           owner: "victor",
@@ -945,8 +947,8 @@ describe("main-process row repository", () => {
       }],
     })
     expect(sent).toEqual([{
-      path: "tables:listIncome",
-      args: { viewer: "rachel", month: "2026-01", token: SECRET },
+      path: "tables:listIncomePage",
+      args: { viewer: "rachel", owner: "victor", cursor: null, pageSize: 250, token: SECRET },
       format: "convex_encoded_json",
     }])
 
@@ -1282,12 +1284,12 @@ describe("main-process row repository", () => {
       configuration: () => ({ generation: 1, settings }),
       post: async () => success({
         complete: true,
-        rows: Array.from({ length: 2_001 }, (_, index) => transaction({ txId: `tx-${index}` })),
+        rows: Array.from({ length: 50_001 }, (_, index) => transaction({ txId: `tx-${index}` })),
       }),
     })
     await expect(tooMany.query({ kind: "transactions" }, "victor")).resolves.toEqual({
       status: "error",
-      code: "invalid-response",
+      code: "response-too-large",
     })
   })
 
@@ -1319,12 +1321,71 @@ describe("main-process row repository", () => {
       configuration: () => ({ generation: 1, settings }),
       post: async () => ({
         httpStatus: 200,
-        body: JSON.stringify({ status: "error", errorData: `Unauthorized: ${SECRET}` }),
+        body: JSON.stringify({ status: "error", errorData: `Unauthorized: invalid read token ${SECRET}` }),
       }),
     })
     await expect(unauthorized.query({ kind: "transactions" }, "victor")).resolves.toEqual({
       status: "error",
       code: "unauthorized",
+    })
+  })
+
+  it("maps structured read-token and device authorization failures to unauthorized", async () => {
+    for (const code of ["READ_TOKEN_INVALID", "DEVICE_UNAUTHORIZED"]) {
+      const repository = createConvexRowRepository({
+        configuration: () => ({ generation: 1, settings }),
+        post: async () => ({
+          httpStatus: 200,
+          body: JSON.stringify({
+            status: "error",
+            errorData: { code, message: "redacted" },
+          }),
+        }),
+      })
+      await expect(repository.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+        status: "error",
+        code: "unauthorized",
+      })
+    }
+
+    const nonAuth = createConvexRowRepository({
+      configuration: () => ({ generation: 1, settings }),
+      post: async () => ({
+        httpStatus: 200,
+        body: JSON.stringify({
+          status: "error",
+          errorData: { code: "READ_FORBIDDEN", message: "Unauthorized but still not a token-invalid code" },
+        }),
+      }),
+    })
+    await expect(nonAuth.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+      status: "error",
+      code: "invalid-response",
+    })
+
+    for (const errorData of [
+      { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+      { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    ]) {
+      const repository = createConvexRowRepository({
+        configuration: () => ({ generation: 1, settings }),
+        post: async () => ({ httpStatus: 200, body: JSON.stringify({ status: "error", errorData }) }),
+      })
+      await expect(repository.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+        status: "error",
+        code: "invalid-response",
+      })
+    }
+    const notConfigured = createConvexRowRepository({
+      configuration: () => ({ generation: 1, settings }),
+      post: async () => ({
+        httpStatus: 200,
+        body: JSON.stringify({ status: "error", errorData: "read auth is not configured (fail-closed)." }),
+      }),
+    })
+    await expect(notConfigured.query({ kind: "transactions" }, "victor")).resolves.toEqual({
+      status: "error",
+      code: "invalid-response",
     })
   })
 

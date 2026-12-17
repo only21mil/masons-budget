@@ -78,7 +78,9 @@ final class AppleScreenAdoptionTests: XCTestCase {
             Transaction(id: "old", date: yesterday, merchant: "Old", amount: 99, category: "Food", owner: .victor, createdBy: "victor"),
             Transaction(id: "income", date: today, merchant: "Legacy pay", amount: 100, category: "Income", owner: .victor, createdBy: "victor"),
         ]
-        XCTAssertEqual(HomeDashboardData.spentToday(rows, viewer: .rachel, now: today, calendar: calendar), 18)
+        // Contract 3 section 3.4: adults spend for the household only; the
+        // child's lunch stays in the child's own total.
+        XCTAssertEqual(HomeDashboardData.spentToday(rows, viewer: .rachel, now: today, calendar: calendar), 15)
         XCTAssertEqual(HomeDashboardData.spentToday(rows, viewer: .mason, now: today, calendar: calendar), 3)
         XCTAssertEqual(HomeDashboardData.spentToday(rows, viewer: .maddox, now: today, calendar: calendar), 0)
     }
@@ -105,7 +107,22 @@ final class AppleScreenAdoptionTests: XCTestCase {
         // The production mapper interprets wire days in the current time zone.
         let calendar = Calendar.current
         let now = try XCTUnwrap(LegacyTransactionDTO.date(from: fixture.date, timeZone: calendar.timeZone))
-        let expectedHomeCents = ["victor": "800", "rachel": "800", "mason": "600", "maddox": "0"]
+        let bills = try fixture.billPays.map { row in
+            let effect = try XCTUnwrap(BTCBillPayBudgetEffect(rawValue: row.budgetEffect ?? "budget_category"))
+            return BTCBillPay(
+                id: row.id,
+                date: try XCTUnwrap(LegacyTransactionDTO.date(from: row.date, timeZone: calendar.timeZone)),
+                merchant: row.id,
+                category: effect == .creditCardPayment ? BTCBillPayBudgetEffect.creditCardPaymentCategory : "Bills",
+                amountUSD: try fixtureDollars(row.principalCents),
+                btcSpent: 0,
+                btcPrice: 0,
+                feeUSD: try fixtureDollars(row.feeUsdCents),
+                budgetEffect: effect,
+                owner: try XCTUnwrap(FamilyMember(rawValue: row.owner)),
+            )
+        }
+        let expectedHomeCents = ["victor": "200", "rachel": "200", "mason": "600", "maddox": "0"]
 
         for testCase in fixture.cases {
             let viewer = try XCTUnwrap(FamilyMember(rawValue: testCase.activeProfile))
@@ -121,16 +138,20 @@ final class AppleScreenAdoptionTests: XCTestCase {
                 try total + fixtureDollars(bill.principalCents) + fixtureDollars(bill.feeUsdCents)
             }
             let sharedTotal = try fixtureDollars(testCase.expectedTotalCents)
-            // The 2026-09-17 audit records Home's transaction-only total:
-            // bill principal AND fees stay out, unlike shared Money Out Today.
+            // Transactions alone leave the bill principal and fees out.
             XCTAssertEqual(
                 HomeDashboardData.spentToday(sharedTransactions, viewer: viewer, now: now, calendar: calendar),
                 sharedTotal - excludedBills, testCase.activeProfile,
             )
+            // With bill pays, Home equals the shared Money Out Today total:
+            // one spending scope for transactions and bill pays alike.
+            XCTAssertEqual(
+                HomeDashboardData.spentToday(transactions, billPays: bills, viewer: viewer, now: now, calendar: calendar),
+                sharedTotal, testCase.activeProfile,
+            )
             XCTAssertEqual(excludedBills, viewer.isAdult ? Decimal(1025) / 100 : (viewer == .mason ? Decimal(205) / 100 : 0))
 
             // The shared contract excludes legacy card payments regardless of case.
-            // Home still gives adults child spending oversight through canSee.
             let cardPayment = try XCTUnwrap(transactions.first { $0.id == "adult-card-transfer" })
             XCTAssertEqual(
                 HomeDashboardData.spentToday([cardPayment], viewer: viewer, now: now, calendar: calendar),
@@ -139,10 +160,10 @@ final class AppleScreenAdoptionTests: XCTestCase {
             let childSpend = try XCTUnwrap(transactions.first { $0.id == "mason-spend" })
             XCTAssertEqual(
                 HomeDashboardData.spentToday([childSpend], viewer: viewer, now: now, calendar: calendar),
-                viewer == .maddox ? 0 : 6, testCase.activeProfile,
+                viewer == .mason ? 6 : 0, testCase.activeProfile,
             )
             let actual = HomeDashboardData.spentToday(transactions, viewer: viewer, now: now, calendar: calendar)
-            XCTAssertEqual(actual, sharedTotal - excludedBills + (viewer.isAdult ? 6 : 0), testCase.activeProfile)
+            XCTAssertEqual(actual, sharedTotal - excludedBills, testCase.activeProfile)
             XCTAssertEqual(actual, try fixtureDollars(XCTUnwrap(expectedHomeCents[testCase.activeProfile])), testCase.activeProfile)
         }
     }
@@ -168,8 +189,11 @@ final class AppleScreenAdoptionTests: XCTestCase {
 
         struct BillPayRow: Decodable {
             let id: String
+            let date: String
             let principalCents: String
             let feeUsdCents: String
+            let owner: String
+            let budgetEffect: String?
         }
 
         struct ProfileCase: Decodable {
@@ -201,16 +225,89 @@ final class AppleScreenAdoptionTests: XCTestCase {
         XCTAssertFalse(HomeDashboardData.isCurrentBudgetMonth("", currentMonth: "2026-09"))
     }
 
+    func testAdultSpendStaysHouseholdScopedWithChildTransactionAndBillPay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let today = Date(timeIntervalSince1970: 1_800_000_000)
+        let lastMonth = try XCTUnwrap(calendar.date(byAdding: .month, value: -1, to: today))
+        let transactions = [
+            Transaction(id: "adult", date: today, merchant: "Grocer", amount: 20, category: "Food", owner: .victor, createdBy: "victor"),
+            Transaction(id: "child", date: today, merchant: "Toy", amount: 7, category: "Fun", owner: .mason, createdBy: "mason"),
+            Transaction(id: "card", date: today, merchant: "Card", amount: 50, category: "Credit Card Payment", owner: .rachel, createdBy: "rachel"),
+            Transaction(id: "old", date: lastMonth, merchant: "Old", amount: 99, category: "Food", owner: .victor, createdBy: "victor"),
+        ]
+        let bills = [
+            BTCBillPay(id: "adult-bill", date: today, merchant: "Power", category: "Utilities", amountUSD: 10,
+                       btcSpent: 0, btcPrice: 0, feeUSD: Decimal(25) / 100, budgetEffect: .budgetCategory, owner: .rachel),
+            BTCBillPay(id: "child-bill", date: today, merchant: "Game", category: "Fun", amountUSD: 2,
+                       btcSpent: 0, btcPrice: 0, feeUSD: Decimal(5) / 100, budgetEffect: .budgetCategory, owner: .mason),
+            BTCBillPay(id: "card-bill", date: today, merchant: "Card", category: BTCBillPayBudgetEffect.creditCardPaymentCategory,
+                       amountUSD: 40, btcSpent: 0, btcPrice: 0, budgetEffect: .creditCardPayment, owner: .victor),
+        ]
+        let adultTotal = Decimal(3025) / 100
+        for adult in [FamilyMember.victor, .rachel] {
+            XCTAssertEqual(HomeDashboardData.spentToday(transactions, billPays: bills, viewer: adult, now: today, calendar: calendar), adultTotal)
+            // Home's budget card uses the same rule for the month.
+            XCTAssertEqual(HomeDashboardData.monthSpent(transactions, billPays: bills, viewer: adult, now: today, calendar: calendar), adultTotal)
+        }
+        let childTotal = Decimal(905) / 100
+        XCTAssertEqual(HomeDashboardData.spentToday(transactions, billPays: bills, viewer: .mason, now: today, calendar: calendar), childTotal)
+        XCTAssertEqual(HomeDashboardData.monthSpent(transactions, billPays: bills, viewer: .mason, now: today, calendar: calendar), childTotal)
+        XCTAssertEqual(HomeDashboardData.spentToday(transactions, billPays: bills, viewer: .maddox, now: today, calendar: calendar), 0)
+
+        // The adult Budget Summary export uses the same scope.
+        XCTAssertEqual(
+            ExportView.budgetSummaryTransactions(transactions, viewer: .victor, now: today, calendar: calendar).map(\.id),
+            ["adult", "card"],
+        )
+        XCTAssertEqual(
+            ExportView.budgetSummaryTransactions(transactions, viewer: .mason, now: today, calendar: calendar).map(\.id),
+            ["child"],
+        )
+    }
+
+    func testOffTailnetMessageDependsOnWhetherASnapshotWasEverSaved() {
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, lastError: "Todos: OFF_TAILNET", lastReadSuccess: 0),
+            "Connect Tailscale to load your household data.",
+        )
+        let withSnapshot = ContentView.readSyncMessage(
+            hasReadToken: true, lastError: "Todos: OFF_TAILNET", lastReadSuccess: 1_800_000_000,
+        )
+        XCTAssertTrue(withSnapshot?.hasPrefix("Connect Tailscale to sync — viewing last saved snapshot (saved ") == true, withSnapshot ?? "nil")
+    }
+
     func testHomeUnavailableHintMatchesReadConnectionRecovery() {
         // A missing read credential still needs setup after a previous sync error.
-        for lastError in ["", "Offline"] {
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, lastError: ""),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, lastError: "READ_TOKEN_INVALID"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+        // An unpaired install has no saved connection, so it is never told one was kept.
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: false, lastError: "CONFIG_MISSING"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
+            "Unavailable until this device is connected.",
+        )
+        for lastError in ["Offline"] {
             XCTAssertEqual(
                 ContentView.readSyncMessage(hasReadToken: false, lastError: lastError),
-                "Connect this device to load your household data.",
-            )
-            XCTAssertEqual(
-                HomeDashboardData.netWorthUnavailableHint(hasReadToken: false),
-                "Unavailable until this device is connected.",
+                "You're offline — connect to load your household data.",
             )
         }
         // Once reads are configured, absent balances or prices can request refresh.
@@ -377,11 +474,13 @@ final class AppleScreenAdoptionTests: XCTestCase {
                 }
                 row = ["owner": "victor", "schemaVersion": integer(1), "asOf": day, "accounts": accounts,
                        "totals": ["sats": integer(355_000_000), "exchangeSats": integer(0), "selfCustodySats": integer(355_000_000)]]
-            case "tables:listIncome":
-                row = ["incomeId": "packet-income", "owner": "victor", "date": day, "month": month,
+            case "tables:listIncomePage":
+                let requestedOwner = ((body["args"] as? [String: Any])?["owner"] as? String) ?? "victor"
+                row = ["incomeId": "packet-income", "owner": requestedOwner, "date": day, "month": month,
                        "amountCents": integer(500_000), "source": "Fixture paycheck", "updatedAtMs": 1]
-            case "tables:listBtcBillPays":
-                row = ["billPayId": "packet-bill", "owner": "victor", "date": day, "month": month,
+            case "tables:listBtcBillPaysPage":
+                let requestedOwner = ((body["args"] as? [String: Any])?["owner"] as? String) ?? "victor"
+                row = ["billPayId": "packet-bill", "owner": requestedOwner, "date": day, "month": month,
                        "amountUsdCents": integer(10_000), "btcSpentSats": integer(100_000), "btcPriceCents": integer(10_000_000),
                        "feeUsdCents": integer(100), "budgetEffect": "budget_category", "merchant": "Electric company", "category": "Housing"]
             case "tables:getBudgetDocument":
@@ -393,8 +492,17 @@ final class AppleScreenAdoptionTests: XCTestCase {
             default:
                 throw URLError(.notConnectedToInternet)
             }
-            let value: [String: Any] = path == "tables:getBudgetDocument"
-                ? ["complete": true, "document": row] : ["complete": true, "rows": [row]]
+            let value: [String: Any]
+            if path == "tables:getBudgetDocument" {
+                value = ["complete": true, "document": row]
+            } else if path == "tables:listIncomePage" || path == "tables:listBtcBillPaysPage" {
+                let requestedOwner = ((body["args"] as? [String: Any])?["owner"] as? String) ?? "victor"
+                value = ["contractVersion": 1, "owner": requestedOwner,
+                         "rows": requestedOwner == "victor" ? [row] : [],
+                         "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
+            } else {
+                value = ["complete": true, "rows": [row]]
+            }
             let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
             return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
                                                       httpVersion: nil, headerFields: nil)))

@@ -233,4 +233,5 @@ private fun ReadBootstrapStatus.messageResource(): Int = when (this) {
     ReadBootstrapStatus.NETWORK_ERROR -> R.string.read_bootstrap_network_error
     ReadBootstrapStatus.INVALID_RESPONSE -> R.string.read_bootstrap_invalid_response
     ReadBootstrapStatus.STORAGE_ERROR -> R.string.read_bootstrap_storage_error
+    ReadBootstrapStatus.DEVICE_ID_CONFLICT -> R.string.read_bootstrap_network_error
 }

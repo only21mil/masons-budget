@@ -31,7 +31,7 @@ data class BtcBillPayRow(
     val month: String,
     val merchant: String,
     val category: String,
-    val budgetEffect: BillPayBudgetEffect = BillPayBudgetEffect.CREDIT_CARD_PAYMENT,
+    val budgetEffect: BillPayBudgetEffect? = null,
     val amountUsdCents: Long,
     val btcSpentSats: Long,
     val btcPriceCents: Long,
@@ -204,6 +204,7 @@ internal data class PublicTransactionDto(
         updatedAtMs = updatedAtMs,
         spendAmount = spendAmount,
         displaySpendAmount = displaySpendAmount,
+        canonicalHasOppositeSpendSign = hasOppositeSpendSign.takeIf { it != spendAmount < 0L },
     )
 
     companion object {
@@ -218,13 +219,11 @@ internal data class PublicTransactionDto(
             // canonical amount cannot produce a nonnegative display magnitude.
             if (amountCents == Long.MIN_VALUE) return null
             val category = row.rowStringAllowEmpty("category") ?: return null
-            // These projection fields remain required and strictly typed for
-            // wire-contract completeness, but amountCents is the sole source
-            // of truth. A stale server projection must not reject the ledger.
-            row.rowInt64("spendAmount") ?: return null
-            row.rowInt64("displaySpendAmount") ?: return null
-            row.requiredBoolean("hasOppositeSpendSign") ?: return null
-            val spendAmount = if (category == "Income") 0L else amountCents
+            val spendAmount = row.rowInt64("spendAmount") ?: return null
+            if (spendAmount == Long.MIN_VALUE) return null
+            val displaySpendAmount = row.rowInt64("displaySpendAmount") ?: return null
+            if (displaySpendAmount < 0L) return null
+            val hasOppositeSpendSign = row.requiredBoolean("hasOppositeSpendSign") ?: return null
             val date = row.rowString("date") ?: return null
             val month = row.rowString("month") ?: return null
             if (!isCanonicalTransactionDate(date, month)) return null
@@ -236,8 +235,8 @@ internal data class PublicTransactionDto(
                 merchant = row.rowStringAllowEmpty("merchant") ?: return null,
                 amountCents = amountCents,
                 spendAmount = spendAmount,
-                displaySpendAmount = kotlin.math.abs(spendAmount),
-                hasOppositeSpendSign = spendAmount < 0L,
+                displaySpendAmount = displaySpendAmount,
+                hasOppositeSpendSign = hasOppositeSpendSign,
                 category = category,
                 card = card.value,
                 note = note.value,
@@ -452,7 +451,7 @@ internal data class PublicBtcBillPayDto(
     val month: String,
     val merchant: String,
     val category: String,
-    val budgetEffect: BillPayBudgetEffect,
+    val budgetEffect: BillPayBudgetEffect?,
     val amountUsdCents: Long,
     val btcSpentSats: Long,
     val btcPriceCents: Long,
@@ -488,7 +487,7 @@ internal data class PublicBtcBillPayDto(
             val note = row.decodedOptionalString("note") ?: return null
             val reference = row.decodedOptionalString("reference") ?: return null
             val parsedBudgetEffect = if (budgetEffect.value == null) {
-                BillPayBudgetEffect.CREDIT_CARD_PAYMENT
+                null
             } else {
                 BillPayBudgetEffect.fromWireOrNull(budgetEffect.value) ?: return null
             }

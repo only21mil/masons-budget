@@ -26,6 +26,7 @@ const createAndroidReadBootstrap =
       expiresAt: number;
       capabilities?: Array<"todos:write" | "transactions:write" | "budget:write" | "bitcoin:write">;
       profile?: "victor" | "rachel" | "mason" | "maddox";
+      contract?: 2;
       token?: string;
     },
     { pairId: string; expiresAt: number }
@@ -40,16 +41,20 @@ const claimAndroidReadBootstrap =
       proof: string;
       deviceId?: string;
       deviceToken?: string;
+      clientContract?: 2;
     },
     {
       ok: true;
-      readToken: string;
+      readToken?: string;
       pairedAt: number;
       deviceId?: string;
       capabilities: Array<"todos:write" | "transactions:write" | "budget:write" | "bitcoin:write">;
       profile?: "victor" | "rachel" | "mason" | "maddox";
     }
   >;
+
+const listTodos = "tables:listTodos" as unknown as FunctionReference<"query", "public", { viewer: "mason"; deviceId: string; deviceToken: string }, { rows: Array<Record<string, unknown>> }>;
+const upsertTodoFromDevice = "tables:upsertTodoFromDevice" as unknown as FunctionReference<"mutation", "public", Record<string, unknown>, unknown>;
 
 function newPairId(): string {
   return `android-read-${randomBytes(18).toString("base64url")}`;
@@ -79,6 +84,7 @@ async function createBootstrap(
   capabilities?: Array<"todos:write" | "transactions:write" | "budget:write" | "bitcoin:write">,
   profile: "victor" | "rachel" | "mason" | "maddox" | undefined =
     capabilities?.length ? "victor" : undefined,
+  contract?: 2,
 ) {
   await t.mutation(createAndroidReadBootstrap, {
     pairId,
@@ -86,6 +92,7 @@ async function createBootstrap(
     expiresAt,
     capabilities,
     profile,
+    contract,
     token: syncToken,
   });
   return { pairId, proof };
@@ -110,6 +117,18 @@ async function storedBootstrap(pairId: string) {
 }
 
 describe("createAndroidReadBootstrap", () => {
+  it("accepts the next sync token during rotation with timing-safe validation", async () => {
+    const next = freshSecret();
+    setDeploymentEnv({ CONVEX_SYNC_TOKEN: freshSecret(), CONVEX_SYNC_TOKEN_NEXT: next });
+    const pairId = newPairId();
+    await expect(t.mutation(createAndroidReadBootstrap, {
+      pairId,
+      proofHash: freshProofHash(),
+      expiresAt: Date.now() + 60_000,
+      token: next,
+    })).resolves.toEqual({ pairId, expiresAt: expect.any(Number) });
+  });
+
   it("is hatch-free and requires the configured sync token", async () => {
     delete process.env.CONVEX_SYNC_TOKEN;
     setDeploymentEnv({ ALLOW_TOKENLESS_SYNC: "true" });
@@ -134,7 +153,7 @@ describe("createAndroidReadBootstrap", () => {
       ).rejects.toThrow(
         token !== undefined && token.length < 16
           ? /VALIDATION_FAILED/
-          : /DEVICE_UNAUTHORIZED/,
+          : /SYNC_UNAUTHORIZED/,
       );
     }
     await expect(storedBootstrap(base.pairId)).resolves.toBeNull();
@@ -298,6 +317,37 @@ describe("createAndroidReadBootstrap", () => {
         purpose: "mobile-write",
       } as never),
     ).rejects.toThrow();
+  });
+});
+
+describe("Android contract 2 bootstrap", () => {
+  it("returns the exact v2 shape, leaves an old-client claim unconsumed, and permits zero-cap reads only", async () => {
+    const proof = newProof();
+    const bootstrap = await createBootstrap(newPairId(), proof, Date.now() + 60_000, [], "mason", 2);
+    const oldClient = { ...bootstrap, deviceId: "android-v2-old", deviceToken: freshSecret() };
+    await expect(t.mutation(claimAndroidReadBootstrap, oldClient)).rejects.toThrow(/ANDROID_BOOTSTRAP_CLIENT_UPGRADE_REQUIRED/);
+    expect((await storedBootstrap(bootstrap.pairId))?.claimedAt).toBeUndefined();
+
+    const deviceId = "android-v2-zero-cap";
+    const deviceToken = freshSecret();
+    const result = await t.mutation(claimAndroidReadBootstrap, { ...bootstrap, deviceId, deviceToken, clientContract: 2 });
+    expect(Object.keys(result).sort()).toEqual(["capabilities", "deviceId", "ok", "pairedAt", "profile"]);
+    expect("readToken" in result).toBe(false);
+    expect(result).toMatchObject({ deviceId, capabilities: [], profile: "mason" });
+    expect((await storedDevice(deviceId))?.profile).toBe("mason");
+    await t.run(async (ctx) => {
+      await ctx.db.insert("todos", { todoId: "android-zero-cap-read", owner: "mason", title: "Synthetic", done: false, flagged: false, sourceFile: "todos", updatedAtMs: 1 });
+    });
+    await expect(t.query(listTodos, { viewer: "mason", deviceId, deviceToken })).resolves.toMatchObject({ rows: [expect.objectContaining({ todoId: "android-zero-cap-read" })] });
+    await expect(t.mutation(upsertTodoFromDevice, {
+      deviceId, deviceToken, activeProfile: "mason", owner: "mason", sourceFile: "todos", operation: "create",
+      todo: { id: "android-zero-cap-write", owner: "mason", title: "Denied", done: false, flagged: false },
+    })).rejects.toThrow(/DEVICE_UNAUTHORIZED/);
+    await expect(t.mutation(claimAndroidReadBootstrap, { ...bootstrap, deviceId: "android-v2-replay", deviceToken: freshSecret(), clientContract: 2 })).rejects.toThrow(/ALREADY_CLAIMED/);
+
+    const legacy = await createBootstrap();
+    await expect(t.mutation(claimAndroidReadBootstrap, { ...legacy, clientContract: 2 })).rejects.toThrow(/ANDROID_BOOTSTRAP_CONTRACT_MISMATCH/);
+    expect((await storedBootstrap(legacy.pairId))?.claimedAt).toBeUndefined();
   });
 });
 
@@ -678,6 +728,7 @@ describe("claimAndroidReadBootstrap", () => {
       proofHash: proofHash(mobileProof),
       expiresAt: Date.now() + 60_000,
       token: syncToken,
+      profile: "victor",
     });
     await expect(
       t.mutation(claimAndroidReadBootstrap, {

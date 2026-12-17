@@ -33,9 +33,6 @@ class ConvexWireGoldenTest {
             verifyOk("getBudgetDocument") {
                 it.getBudgetDocument(FamilyMember.VICTOR, BudgetQueryScope.NET_WORTH)
             }?.let(::add)
-            verifyOk("rowCounts") {
-                it.rowCounts()
-            }?.let(::add)
         }
 
         assertTrue(
@@ -57,12 +54,12 @@ class ConvexWireGoldenTest {
         val transaction = snapshot.rows.firstOrNull()
             ?: return "listTransactions: synthetic capture decoded with no rows"
         return when {
-            transaction.amount != 1_000L ->
-                "listTransactions: expected canonical amount 1000, got ${transaction.amount}"
-            transaction.spendAmount != 1_000L ->
-                "listTransactions: expected locally derived spend 1000, got ${transaction.spendAmount}"
-            transaction.displaySpendAmount != 1_000L ->
-                "listTransactions: expected locally derived display spend 1000, got ${transaction.displaySpendAmount}"
+            transaction.amount != 500L ->
+                "listTransactions: expected canonical amount 500, got ${transaction.amount}"
+            transaction.spendAmount != 500L ->
+                "listTransactions: expected locally derived spend 500, got ${transaction.spendAmount}"
+            transaction.displaySpendAmount != 500L ->
+                "listTransactions: expected locally derived display spend 500, got ${transaction.displaySpendAmount}"
             transaction.hasOppositeSpendSign ->
                 "listTransactions: expected locally derived opposite-sign flag false"
             else -> null

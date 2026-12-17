@@ -541,6 +541,11 @@ describe("frozen redesign device mutation conformance", () => {
     const asOf = `${date}T00:00:00.000Z`;
 
     await t.run(async (ctx) => {
+      await ctx.db.insert("budgetDocuments", {
+        sourceFile: "budget", owner: "victor", month, coinbaseOneBalanceCents: 0n,
+        categories: [{ name: "Bills", budgetCents: 100_000n }],
+        mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 10,
+      });
       const accounts = [
         {
           key: "river",
@@ -587,7 +592,7 @@ describe("frozen redesign device mutation conformance", () => {
       date,
       source: "river",
       sats: 100n,
-      priceUsdCents: 10_000_000n,
+      priceUsdCents: 100_000_000n,
       usdCents: 100n,
     };
     const buyRequest = {
@@ -628,7 +633,7 @@ describe("frozen redesign device mutation conformance", () => {
       category: "Bills",
       budgetEffect: "budget_category",
       amountUsdCents: 100n,
-      btcSpentSats: 10n,
+      btcSpentSats: 1_250n,
       btcPriceCents: 10_000_000n,
       platform: "river_bitcoin_bill_pay",
       feeUsdCents: 25n,

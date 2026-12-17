@@ -42,9 +42,9 @@ class ConvexWireGoldenValuesTest {
             },
             "listTransactions",
         )
-        assertEquals(1_000L, transactions.rows[0].amount)
-        assertEquals(1_000L, transactions.rows[0].spendAmount)
-        assertEquals(1_000L, transactions.rows[0].displaySpendAmount)
+        assertEquals(500L, transactions.rows[0].amount)
+        assertEquals(500L, transactions.rows[0].spendAmount)
+        assertEquals(500L, transactions.rows[0].displaySpendAmount)
         assertEquals(false, transactions.rows[0].hasOppositeSpendSign)
 
         val todos = requireOk(
@@ -53,9 +53,9 @@ class ConvexWireGoldenValuesTest {
             },
             "listTodos",
         )
-        assertEquals("00000000-0000-4000-8000-000000000001", todos.rows[0].id)
+        assertEquals("00000000-0000-4000-8000-000000000003", todos.rows[0].id)
         assertEquals("Sample", todos.rows[0].project)
-        assertEquals(true, todos.rows[0].done)
+        assertEquals(false, todos.rows[0].done)
 
         val buys = requireOk(
             runBlocking {
@@ -67,10 +67,10 @@ class ConvexWireGoldenValuesTest {
             },
             "listBtcBuys",
         )
-        assertEquals("sample-buy-0000000001", buys.rows[0].id)
-        assertEquals(100_000L, buys.rows[0].sats)
+        assertEquals("sample-buy-0000000003", buys.rows[0].id)
+        assertEquals(50_000L, buys.rows[0].sats)
         assertEquals(500_000L, buys.rows[0].priceUsdCents)
-        assertEquals(500_000L, buys.rows[0].usdCents)
+        assertEquals(250_000L, buys.rows[0].usdCents)
         assertEquals(0L, buys.rows[0].feeUsdCents)
 
         val billPays = requireOk(
@@ -83,21 +83,11 @@ class ConvexWireGoldenValuesTest {
             },
             "listBtcBillPays",
         )
-        assertEquals("sample-billpay-000000001", billPays.rows[0].id)
-        assertEquals(120_000L, billPays.rows[0].amountUsdCents)
-        assertEquals(24_000_000L, billPays.rows[0].btcSpentSats)
+        assertEquals("sample-billpay-000000003", billPays.rows[0].id)
+        assertEquals(150_000L, billPays.rows[0].amountUsdCents)
+        assertEquals(30_000_000L, billPays.rows[0].btcSpentSats)
         assertEquals(500_000L, billPays.rows[0].btcPriceCents)
         assertEquals(0L, billPays.rows[0].feeUsdCents)
-
-        val counts = requireOk(
-            runBlocking { repository.rowCounts() },
-            "rowCounts",
-        )
-        assertEquals(10L, counts.transactions)
-        assertEquals(3L, counts.todos)
-        assertEquals(5L, counts.btcBuys)
-        assertEquals(5L, counts.btcBillPays)
-        assertEquals(3L, counts.btcAccounts)
 
         val budget = requireOk(
             runBlocking {
@@ -127,7 +117,7 @@ class ConvexWireGoldenValuesTest {
             },
             "listBtcAccounts",
         )
-        assertEquals(false, accounts.complete)
+        assertEquals(true, accounts.complete)
         assertEquals(3, accounts.rows.size)
         assertEquals("sample-account-01", accounts.rows[0].key)
         assertEquals(FamilyMember.MASON, accounts.rows[0].owner)
@@ -154,16 +144,25 @@ class ConvexWireGoldenValuesTest {
             val request = Json.parseToJsonElement(body).jsonObject
             val path = request.getValue("path").jsonPrimitive.content
             val format = request.getValue("format").jsonPrimitive.content
-            val query = QUERY_NAMES[path]
+            if (path == "tables:getOwnerRevisions") {
+                return HttpTextResponse(200, "{\"status\":\"success\",\"value\":{\"contractVersion\":1,\"viewer\":\"victor\",\"owners\":[{\"owner\":\"victor\",\"revision\":1,\"domains\":{},\"updatedAtMs\":1}]}}")
+            }
+            val page = path.endsWith("Page")
+            val query = QUERY_NAMES[path.removeSuffix("Page")]
                 ?: error("no committed wire golden for $path")
-            return HttpTextResponse(200, goldenFixture("$query.$format.json").readText())
+            val raw = goldenFixture("$query.$format.json").readText()
+            if (!page) return HttpTextResponse(200, raw)
+            val value = Json.parseToJsonElement(raw).jsonObject.getValue("value").jsonObject
+            val args = request.getValue("args").jsonObject
+            val owner = args.getValue("owner").jsonPrimitive.content
+            val rows = value["rows"] ?: kotlinx.serialization.json.JsonArray(emptyList())
+            return HttpTextResponse(200, "{\"status\":\"success\",\"value\":{\"contractVersion\":1,\"owner\":\"$owner\",\"rows\":$rows,\"nextCursor\":null,\"isDone\":true,\"domainRevision\":1}}")
         }
     }
 
     private companion object {
         const val DEPLOYMENT = "https://example.invalid"
         val QUERY_NAMES = mapOf(
-            "tables:rowCounts" to "rowCounts",
             "tables:listTransactions" to "listTransactions",
             "tables:listTodos" to "listTodos",
             "tables:listBtcBuys" to "listBtcBuys",

@@ -5,6 +5,11 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.TypeConverter
+import com.sats21m.vogelvault.domain.BtcBalance
+import com.sats21m.vogelvault.domain.BtcBillPay
+import com.sats21m.vogelvault.domain.BtcTransfer
+import com.sats21m.vogelvault.domain.Budget
+import com.sats21m.vogelvault.domain.IncomeEntry
 import com.sats21m.vogelvault.domain.FamilyMember
 
 enum class SnapshotAuthorization(val key: String) {
@@ -45,6 +50,19 @@ class CacheTypeConverters {
             "Unknown snapshot freshness: $key"
         }
 }
+
+/** Atomic read-model commit marker. Rows are visible only after this record exists. */
+@Entity(
+    tableName = "cache_generations",
+    primaryKeys = ["id"],
+    indices = [Index(value = ["viewer_key", "credential_epoch", "committed_at_ms"])],
+)
+data class CacheGeneration(
+    val id: Long,
+    @ColumnInfo(name = "viewer_key") val viewerKey: String,
+    @ColumnInfo(name = "credential_epoch") val credentialEpoch: Long,
+    @ColumnInfo(name = "committed_at_ms") val committedAtMs: Long,
+)
 
 /**
  * One fetch of one logical Convex query.
@@ -102,8 +120,12 @@ data class CachedTransactionEntity(
     val date: String,
     val month: String,
     val merchant: String,
-    /** Raw signed amount only. Spend projections are derived by the current domain model after reads. */
+    /** Raw signed amount retained for legacy cache rows. */
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
+    /** Canonical Contract 3 projections, nullable for pre-projection cache rows. */
+    @ColumnInfo(name = "spend_amount") val spendAmount: Long? = null,
+    @ColumnInfo(name = "display_spend_amount") val displaySpendAmount: Long? = null,
+    @ColumnInfo(name = "has_opposite_spend_sign") val hasOppositeSpendSign: Boolean? = null,
     val category: String,
     val card: String?,
     val note: String?,
@@ -214,6 +236,111 @@ data class CachedBtcAccountEntity(
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
 )
 
+/** The five projections that were added to the encrypted nine-slice ledger. */
+@Entity(
+    tableName = "cached_budgets",
+    primaryKeys = ["query_key", "generation"],
+    foreignKeys = [
+        ForeignKey(
+            entity = QuerySnapshotEntity::class,
+            parentColumns = ["query_key", "generation"],
+            childColumns = ["query_key", "generation"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["query_key", "generation"])],
+)
+data class CachedBudgetEntity(
+    @ColumnInfo(name = "query_key") val queryKey: String,
+    val generation: Long,
+    /** JSON is used only for the nested category and income document shape. */
+    val payload: String?,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "cached_income",
+    primaryKeys = ["query_key", "generation", "income_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = QuerySnapshotEntity::class,
+            parentColumns = ["query_key", "generation"],
+            childColumns = ["query_key", "generation"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["query_key", "generation"])],
+)
+data class CachedIncomeEntity(
+    @ColumnInfo(name = "query_key") val queryKey: String,
+    val generation: Long,
+    @ColumnInfo(name = "income_id") val incomeId: String,
+    val payload: String,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "cached_btc_bill_pays",
+    primaryKeys = ["query_key", "generation", "bill_pay_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = QuerySnapshotEntity::class,
+            parentColumns = ["query_key", "generation"],
+            childColumns = ["query_key", "generation"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["query_key", "generation"])],
+)
+data class CachedBtcBillPayEntity(
+    @ColumnInfo(name = "query_key") val queryKey: String,
+    val generation: Long,
+    @ColumnInfo(name = "bill_pay_id") val billPayId: String,
+    val payload: String,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "cached_btc_transfers",
+    primaryKeys = ["query_key", "generation", "transfer_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = QuerySnapshotEntity::class,
+            parentColumns = ["query_key", "generation"],
+            childColumns = ["query_key", "generation"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["query_key", "generation"])],
+)
+data class CachedBtcTransferEntity(
+    @ColumnInfo(name = "query_key") val queryKey: String,
+    val generation: Long,
+    @ColumnInfo(name = "transfer_id") val transferId: String,
+    val payload: String,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "cached_btc_balances",
+    primaryKeys = ["query_key", "generation"],
+    foreignKeys = [
+        ForeignKey(
+            entity = QuerySnapshotEntity::class,
+            parentColumns = ["query_key", "generation"],
+            childColumns = ["query_key", "generation"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["query_key", "generation"])],
+)
+data class CachedBtcBalanceEntity(
+    @ColumnInfo(name = "query_key") val queryKey: String,
+    val generation: Long,
+    val payload: String?,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+)
+
 /** Rows accepted from the transport before a query generation is assigned. */
 data class TransactionCacheRow(
     val sourceFile: String,
@@ -222,8 +349,11 @@ data class TransactionCacheRow(
     val date: String,
     val month: String,
     val merchant: String,
-    /** Raw signed amount only; never persist spendAmount or displaySpendAmount here. */
+    /** Raw signed amount plus optional canonical projections from the live row. */
     val amountCents: Long,
+    val spendAmount: Long? = null,
+    val displaySpendAmount: Long? = null,
+    val hasOppositeSpendSign: Boolean? = null,
     val category: String,
     val card: String? = null,
     val note: String? = null,
@@ -288,6 +418,50 @@ data class BtcAccountCacheRow(
     val updatedAtMs: Long,
 )
 
+data class BudgetCacheRow(val value: Budget?, val updatedAtMs: Long)
+data class IncomeCacheRow(val value: IncomeEntry, val updatedAtMs: Long)
+data class BtcBillPayCacheRow(val value: BtcBillPay, val updatedAtMs: Long)
+data class BtcTransferCacheRow(val value: BtcTransfer, val updatedAtMs: Long)
+data class BtcBalanceCacheRow(val value: BtcBalance?, val updatedAtMs: Long)
+
+internal fun BudgetCacheRow.inSnapshot(queryKey: String, generation: Long) = CachedBudgetEntity(
+    queryKey = queryKey,
+    generation = generation,
+    payload = CachePayloadCodec.encodeBudget(value),
+    updatedAtMs = updatedAtMs,
+)
+
+internal fun IncomeCacheRow.inSnapshot(queryKey: String, generation: Long) = CachedIncomeEntity(
+    queryKey = queryKey,
+    generation = generation,
+    incomeId = value.id,
+    payload = CachePayloadCodec.encodeIncome(value),
+    updatedAtMs = updatedAtMs,
+)
+
+internal fun BtcBillPayCacheRow.inSnapshot(queryKey: String, generation: Long) = CachedBtcBillPayEntity(
+    queryKey = queryKey,
+    generation = generation,
+    billPayId = value.id,
+    payload = CachePayloadCodec.encodeBillPay(value),
+    updatedAtMs = updatedAtMs,
+)
+
+internal fun BtcTransferCacheRow.inSnapshot(queryKey: String, generation: Long) = CachedBtcTransferEntity(
+    queryKey = queryKey,
+    generation = generation,
+    transferId = value.id,
+    payload = CachePayloadCodec.encodeTransfer(value),
+    updatedAtMs = updatedAtMs,
+)
+
+internal fun BtcBalanceCacheRow.inSnapshot(queryKey: String, generation: Long) = CachedBtcBalanceEntity(
+    queryKey = queryKey,
+    generation = generation,
+    payload = CachePayloadCodec.encodeBalance(value),
+    updatedAtMs = updatedAtMs,
+)
+
 internal fun TransactionCacheRow.inSnapshot(
     queryKey: String,
     generation: Long,
@@ -301,6 +475,9 @@ internal fun TransactionCacheRow.inSnapshot(
     month = month,
     merchant = merchant,
     amountCents = amountCents,
+    spendAmount = spendAmount,
+    displaySpendAmount = displaySpendAmount,
+    hasOppositeSpendSign = hasOppositeSpendSign,
     category = category,
     card = card,
     note = note,

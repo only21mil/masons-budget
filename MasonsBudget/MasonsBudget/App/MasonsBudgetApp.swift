@@ -1,3 +1,4 @@
+import Combine
 import SwiftData
 import SwiftUI
 import os
@@ -82,9 +83,9 @@ struct MasonsBudgetApp: App {
     @State private var syncRetry = ConvexSyncRetryController()
     @State private var syncWindows = ConvexSyncWindowPresence()
     @State private var foregroundSyncTask: Task<Void, Never>?
-    @State private var profileSyncTask: Task<Void, Never>?
     @State private var foregroundSyncID = UUID()
-    @State private var profileSyncID = UUID()
+    @State private var credentialEpoch = CredentialEpoch.value
+    @State private var credentialDiagnostic: String?
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceModeRaw) ?? .system
@@ -107,7 +108,13 @@ struct MasonsBudgetApp: App {
             ZStack {
                 if authentication.isUnlocked {
                     ContentView()
-                        .task {
+                        // Owns the one full sync per profile or credential
+                        // change; the selectedMember onChange below only
+                        // invalidates in-flight work.
+                        .task(id: "\(selectedMember)-\(credentialEpoch)") {
+                            let childScrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded()
+                            _ = await CredentialScrubber.scrubIfDeviceAuthenticated()
+                            credentialDiagnostic = CredentialScrubber.adminTokenDiagnostic(childScrubbed: childScrubbed)
                             await syncFromConvex()
                             guard authentication.isUnlocked, !Task.isCancelled else { return }
                             startPriceRefresh()
@@ -170,13 +177,19 @@ struct MasonsBudgetApp: App {
             }
             #endif
             .onChange(of: selectedMember) { _, member in
+                // The ContentView `.task(id:)` restarts for the new member
+                // and runs the single full sync; starting another one here
+                // downloaded every file twice on each profile switch.
                 ConvexSyncExecutionGate.shared.invalidateSession()
                 authentication.profileChanged(to: member)
                 syncRetry.cancel()
                 cancelAppSyncTasks()
-                if authentication.isUnlocked {
-                    startProfileSync()
-                }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: CredentialEpoch.didChange)
+                    .receive(on: DispatchQueue.main),
+            ) { _ in
+                credentialEpoch = CredentialEpoch.value
             }
             .onChange(of: authentication.isUnlocked) { _, unlocked in
                 if !unlocked {
@@ -197,6 +210,18 @@ struct MasonsBudgetApp: App {
             .environmentObject(taskUndoStore)
             .themed()
             .preferredColorScheme(appearanceMode.colorScheme)
+            .overlay(alignment: .top) {
+                if let credentialDiagnostic {
+                    Text(credentialDiagnostic)
+                        .ledgerType(.rowPrimary)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                        .padding(.top, 8)
+                }
+            }
             }
         }
         .modelContainer(sharedModelContainer)
@@ -219,24 +244,10 @@ struct MasonsBudgetApp: App {
     }
 
     @MainActor
-    private func startProfileSync() {
-        profileSyncTask?.cancel()
-        let id = UUID()
-        profileSyncID = id
-        profileSyncTask = Task { @MainActor in
-            defer { if profileSyncID == id { profileSyncTask = nil } }
-            await syncFromConvex()
-        }
-    }
-
-    @MainActor
     private func cancelAppSyncTasks() {
         foregroundSyncTask?.cancel()
         foregroundSyncTask = nil
         foregroundSyncID = UUID()
-        profileSyncTask?.cancel()
-        profileSyncTask = nil
-        profileSyncID = UUID()
     }
 
     @MainActor
@@ -351,11 +362,12 @@ struct MasonsBudgetApp: App {
         defer {
             windows.subscriptionEnded(windowID) { retryController.cancel() }
         }
-        let args = ConvexClient.authenticatedArguments(
-            endpoint: "api/query",
-            args: [:],
-            syncToken: ConvexConfig.syncToken,
-            readToken: ConvexConfig.readToken
+        let args = ConvexSubscriptionClient.ownerRevisionArguments(
+            viewer: (AppWritebackConfig.boundProfile ?? FamilyMember(rawValue: selectedMember) ?? .victor).rawValue,
+            hasBoundDevice: AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil,
+            deviceID: AppWritebackConfig.deviceID,
+            deviceToken: AppWritebackConfig.deviceToken,
+            readToken: ConvexConfig.readToken,
         )
         await withTaskCancellationHandler {
             for await versions in client.subscribeVersions(authArgs: args) {

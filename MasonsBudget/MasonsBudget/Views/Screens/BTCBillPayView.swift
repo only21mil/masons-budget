@@ -14,6 +14,12 @@ struct BTCBillPayView: View {
     @State private var writeMessage: String?
     @State private var isDeleting = false
     @Environment(\.modelContext) private var modelContext
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    /// Contract 7.2: Compose and Delete are locked off the tailnet.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError, otherwiseEnabled: AppWritebackConfig.canWriteBitcoin)
+    }
 
     private var unit: DisplayUnit {
         DisplayUnit(rawValue: displayUnitRaw) ?? .btc
@@ -24,7 +30,7 @@ struct BTCBillPayView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var visibleBillPays: [BTCBillPay] {
@@ -41,21 +47,27 @@ struct BTCBillPayView: View {
                 ScreenHeader(title: "Bill Pay", eyebrow: "Pay Bills in Bitcoin") {
                     if activeMember.isAdult {
                         Button("COMPOSE") { showCompose = true }
-                            .disabled(!AppWritebackConfig.canWriteBitcoin)
+                            .disabled(!canWrite)
                             .ledgerType(.button)
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(canWrite ? theme.accent : theme.textFaint)
                             .buttonStyle(.plain)
                     }
                 }
 
                 if activeMember.isAdult { DeviceWriteSetupPrompt().padding(.horizontal, ledgerTokens.metrics.screenGutter) }
+                if activeMember.isAdult && ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                    TailnetWriteLockNote()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                        .padding(.bottom, 8)
+                }
                 if let writeMessage { Text(writeMessage).foregroundStyle(theme.warn) }
                 summaryCard
                     .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                     .padding(.bottom, AppLayout.cardSpacing)
 
                 if visibleBillPays.isEmpty && activeMember.isAdult {
-                    Button("Record a bill payment") { showCompose = true }.disabled(!AppWritebackConfig.canWriteBitcoin).padding(ledgerTokens.metrics.screenGutter)
+                    Button("Record a bill payment") { showCompose = true }.disabled(!canWrite).padding(ledgerTokens.metrics.screenGutter)
                 }
                 ForEach(grouped, id: \.0) { month, billPays in
                     VStack(alignment: .leading, spacing: 8) {
@@ -66,9 +78,11 @@ struct BTCBillPayView: View {
 
                         VStack(spacing: 0) {
                             ForEach(Array(billPays.enumerated()), id: \.element.id) { idx, bp in
+                                // A row tap only offers Delete, so it is
+                                // locked off the tailnet with the other writes.
                                 Button { selectedBillPay = bp } label: { billPayRow(bp) }
                                     .buttonStyle(.plain)
-                                    .disabled(isDeleting)
+                                    .disabled(isDeleting || !ReadConnectionStatus.allowsWrite(lastReadError: lastReadError))
                                     .ledgerRowReveal(index: idx)
                                 if idx < billPays.count - 1 {
                                     Hairline(indent: 56)
@@ -93,6 +107,12 @@ struct BTCBillPayView: View {
         ), titleVisibility: .visible) {
             if let billPay = selectedBillPay {
                 Button("Delete \(billPay.merchant)", role: .destructive) {
+                    // A confirmation raised before the tailnet dropped must
+                    // not start a write now.
+                    if let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+                        writeMessage = lockNote
+                        return
+                    }
                     isDeleting = true
                     AppWriteSyncService.deleteBitcoinEntry(.billPay, id: billPay.id, owner: billPay.ownerMember,
                                                            baseUpdatedAtMs: billPay.updatedAtMs) { result in
@@ -208,6 +228,7 @@ struct BTCBillPayComposeView: View {
     @State private var isSaving = false
     @State private var writeMessage: String?
     @AppStorage("selected_family_member") private var memberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     private var householdCategories: [String] {
         let member = FamilyMember(rawValue: memberRaw) ?? .victor
@@ -216,8 +237,10 @@ struct BTCBillPayComposeView: View {
     }
 
     private var parsedPrice: Decimal { Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) ?? 0 }
+    /// Contract 7.2: also false off the tailnet, which `save()` re-checks.
     private var canSave: Bool {
-        AppWritebackConfig.canWriteBitcoin && !isSaving && (FamilyMember(rawValue: memberRaw)?.isAdult == true) &&
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) &&
+            AppWritebackConfig.canWriteBitcoin && !isSaving && (FamilyMember(rawValue: memberRaw)?.isAdult == true) &&
             !merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && parsedAmount > 0 &&
             (try? ConvexClient.exactMinorUnits(parsedAmount, field: "billPay.amount")) != nil &&
             (Int64(sats) ?? 0) > 0 && parsedPrice > 0 &&
@@ -262,6 +285,7 @@ struct BTCBillPayComposeView: View {
                     DeviceWriteSetupPrompt()
                         .ledgerType(.button)
                         .tint(theme.accent)
+                    TailnetWriteLockNote()
                     Text("Record a payment you made in River. Enter the exact sats and fee from its receipt.")
                         .ledgerType(.rowMeta).padding(.horizontal, ledgerTokens.metrics.screenGutter)
 

@@ -48,6 +48,7 @@ internal fun BudgetPlanCarryAction(
     unavailableReason: String? = null,
 ) {
     val application = LocalContext.current.applicationContext as? VaultApplication ?: return
+    val isOffTailnet = LocalOffTailnetWrites.current
     val gateway = remember(application) { application.budgetPlanCarryGateway }
     // Keyed on the trusted month as well, so a recomposition after midnight
     // re-decides rather than serving the intent computed for yesterday.
@@ -94,6 +95,7 @@ internal fun BudgetPlanCarryAction(
             style = tokens.type.body,
             color = tokens.colors.foregroundSecondary,
         )
+        OffTailnetWriteNote(isOffTailnet)
         unavailableReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Row(horizontalArrangement = Arrangement.spacedBy(VaultSpace.sm)) {
             VaultButton(
@@ -102,7 +104,7 @@ internal fun BudgetPlanCarryAction(
                 } else {
                     stringResource(R.string.budget_plan_copy_action, fromName, toName)
                 },
-                enabled = !submitting && unavailableReason == null,
+                enabled = !submitting && unavailableReason == null && !isOffTailnet,
                 onClick = {
                     if (!confirming) {
                         confirming = true

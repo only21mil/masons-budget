@@ -105,7 +105,7 @@ struct NetWorthView: View {
                         RequiredFinancialSourceView(
                             title: "Net Worth",
                             message: "A Bitcoin balance and an available Bitcoin price are needed to calculate net worth.",
-                            showsSyncSetupGuidance: ContentView.readSyncMessage(hasReadToken: ConvexConfig.hasReadToken, lastError: lastReadError) == nil,
+                            showsSyncSetupGuidance: ContentView.readSyncMessage(hasReadToken: ConvexConfig.hasReadCredential, lastError: lastReadError) == nil,
                         )
                         .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                     }

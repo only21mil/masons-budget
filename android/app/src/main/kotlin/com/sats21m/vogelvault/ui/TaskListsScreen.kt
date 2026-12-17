@@ -82,6 +82,7 @@ internal fun TaskListsScreen(
     zoneId: ZoneId = ZoneId.systemDefault(),
     nowMillis: () -> Long = System::currentTimeMillis,
     adaptive: Boolean = false,
+    isOffTailnet: Boolean = false,
 ) {
     // Disposing this subtree on a profile change cancels in-flight UI work and
     // removes drafts/snackbars before another family member's Tasks screen draws.
@@ -93,6 +94,7 @@ internal fun TaskListsScreen(
             zoneId = zoneId,
             nowMillis = nowMillis,
             adaptive = adaptive,
+            isOffTailnet = isOffTailnet || state.writesUnavailableOffTailnet || LocalOffTailnetWrites.current,
         )
     }
 }
@@ -105,6 +107,7 @@ private fun ProfileTaskListsScreen(
     zoneId: ZoneId,
     nowMillis: () -> Long,
     adaptive: Boolean,
+    isOffTailnet: Boolean,
 ) {
     val colors = LocalLedgerTheme.current.colors
     // ScreenHost has already scoped this handoff to the active profile.
@@ -146,6 +149,7 @@ private fun ProfileTaskListsScreen(
             }
         },
         nowMillis = nowMillis,
+        writesAllowed = !isOffTailnet,
     )
     LaunchedEffect(todos, writes) {
         localTodos = writes.filterIncoming(todos)
@@ -173,7 +177,7 @@ private fun ProfileTaskListsScreen(
     val route = TaskListRoute.entries.firstOrNull { it.name == routeName } ?: TaskListRoute.HUB
     val actions = TaskRowActions(
         readOnlySelection = adaptive,
-        enabled = { credentialStored && it.id !in writes.busyIds },
+        enabled = { writeControlEnabled(credentialStored, isOffTailnet) && it.id !in writes.busyIds },
         deletePending = writes.deletePending,
         revealKey = slice.updatedAt,
         onToggleDone = { todo ->
@@ -202,6 +206,7 @@ private fun ProfileTaskListsScreen(
     if (addingTask) {
         AddTaskSheet(
             owner = state.activeProfile,
+            isOffTailnet = isOffTailnet,
             onDismiss = { addingTask = false },
             onSaved = { title ->
                 writeNotice = "Task added: $title"
@@ -220,7 +225,7 @@ private fun ProfileTaskListsScreen(
     editing?.let { todo ->
         TodoEditDialog(
             todo = todo,
-            writeEnabled = credentialStored,
+            writeEnabled = writeControlEnabled(credentialStored, isOffTailnet),
             busy = todo.id in writes.busyIds,
             onDismiss = { editing = null },
             onSave = { changed ->
@@ -252,8 +257,9 @@ private fun ProfileTaskListsScreen(
         VaultButton(
             label = stringResource(R.string.tasks_add),
             onClick = { addingTask = true },
-            enabled = credentialStored,
+            enabled = writeControlEnabled(credentialStored, isOffTailnet),
         )
+        OffTailnetWriteNote(isOffTailnet)
         if (!credentialStored) {
             TodoWriteReprovisionCard()
         }
@@ -297,7 +303,10 @@ private fun ProfileTaskListsScreen(
             Column(Modifier.padding(VaultSpace.md), verticalArrangement = Arrangement.spacedBy(VaultSpace.md)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { selectedTaskKey = null }) { Text("Back") }
-                    TextButton(onClick = { editing = selectedTask }, enabled = credentialStored) { Text("Edit") }
+                    TextButton(
+                        onClick = { editing = selectedTask },
+                        enabled = writeControlEnabled(credentialStored, isOffTailnet),
+                    ) { Text("Edit") }
                 }
                 Text(selectedTask.title, style = MaterialTheme.typography.headlineSmall)
                 selectedTask.due?.let { Text(it) }

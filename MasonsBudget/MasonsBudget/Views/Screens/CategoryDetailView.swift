@@ -8,8 +8,10 @@ struct CategoryDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("display_unit") private var displayUnitRaw = DisplayUnit.btc.rawValue
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     @Bindable var category: BudgetCategory
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var billPays: [BTCBillPay]
 
     let selectedMonth: Date
     @State private var monthlyBudget: String
@@ -34,7 +36,7 @@ struct CategoryDetailView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var categoryTransactions: [Transaction] {
@@ -44,6 +46,16 @@ struct CategoryDetailView: View {
             category: category.displayName,
             selectedMonth: selectedMonth,
         )
+    }
+
+    private var categoryBillPays: [BTCBillPay] {
+        let id = BudgetSpendContract.categoryIdentity(category.displayName)
+        return billPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                Calendar.current.isDate($0.date, equalTo: selectedMonth, toGranularity: .month) &&
+                BudgetSpendContract.categoryIdentity($0.category) == id &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }
     }
 
     private var canDelete: Bool {
@@ -60,8 +72,8 @@ struct CategoryDetailView: View {
     ) -> [Transaction] {
         transactions.filter {
             member.sharesNetWorth(with: $0.ownerMember) &&
-                LedgerMapper.wireBudgetCategoryName(from: $0.category, owner: $0.ownerMember) ==
-                LedgerMapper.wireBudgetCategoryName(from: category, owner: member) &&
+                BudgetSpendContract.categoryIdentity(LedgerMapper.wireBudgetCategoryName(from: $0.category, owner: $0.ownerMember)) ==
+                BudgetSpendContract.categoryIdentity(LedgerMapper.wireBudgetCategoryName(from: category, owner: member)) &&
                 calendar.isDate($0.date, equalTo: selectedMonth, toGranularity: .month)
         }
     }
@@ -72,7 +84,10 @@ struct CategoryDetailView: View {
                 ScreenHeader(title: category.displayName, eyebrow: "Budget category")
 
                 VStack(alignment: .leading, spacing: 8) {
-                    let spent = categoryTransactions.reduce(Decimal(0)) { $0 + $1.spendAmount }
+                    let spent = categoryTransactions
+                        .filter { $0.isSpend && !BudgetSpendContract.isExcluded($0.category) }
+                        .reduce(Decimal(0)) { $0 + $1.amount } +
+                        categoryBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
                     Text("Spent \(AppFormatter.formatCurrency(spent))")
                         .ledgerType(.rowFigure)
                     Text("Limit \(AppFormatter.formatCurrency(category.monthlyBudget)) · Remaining \(AppFormatter.formatCurrency(category.monthlyBudget - spent))")
@@ -112,6 +127,14 @@ struct CategoryDetailView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 12)
                     }
+                    if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                        HStack {
+                            TailnetWriteLockNote()
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
 
                     Hairline()
 
@@ -120,7 +143,7 @@ struct CategoryDetailView: View {
                             .ledgerType(.rowPrimary)
                             .foregroundStyle(theme.textMuted)
                         Spacer()
-                        Text("\(categoryTransactions.count)")
+                        Text("\(categoryTransactions.count + categoryBillPays.count)")
                             .ledgerType(.rowFigure)
                             .foregroundStyle(theme.text)
                     }
@@ -165,6 +188,26 @@ struct CategoryDetailView: View {
                 .glassCard(padding: 0, radius: AppLayout.radiusMedium)
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
 
+                if !categoryBillPays.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(categoryBillPays, id: \.id) { billPay in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(billPay.merchant).ledgerType(.rowPrimary).foregroundStyle(theme.text)
+                                    Text("Bill pay · fee \(AppFormatter.formatCurrency(billPay.effectiveFeeUSD))")
+                                        .ledgerType(.rowMeta).foregroundStyle(theme.textMuted)
+                                }
+                                Spacer()
+                                Text(AppFormatter.formatCurrency(billPay.amountUSD + billPay.effectiveFeeUSD))
+                                    .ledgerType(.rowFigure).foregroundStyle(theme.text)
+                            }
+                            .padding(14)
+                        }
+                    }
+                    .glassCard(padding: 0, radius: AppLayout.radiusMedium)
+                    .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                }
+
                 if canDelete {
                     VStack(alignment: .leading, spacing: 10) {
                         if let message = deletion.message {
@@ -184,7 +227,10 @@ struct CategoryDetailView: View {
                             .padding(.vertical, 12)
                         }
                         .buttonStyle(.bordered)
-                        .disabled(deletion.isDeleting)
+                        .disabled(!ReadConnectionStatus.allowsWrite(
+                            lastReadError: lastReadError,
+                            otherwiseEnabled: !deletion.isDeleting,
+                        ))
                     }
                     .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                 }
@@ -201,7 +247,10 @@ struct CategoryDetailView: View {
                     Button(writeFeedback.isSaving ? "Saving…" : "Save") { save() }
                         .ledgerType(.button)
                         .foregroundStyle(theme.accent)
-                        .disabled(writeFeedback.isSaving)
+                        .disabled(!ReadConnectionStatus.allowsWrite(
+                            lastReadError: lastReadError,
+                            otherwiseEnabled: !writeFeedback.isSaving,
+                        ))
                 }
             }
             .alert("Delete \(category.displayName)?", isPresented: $showDeleteConfirmation) {
@@ -223,6 +272,7 @@ struct CategoryDetailView: View {
     }
 
     private func save() {
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         let clean = monthlyBudget
             .replacingOccurrences(of: "$", with: "")
             .replacingOccurrences(of: ",", with: "")
@@ -253,6 +303,7 @@ struct CategoryDetailView: View {
     }
 
     private func deleteCategory() {
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         deletion.begin()
         let viewer = activeMember
         let categoryName = category.displayName

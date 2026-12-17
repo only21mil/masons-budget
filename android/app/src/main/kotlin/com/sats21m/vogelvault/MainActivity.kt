@@ -45,6 +45,7 @@ import com.sats21m.vogelvault.ui.VaultViewModel
 import com.sats21m.vogelvault.ui.deviceAuthenticationPromptInfo
 import com.sats21m.vogelvault.ui.purgeExportedCsvFiles
 import com.sats21m.vogelvault.ui.requiresOnboarding
+import com.sats21m.vogelvault.ui.pollOwnerRevisionsPeriodically
 import com.sats21m.vogelvault.ui.refreshMarketQuotesPeriodically
 import com.sats21m.vogelvault.ui.theme.LedgerPalettes
 import com.sats21m.vogelvault.ui.theme.LedgerTheme
@@ -76,6 +77,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     private lateinit var biometricPrompt: BiometricPrompt
     private lateinit var model: VaultViewModel
     private lateinit var budgetNotifications: BudgetNotificationController
+    private val tailscaleInstalled = mutableStateOf(false)
 
     /**
      * The receiver of a profile-switch request.
@@ -124,7 +126,12 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
         model = ViewModelProvider(this, app.viewModelFactory)[VaultViewModel::class.java]
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                refreshMarketQuotesPeriodically(refresh = model::refreshActiveProfile)
+                launch {
+                    refreshMarketQuotesPeriodically(refresh = { model.refreshActiveProfile() })
+                }
+                launch {
+                    pollOwnerRevisionsPeriodically(poll = { model.pollOwnerRevisionsAndRefresh() })
+                }
             }
         }
         authenticationCoordinator = VaultAuthenticationCoordinator(
@@ -222,6 +229,8 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
                             // row-refresh trigger without resetting profile-scoped
                             // navigation state as a real profile switch does.
                             onWriteSucceeded = model::refreshActiveProfile,
+                            // Hidden unless the Tailscale app can actually be launched.
+                            onOpenTailscale = if (tailscaleInstalled.value) ::openTailscale else null,
                             displayUnit = displayUnit,
                             onDisplayUnitChange = { next ->
                                 displayUnit = next
@@ -244,6 +253,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
 
     override fun onResume() {
         super.onResume()
+        tailscaleInstalled.value = tailscaleLaunchIntent() != null
         lockController.foregrounded()
         publishLockState()
         requestAppUnlock()
@@ -278,6 +288,14 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     private fun systemIsDark(): Boolean =
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
+
+    private fun tailscaleLaunchIntent(): Intent? =
+        runCatching { packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE) }.getOrNull()
+
+    private fun openTailscale() {
+        val intent = tailscaleLaunchIntent() ?: return
+        runCatching { startActivity(intent) }
+    }
 
     private fun applyLedgerSystemBars(treatment: LedgerTreatment) {
         val appearance = ledgerSystemBarAppearance(treatment)
@@ -340,6 +358,7 @@ class MainActivity : FragmentActivity(), ConnectionAuthenticationHost {
     }
 
     private companion object {
+        const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         const val DISPLAY_PREFERENCES = "display_preferences"
         const val DISPLAY_UNIT_KEY = "display_unit"
     }

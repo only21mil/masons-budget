@@ -104,6 +104,15 @@ async function seedLedger(instance: T, activated: boolean) {
       ...(activated ? { postingActivatedAtMs: 1 } : {}),
       updatedAtMs: 10,
     });
+    for (const [owner, sourceFile, categories] of [
+      ["victor", "budget", [{ name: "Bills", budgetCents: 100_000n }, { name: "Spending", budgetCents: 100_000n }]],
+      ["mason", "mason-budget", [{ name: "Spending", budgetCents: 100_000n }]],
+    ] as const) {
+      await ctx.db.insert("budgetDocuments", {
+        sourceFile, owner, month: "2026-08", coinbaseOneBalanceCents: 0n,
+        categories: [...categories], mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 10,
+      });
+    }
     for (const account of accounts) {
       await ctx.db.insert("btcAccounts", {
         ...account,
@@ -1158,7 +1167,7 @@ describe("Bitcoin balance posting", () => {
         merchant: "Utility",
         category: "Bills",
         budgetEffect: "budget_category",
-        amountUsdCents: 10_000n,
+        amountUsdCents: 3_000n,
         btcSpentSats: 30_000n,
         btcPriceCents: 10_000_000n,
         feeUsdCents: 0n,

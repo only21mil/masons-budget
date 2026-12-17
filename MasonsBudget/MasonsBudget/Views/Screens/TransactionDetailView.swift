@@ -7,6 +7,7 @@ struct TransactionDetailView: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     @Query(sort: \BudgetCategory.sortOrder) private var categories: [BudgetCategory]
     @Bindable var transaction: Transaction
 
@@ -48,6 +49,11 @@ struct TransactionDetailView: View {
                 ScreenHeader(title: "Transaction", eyebrow: transaction.createdBy.uppercased())
                 if let writeMessage {
                     Text(writeMessage).foregroundStyle(theme.warn).padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                }
+                if !canWrite {
+                    TailnetWriteLockNote()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                 }
 
                 VStack(spacing: 0) {
@@ -134,6 +140,8 @@ struct TransactionDetailView: View {
                 .background(theme.dangerSoft)
                 .clipShape(RoundedRectangle(cornerRadius: AppLayout.radiusSmall))
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                .disabled(!canWrite)
+                .opacity(canWrite ? 1 : 0.5)
             }
             .padding(.bottom, 100)
         }
@@ -146,7 +154,8 @@ struct TransactionDetailView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
                         .ledgerType(.button)
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(canWrite ? theme.accent : theme.textFaint)
+                        .disabled(!canWrite)
                 }
             }
             .disabled(isSaving)
@@ -163,6 +172,13 @@ struct TransactionDetailView: View {
             } message: {
                 Text("This removes the transaction and syncs the delete.")
             }
+    }
+
+    /// Contract 7.2: Save and Delete are locked off the tailnet. The action
+    /// functions check again, so a confirmation raised before the tailnet
+    /// dropped cannot start a write.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
     }
 
     private var deleteAmountLabel: String {
@@ -208,7 +224,7 @@ struct TransactionDetailView: View {
     }
 
     private func deleteTransaction() {
-        guard !isSaving else { return }
+        guard !isSaving, canWrite else { return }
         isSaving = true
         writeMessage = nil
         AppWriteSyncService.deleteTransaction(transaction, owner: transaction.ownerMember) { result in
@@ -235,7 +251,7 @@ struct TransactionDetailView: View {
         // Write-path parse: pinned POSIX locale so dot-decimal entry can't
         // inflate in comma-decimal device regions.
         guard let amount = Decimal(string: cleanAmount, locale: Locale(identifier: "en_US_POSIX")) else { return }
-        guard !isSaving else { return }
+        guard !isSaving, canWrite else { return }
         // Keep the persisted row unchanged while the edited draft is pending.
         let candidate = Transaction(
             id: transaction.id, date: date,

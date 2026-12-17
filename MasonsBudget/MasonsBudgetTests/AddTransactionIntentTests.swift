@@ -2,6 +2,21 @@ import Foundation
 import XCTest
 
 final class AddTransactionIntentTests: XCTestCase {
+    func testBTCBuyFeeRejectsNegativeAndMalformedInput() {
+        XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: "-0.01"))
+        XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: "not-a-fee"))
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: "1.25"), 125)
+    }
+
+    func testBTCBuyFeeRejectsTrailingGarbageInsteadOfTruncating() {
+        for malformed in ["1.2x", "1.2.3", "1 2", "1e2", "+1", ".", "1.20 USD", "0x10"] {
+            XCTAssertNil(AddTransactionView.btcBuyFeeCents(from: malformed), malformed)
+        }
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: ""), 0)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: " $1,234.50 "), 123_450)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: ".5"), 50)
+        XCTAssertEqual(AddTransactionView.btcBuyFeeCents(from: "2."), 200)
+    }
     func testDefaultsShareAdultsButIsolateChildrenAndPaymentMethods() throws {
         let suite = "entry-default-tests.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -24,6 +39,62 @@ final class AddTransactionIntentTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         store.set(Data("invalid".utf8), forKey: EntryFormDefaults.key(owner: .mason, method: "sofi_card"))
         XCTAssertEqual(EntryFormDefaults.load(owner: .mason, method: "sofi_card", store: store), EntryFormDefaults())
+    }
+
+    func testTypeSwitchesPreserveTypedFieldsAndOnlyChangeNonBuyMethods() {
+        for to in AddTransactionView.TxType.selectableCases {
+            var form = AddTransactionFormState(
+                txType: .spend, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
+            )
+            let methodChanged = form.switchType(to: to)
+            if to == .income {
+                XCTAssertTrue(methodChanged)
+                XCTAssertEqual(form.method, TransactionSourceCatalog.defaultSource(for: .income))
+            } else {
+                XCTAssertFalse(methodChanged)
+                XCTAssertEqual(form.method, "sofi_card")
+            }
+            XCTAssertEqual(form.merchant, "Typed merchant")
+            XCTAssertEqual(form.selectedCategory, "Typed category")
+        }
+
+        var nonDefaultCard = AddTransactionFormState(
+            txType: .spend, method: "capital_one_vx", merchant: "Typed merchant", selectedCategory: "Typed category",
+        )
+        XCTAssertFalse(nonDefaultCard.switchType(to: .btcBuy))
+        XCTAssertEqual(nonDefaultCard.method, "capital_one_vx")
+        XCTAssertEqual(nonDefaultCard.merchant, "Typed merchant")
+        XCTAssertEqual(nonDefaultCard.selectedCategory, "Typed category")
+
+        var incomeForm = AddTransactionFormState(
+            txType: .income, method: "river", merchant: "Typed income", selectedCategory: "Typed category",
+        )
+        XCTAssertTrue(incomeForm.switchType(to: .spend))
+        XCTAssertEqual(incomeForm.method, "sofi_card")
+        XCTAssertEqual(incomeForm.merchant, "Typed income")
+        XCTAssertEqual(incomeForm.selectedCategory, "Typed category")
+    }
+
+    func testExplicitMethodChangeAppliesSavedDefaults() {
+        var form = AddTransactionFormState(
+            txType: .spend, method: "sofi_card", merchant: "Typed merchant", selectedCategory: "Typed category",
+        )
+        form.applyUserMethodChange(
+            to: "capital_one_vx",
+            defaults: EntryFormDefaults(category: "Travel", merchant: "Saved merchant"),
+            validCategories: ["Travel", "Food"],
+        )
+        XCTAssertEqual(form.method, "capital_one_vx")
+        XCTAssertEqual(form.merchant, "Saved merchant")
+        XCTAssertEqual(form.selectedCategory, "Travel")
+
+        form.applyUserMethodChange(
+            to: "sofi_card",
+            defaults: EntryFormDefaults(category: "Hidden", merchant: "Other merchant"),
+            validCategories: ["Travel", "Food"],
+        )
+        XCTAssertEqual(form.selectedCategory, "")
+        XCTAssertEqual(form.merchant, "Other merchant")
     }
 
     func testUSDIncomeOmitsBitcoinMarkerAndSats() {

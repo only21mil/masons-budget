@@ -33,6 +33,21 @@ class RowReadModelLoaderTest {
         assertEquals(FamilyMember.VICTOR, empty.btcBalanceReadOwner)
     }
 
+    @Test
+    fun `off tailnet failures map to the stable loader diagnosis`() = runBlocking {
+        val model = RowReadModelLoader(
+            FakeRows(
+                transactions = ConvexResult.Failed(ConvexFailure.OffTailnet),
+                income = ConvexResult.Failed(ConvexFailure.OffTailnet),
+                balanceDocuments = ConvexResult.Failed(ConvexFailure.OffTailnet),
+                billPays = ConvexResult.Failed(ConvexFailure.OffTailnet),
+                transfers = ConvexResult.Failed(ConvexFailure.OffTailnet),
+                budget = ConvexResult.Failed(ConvexFailure.OffTailnet),
+            ),
+        ).load(FamilyMember.VICTOR)
+        assertEquals(RowReadFailure.OFF_TAILNET, model.rowReadFailures.single())
+    }
+
     @Test fun `transfer slices distinguish empty complete incomplete and failed reads`() = runBlocking {
         val empty = RowReadModelLoader(FakeRows()).load(FamilyMember.VICTOR)
         assertEquals(Freshness.LIVE, empty.btcTransfers.status)
@@ -687,20 +702,4 @@ private class FakeRows(
         balanceDocumentScope = scope
         return balanceDocuments
     }
-
-    override suspend fun rowCounts(): ConvexResult<RowCounts> =
-        ConvexResult.Ok(
-            RowCounts(
-                transactions = 0,
-                todos = 0,
-                btcBuys = 0,
-                btcBillPays = 0,
-                btcAccounts = 0,
-                income = 0,
-                balanceDocuments = 0,
-                budgetDocuments = 0,
-                btcBalanceDocuments = 0,
-                financeDocuments = 0,
-            ),
-        )
 }

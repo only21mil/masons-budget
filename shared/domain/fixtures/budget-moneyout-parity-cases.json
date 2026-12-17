@@ -1,0 +1,49 @@
+{
+  "contractVersion": 1,
+  "month": "2027-01",
+  "budgets": {
+    "adult": { "owner": "victor", "categories": [
+      { "name": "Groceries", "budgetCents": "50000" },
+      { "name": "Dining", "budgetCents": "20000" },
+      { "name": "Utilities", "budgetCents": "15000" } ] },
+    "mason": { "owner": "mason", "categories": [ { "name": "Dining", "budgetCents": "10000" } ] }
+  },
+  "transactions": [
+    { "id": "t1", "owner": "victor", "date": "2027-01-03", "category": "Groceries", "amountCents": "12345" },
+    { "id": "t2", "owner": "victor", "date": "2027-01-03", "category": "groceries", "amountCents": "1000" },
+    { "id": "t3", "owner": "victor", "date": "2027-01-04", "category": "Groceries", "amountCents": "-2000" },
+    { "id": "t4", "owner": "victor", "date": "2027-01-05", "category": "Income", "amountCents": "500000" },
+    { "id": "t5", "owner": "victor", "date": "2027-01-05", "category": "income", "amountCents": "100" },
+    { "id": "t6", "owner": "victor", "date": "2027-01-06", "category": "Credit Card Payment", "amountCents": "40000" },
+    { "id": "t7", "owner": "rachel", "date": "2027-01-07", "category": "Hobbies", "amountCents": "3000" },
+    { "id": "t8", "owner": "mason",  "date": "2027-01-07", "category": "Dining", "amountCents": "4200" },
+    { "id": "t9", "owner": "victor", "date": "2026-12-31", "category": "Dining", "amountCents": "9999" }
+  ],
+  "billPays": [
+    { "id": "b1", "owner": "victor", "date": "2027-01-03", "category": "Utilities", "budgetEffect": "budget_category", "amountUsdCents": "2975", "feeUsdCents": "25" },
+    { "id": "b2", "owner": "victor", "date": "2027-01-06", "category": "Credit Card Payment", "budgetEffect": "credit_card_payment", "amountUsdCents": "50000", "feeUsdCents": "10" },
+    { "id": "b3", "owner": "rachel", "date": "2027-01-07", "category": "dining", "budgetEffect": "budget_category", "amountUsdCents": "1000", "feeUsdCents": "0" },
+    { "id": "b4", "owner": "victor", "date": "2027-01-07", "category": "Utilities", "amountUsdCents": "800", "feeUsdCents": "5" }
+  ],
+  "expect": {
+    "rachel": {
+      "budget": {
+        "categories": [
+          { "name": "Groceries", "spent": "11345", "remaining": "38655", "isOverBudget": false },
+          { "name": "Dining", "spent": "1000", "remaining": "19000", "isOverBudget": false },
+          { "name": "Utilities", "spent": "3000", "remaining": "12000", "isOverBudget": false } ],
+        "planned": "85000", "actual": "15345", "remaining": "69655",
+        "uncategorised": "3000", "totalSpend": "18345", "overBudgetCount": 0 },
+      "moneyOutByDay": { "2027-01-03": "16345", "2027-01-04": "-2000", "2027-01-05": "0", "2027-01-06": "0", "2027-01-07": "4000" },
+      "moneyOutMonthSum": "18345"
+    },
+    "victor": { "sameAs": "rachel" },
+    "mason": {
+      "budget": { "categories": [ { "name": "Dining", "spent": "4200", "remaining": "5800", "isOverBudget": false } ],
+                  "planned": "10000", "actual": "4200", "remaining": "5800",
+                  "uncategorised": "0", "totalSpend": "4200", "overBudgetCount": 0 },
+      "moneyOutByDay": { "2027-01-07": "4200" }, "moneyOutMonthSum": "4200"
+    }
+  },
+  "regressionNote": "Today's deriveBudgetSpend fails this fixture on t2, t5, t6, b1 (fee) and b3, all of which land in uncategorised or are mis-summed."
+}

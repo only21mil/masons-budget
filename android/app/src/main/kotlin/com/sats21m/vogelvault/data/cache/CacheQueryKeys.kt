@@ -43,6 +43,15 @@ object CacheQueryKeys {
         scope: String,
     ): String = key("btc_accounts", "viewer" to viewer, "scope" to scope)
 
+    fun budget(viewer: String, scope: String): String = key("budget", "viewer" to viewer, "scope" to scope)
+    fun income(viewer: String, month: String? = null, limit: Long? = null): String =
+        key("income", "viewer" to viewer, "month" to month, "limit" to limit?.toString())
+    fun btcBillPays(viewer: String, scope: String, month: String? = null, limit: Long? = null): String =
+        key("btc_bill_pays", "viewer" to viewer, "scope" to scope, "month" to month, "limit" to limit?.toString())
+    fun btcTransfers(viewer: String, scope: String, month: String? = null, limit: Long? = null): String =
+        key("btc_transfers", "viewer" to viewer, "scope" to scope, "month" to month, "limit" to limit?.toString())
+    fun btcBalance(viewer: String, scope: String): String = key("btc_balance", "viewer" to viewer, "scope" to scope)
+
     private fun key(
         kind: String,
         vararg values: Pair<String, String?>,

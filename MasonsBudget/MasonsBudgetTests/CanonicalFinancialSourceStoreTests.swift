@@ -122,7 +122,7 @@ final class CanonicalFinancialSourceStoreTests: XCTestCase {
 /// Holds one request even after cancellation, as a transport that has already
 /// received its response may do. The request's value is captured before waiting.
 private actor FinancialResponseGate {
-    static let paths = ["tables:listBtcBalanceDocuments", "tables:listIncome", "tables:listBtcBillPays"]
+    static let paths = ["tables:listBtcBalanceDocuments", "tables:listIncomePage", "tables:listBtcBillPaysPage"]
 
     private let heldPath: String?
     private let failsWhenReleased: Bool
@@ -156,6 +156,7 @@ private actor FinancialResponseGate {
         let path = try XCTUnwrap(object["path"] as? String)
         let args = try XCTUnwrap(object["args"] as? [String: Any])
         let viewer = try XCTUnwrap(args["viewer"] as? String)
+        let owner = (args["owner"] as? String) ?? viewer
         let amount = value ?? (viewer == "mason" ? 100 : 700)
         guard available else { throw URLError(.userAuthenticationRequired) }
         if !didHold, viewer == "victor", path == heldPath {
@@ -172,27 +173,31 @@ private actor FinancialResponseGate {
         switch path {
         case Self.paths[0]:
             row = [
-                "owner": viewer, "schemaVersion": ConvexTaggedInt64Encoder.encode(1),
+                "owner": owner, "schemaVersion": ConvexTaggedInt64Encoder.encode(1),
                 "asOf": "2099-01-01T00:00:00Z", "accounts": [],
                 "totals": ["sats": money, "exchangeSats": money, "selfCustodySats": zero],
             ]
         case Self.paths[1]:
             row = [
-                "incomeId": "test-income", "owner": viewer, "date": "2099-01-01",
+                "incomeId": "test-income", "owner": owner, "date": "2099-01-01",
                 "month": "2099-01", "amountCents": money, "source": "Test", "updatedAtMs": 1,
             ]
         case Self.paths[2]:
             row = [
-                "billPayId": "test-bill", "owner": viewer, "date": "2099-01-01",
+                "billPayId": "test-bill", "owner": owner, "date": "2099-01-01",
                 "month": "2099-01", "amountUsdCents": money, "btcSpentSats": money,
                 "btcPriceCents": money, "merchant": "Test", "category": "Utilities",
             ]
         default:
             throw URLError(.unsupportedURL)
         }
-        let data = try JSONSerialization.data(withJSONObject: [
-            "status": "success", "value": ["complete": true, "rows": [row]],
-        ])
+        let pageRows: [[String: Any]] = (path == Self.paths[2] && viewer != "mason" && owner != "victor")
+            || (path == Self.paths[1] && viewer == "victor" && owner != "victor")
+            ? [] : [row]
+        let value: [String: Any] = path == Self.paths[1] || path == Self.paths[2]
+            ? ["contractVersion": 1, "owner": owner, "rows": pageRows, "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
+            : ["complete": true, "rows": [row]]
+        let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
         let response = try XCTUnwrap(HTTPURLResponse(
             url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil,
         ))

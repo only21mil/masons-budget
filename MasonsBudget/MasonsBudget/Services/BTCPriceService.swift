@@ -14,9 +14,6 @@ actor BTCPriceService {
     static let change24hKey = "btc_live_price_change_24h"
     static let sourceKey = "btc_live_price_source"
     static let updatedAtKey = "btc_live_price_updated_at"
-    // Legacy callers still accept a numeric fallback. Finance screens require a usable quote.
-    static let fallbackPriceUSD: Decimal = 104_000
-
     private let quotes: MarketQuoteService
     private let log = Logger(subsystem: "com.sats21m.masonsbudget", category: "BTCPrice")
 

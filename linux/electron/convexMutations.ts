@@ -1257,6 +1257,9 @@ function successEnvelope(response: JsonPostResponse): SuccessEnvelope {
 }
 
 type RemoteErrorCode =
+  | "ACCOUNT_IMMUTABLE"
+  | "ACCOUNT_NOT_FOUND"
+  | "CATEGORY_NOT_IN_BUDGET"
   | "CONFIG_MISSING"
   | "DEVICE_ID_CONFLICT"
   | "DEVICE_UNAUTHORIZED"
@@ -1265,6 +1268,7 @@ type RemoteErrorCode =
   | "ENTITY_NOT_FOUND"
   | "OWNER_MISMATCH"
   | "OWNER_SOURCE_MISMATCH"
+  | "INCONSISTENT_BTC_TUPLE"
   | "PAIRING_ALREADY_CLAIMED"
   | "PAIRING_EXPIRED"
   | "PAIRING_NOT_FOUND"
@@ -1275,6 +1279,9 @@ type RemoteErrorCode =
   | "VALIDATION_FAILED"
 
 const REMOTE_ERROR_CODES: ReadonlySet<string> = new Set<RemoteErrorCode>([
+  "ACCOUNT_IMMUTABLE",
+  "ACCOUNT_NOT_FOUND",
+  "CATEGORY_NOT_IN_BUDGET",
   "CONFIG_MISSING",
   "DEVICE_ID_CONFLICT",
   "DEVICE_UNAUTHORIZED",
@@ -1283,6 +1290,7 @@ const REMOTE_ERROR_CODES: ReadonlySet<string> = new Set<RemoteErrorCode>([
   "ENTITY_NOT_FOUND",
   "OWNER_MISMATCH",
   "OWNER_SOURCE_MISMATCH",
+  "INCONSISTENT_BTC_TUPLE",
   "PAIRING_ALREADY_CLAIMED",
   "PAIRING_EXPIRED",
   "PAIRING_NOT_FOUND",
@@ -1357,7 +1365,15 @@ function remoteClassification(
   if (code === "PLAN_EXISTS") return "plan-exists"
   if (code === "ENTITY_NOT_FOUND" || code === "ENTITY_DELETED") return "missing"
   if (code === "ENTITY_CONFLICT") return "conflict"
-  if (code === "OWNER_MISMATCH" || code === "OWNER_SOURCE_MISMATCH" || code === "VALIDATION_FAILED") {
+  if (
+    code === "OWNER_MISMATCH" ||
+    code === "OWNER_SOURCE_MISMATCH" ||
+    code === "VALIDATION_FAILED" ||
+    code === "INCONSISTENT_BTC_TUPLE" ||
+    code === "CATEGORY_NOT_IN_BUDGET" ||
+    code === "ACCOUNT_NOT_FOUND" ||
+    code === "ACCOUNT_IMMUTABLE"
+  ) {
     return "rejected"
   }
   return null
@@ -1539,6 +1555,7 @@ function mutationValue(
     !exactKeys(
       value,
       isUpsert ? ["ok", "entityId", "outcome"] : ["ok", "entityId", "removed"],
+      isUpsert ? ["updatedAtMs"] : [],
     )
   ) {
     throw new InvalidResponse()
@@ -1569,12 +1586,25 @@ function mutationValue(
   if (isUpsert) {
     const outcome = value["outcome"]
     if (outcome !== "inserted" && outcome !== "updated") throw new InvalidResponse()
+    if (Object.hasOwn(value, "updatedAtMs")) {
+      const updatedAtMs = value["updatedAtMs"]
+      if (
+        typeof updatedAtMs !== "number" ||
+        !Number.isSafeInteger(updatedAtMs) ||
+        updatedAtMs < 0
+      ) {
+        throw new InvalidResponse()
+      }
+    }
     return {
       status: "ok",
       requestId: request.requestId,
       kind: request.kind,
       outcome,
       entityId,
+      ...(Object.hasOwn(value, "updatedAtMs")
+        ? { updatedAtMs: value["updatedAtMs"] as number }
+        : {}),
     }
   }
   if (typeof value["removed"] !== "boolean") throw new InvalidResponse()

@@ -20,6 +20,7 @@ import {
 } from "./family.ts"
 import { type Cents, type Sats, parseBtcToSats, parseCents, parseMinorUnits } from "./money.ts"
 import { parseManualFeeUsdCents } from "./manualFee.ts"
+import { categoryIdentity, isExcludedFromSpend, spendContribution } from "./spendRule.ts"
 
 /** Freshness of a slice of the read model, surfaced explicitly in the UI. */
 export type Freshness = "demo" | "live" | "stale" | "error" | "empty" | "loading"
@@ -64,7 +65,7 @@ export interface Transaction {
  * refunds are negative so they reduce actual spend. Income contributes zero.
  */
 export function spendAmount(transaction: Transaction): Cents {
-  if (transaction.category === "Income") return 0n
+  if (categoryIdentity(transaction.category) === "income") return 0n
   return transaction.amount
 }
 
@@ -82,7 +83,7 @@ export function hasOppositeSpendSign(transaction: Transaction): boolean {
 }
 
 export function isSpend(transaction: Transaction): boolean {
-  return transaction.category !== "Income" && transaction.amount !== 0n
+  return !isExcludedFromSpend(transaction.category) && transaction.amount !== 0n
 }
 
 export function normalizeTransaction(raw: Record<string, unknown>, fallbackOwner?: FamilyMember): Transaction {
@@ -679,6 +680,7 @@ export interface BudgetSpend {
    * disagree with the Activity screen for no visible reason.
    */
   readonly uncategorised: Cents
+  readonly totalSpend: Cents
 }
 
 /**
@@ -697,24 +699,28 @@ export function deriveBudgetSpend(
 
   const spentByCategory = new Map<string, Cents>()
   for (const transaction of inMonth) {
-    const spend = spendAmount(transaction)
-    if (spend === 0n) continue
-    spentByCategory.set(transaction.category, (spentByCategory.get(transaction.category) ?? 0n) + spend)
+    const spend = spendContribution({ kind: "transaction", category: transaction.category, amountCents: transaction.amount })
+    if (spend === null || spend === 0n) continue
+    const identity = categoryIdentity(transaction.category)
+    spentByCategory.set(identity, (spentByCategory.get(identity) ?? 0n) + spend)
   }
   for (const billPay of billPays) {
     if (
-      monthOf(billPay.date) !== budget.month ||
-      billPay.budgetEffect !== "budget_category"
+      monthOf(billPay.date) !== budget.month
     ) continue
+    const spend = spendContribution({ kind: "btc_bill_pay", budgetEffect: billPay.budgetEffect, amountUsd: billPay.amountUsd, feeUsd: billPay.feeUsd })
+    if (spend === null) continue
+    const identity = categoryIdentity(billPay.category)
     spentByCategory.set(
-      billPay.category,
-      (spentByCategory.get(billPay.category) ?? 0n) + billPay.amountUsd,
+      identity,
+      (spentByCategory.get(identity) ?? 0n) + spend,
     )
   }
 
   const categories: CategorySpend[] = budget.categories.map((category) => {
-    const spent = spentByCategory.get(category.name) ?? 0n
-    spentByCategory.delete(category.name)
+    const identity = categoryIdentity(category.name)
+    const spent = spentByCategory.get(identity) ?? 0n
+    spentByCategory.delete(identity)
     return {
       name: category.name,
       icon: category.icon,
@@ -740,5 +746,6 @@ export function deriveBudgetSpend(
     remaining: planned - actual,
     overBudgetCount: categories.filter((category) => category.isOverBudget).length,
     uncategorised,
+    totalSpend: actual + uncategorised,
   }
 }

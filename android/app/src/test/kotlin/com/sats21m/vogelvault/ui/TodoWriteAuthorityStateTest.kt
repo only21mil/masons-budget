@@ -6,6 +6,7 @@ import com.sats21m.vogelvault.data.ConvexDeviceCredential
 import com.sats21m.vogelvault.data.ConvexDeviceCredentialSource
 import com.sats21m.vogelvault.data.ConvexDeviceMutationClient
 import com.sats21m.vogelvault.data.HttpTextResponse
+import com.sats21m.vogelvault.data.HttpPoster
 import com.sats21m.vogelvault.data.MutableConvexConfigSource
 import com.sats21m.vogelvault.data.RecordingPoster
 import com.sats21m.vogelvault.domain.FamilyMember
@@ -19,8 +20,81 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.runBlocking
 
 class TodoWriteAuthorityStateTest {
+    @Test
+    fun `delete completed after tailnet loss does not offer Undo or restore`() = runBlocking {
+        val responseReady = CompletableDeferred<Unit>()
+        var restoreCalls = 0
+        val poster = object : HttpPoster {
+            override suspend fun postJson(url: String, body: String): HttpTextResponse {
+                responseReady.await()
+                return if ("restoreTodoFromDevice" in body) {
+                    restoreCalls++
+                    HttpTextResponse(
+                        200,
+                        """{"status":"success","value":{"ok":true,"entityId":"tailnet-task","updatedAtMs":1800000000001}}""",
+                    )
+                } else {
+                    HttpTextResponse(
+                        200,
+                        """{"status":"success","value":{"ok":true,"entityId":"tailnet-task","removed":true}}""",
+                    )
+                }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val snackbar = SnackbarHostState()
+        var writesAllowed = true
+        val state = TodoWriteState(
+            gateway = TodoMutationGateway(
+                ConvexDeviceMutationClient(
+                    configSource = MutableConvexConfigSource(
+                        ConvexConfig(deploymentUrl = "https://todo-device-test.convex.cloud"),
+                    ),
+                    credentialSource = ConvexDeviceCredentialSource {
+                        ConvexDeviceCredential("test-device", "t".repeat(43), FamilyMember.MASON)
+                    },
+                    http = poster,
+                ),
+            ),
+            activeProfile = FamilyMember.MASON,
+            scope = scope,
+            snackbar = snackbar,
+            nowMillis = { 1_800_000_000_000L },
+            onWriteSucceeded = {},
+            onCredentialRejected = { null },
+            deletedMessage = { "deleted" },
+            undoLabel = "Undo",
+            writesAllowed = { writesAllowed },
+        )
+        val todo = TodoItem(
+            id = "tailnet-task",
+            title = "Tailnet task",
+            owner = FamilyMember.MASON,
+            updatedAtMs = 1_800_000_000_000L,
+        )
+
+        state.delete(todo, onRemoved = {}, onRestored = {})
+        writesAllowed = false
+        responseReady.complete(Unit)
+
+        withTimeout(1_000L) {
+            while (snackbar.currentSnackbarData == null) yield()
+        }
+        assertEquals(null, snackbar.currentSnackbarData?.visuals?.actionLabel)
+        snackbar.currentSnackbarData?.dismiss()
+        withTimeout(1_000L) {
+            while (state.deletePending) yield()
+        }
+        assertEquals(0, restoreCalls)
+        scope.cancel()
+    }
+
     @Test
     fun `accepted update keeps cached row blocked until a newer authoritative revision arrives`() {
         val baseRevision = 1_800_000_000_000L

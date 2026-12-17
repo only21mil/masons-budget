@@ -133,7 +133,10 @@ internal fun BtcTransferEntrySheet(
                 VaultButton(
                     label = stringResource(R.string.write_save),
                     modifier = Modifier.testTag(BTC_TRANSFER_SAVE_TEST_TAG),
-                    enabled = !submitting && eligibleAccounts.size >= 2,
+                    enabled = writeControlEnabled(
+                        !submitting && eligibleAccounts.size >= 2,
+                        LocalOffTailnetWrites.current,
+                    ),
                     onClick = retrySave,
                 )
             }

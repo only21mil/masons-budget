@@ -73,6 +73,8 @@ import com.sats21m.vogelvault.domain.deriveBudgetSpend
 import com.sats21m.vogelvault.domain.inMonth
 import com.sats21m.vogelvault.domain.incomeAmount
 import com.sats21m.vogelvault.domain.isSpend
+import com.sats21m.vogelvault.domain.monthOf
+import com.sats21m.vogelvault.domain.spendContribution
 import com.sats21m.vogelvault.domain.netWorthScopeFor
 import com.sats21m.vogelvault.domain.resolveBudgetMonth
 import com.sats21m.vogelvault.domain.todosFor
@@ -118,6 +120,43 @@ internal data class DashboardProjection(
     val incomeCents: Long?,
     val openTodos: Int,
 )
+
+/**
+ * Home "Spend" for [month], from the same canonical rule [deriveBudgetSpend] and
+ * [deriveMoneyOutToday] use: [spendContribution] over transactions (Income and
+ * Credit Card Payment excluded by category identity) and over Bitcoin bill pays
+ * (only `budget_category` counts, with its fee). Null on any exact-arithmetic
+ * overflow, so the figure is withheld rather than wrong.
+ */
+internal fun dashboardSpendCents(
+    month: String,
+    budgetTransactions: List<Transaction>,
+    budgetBillPays: List<BtcBillPay>,
+): Long? {
+    var total = 0L
+    try {
+        for (transaction in budgetTransactions.inMonth(month)) {
+            val contribution = spendContribution(transaction.category, transaction.spendAmount) ?: continue
+            total = Math.addExact(total, contribution)
+        }
+        for (billPay in budgetBillPays) {
+            if (monthOf(billPay.date) != month) continue
+            val contribution = spendContribution(
+                billPay.budgetEffect,
+                billPay.amountUsdCents,
+                billPay.feeUsdCents,
+            ) ?: continue
+            total = Math.addExact(total, contribution)
+        }
+    } catch (_: ArithmeticException) {
+        return null
+    }
+    return total
+}
+
+/** Home Spend needs both the transaction and the bill-pay projection to be whole. */
+internal fun VaultUiState.homeSpendUnavailable(): Boolean =
+    data.transactions.requiredProjectionUnavailable || data.btcBillPays.requiredProjectionUnavailable
 
 private data class BitcoinProjection(
     val accounts: List<BtcAccount>,
@@ -295,15 +334,25 @@ fun ScreenHost(
     val dashboardIncomeEntries = remember(profile, dashboardMonth, incomeInput) {
         state.data.dashboardIncomeEntries(profile, dashboardMonth)
     }
-    val dashboardProjection = remember(state.now, dashboardMonth, collections, dashboardIncomeEntries, incomeFiguresUnavailable) {
-        val budgetTransactions = collections.budgetTransactions.inMonth(dashboardMonth ?: "")
+    val dashboardProjection = remember(
+        state.now,
+        dashboardMonth,
+        collections,
+        budgetBillPays,
+        dashboardIncomeEntries,
+        incomeFiguresUnavailable,
+    ) {
         val activity = collections.visibleTransactions.inMonth(dashboardMonth ?: "").take(6)
         DashboardProjection(
             activity = activity,
             accounts = collections.netWorthAccounts,
             balance = collections.netWorthBalance,
             incomeEntries = dashboardIncomeEntries,
-            spendCents = budgetTransactions.sumLongOrNull { it.spendAmount },
+            spendCents = dashboardSpendCents(
+                dashboardMonth ?: "",
+                collections.budgetTransactions,
+                budgetBillPays,
+            ),
             incomeCents = state.data.dashboardIncomeCents(profile, dashboardMonth, calendarDate(state.now)),
             openTodos = collections.visibleTodos.count { !it.done },
         )
@@ -375,6 +424,8 @@ fun ScreenHost(
     if (showBtcBuyEditor) {
         BtcBuyEntrySheet(
             owner = state.activeProfile,
+            bitcoinAccounts = accountsInput.visibleTo(state.activeProfile)
+                .filter { it.owner.ledgerOwner == state.activeProfile.ledgerOwner },
             quoteCents = state.liveBitcoinQuote()?.priceCents ?: 0L,
             onDismiss = { showBtcBuyEditor = false },
             onWriteSucceeded = onWriteSucceeded,
@@ -750,7 +801,7 @@ private fun VaultLazyListScope.dashboard(
     val quote = state.operationalBitcoinQuote()
     val convertsUsd = displayUnit != DisplayUnit.USD &&
         (
-            (!state.data.transactions.requiredProjectionUnavailable &&
+            (!state.homeSpendUnavailable() &&
                 (projection.spendCents != null || projection.activity.isNotEmpty())) ||
                 !incomeUnavailable
         )
@@ -762,7 +813,7 @@ private fun VaultLazyListScope.dashboard(
             listOf(
                 Kpi(
                     "Spend",
-                    figure(state.data.transactions.requiredProjectionUnavailable || projection.spendCents == null) {
+                    figure(state.homeSpendUnavailable() || projection.spendCents == null) {
                         formatFinancialAmount(
                             FinancialAmount(usdCents = requireNotNull(projection.spendCents)),
                             displayUnit,

@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.sats21m.vogelvault.data.DeviceCapabilities
+import com.sats21m.vogelvault.data.DeviceCapability
 import com.sats21m.vogelvault.data.ConvexConfig
 import com.sats21m.vogelvault.data.ConvexDeviceMutationClient
 import com.sats21m.vogelvault.data.ConvexReadBootstrapRepository
@@ -22,6 +23,8 @@ import com.sats21m.vogelvault.data.SecureConvexConfigSource
 import com.sats21m.vogelvault.data.SecureConvexDeviceCredentialSource
 import com.sats21m.vogelvault.data.ReadBootstrapStatus
 import com.sats21m.vogelvault.data.cache.CachedRowDataSource
+import com.sats21m.vogelvault.data.cache.LedgerCachePurger
+import com.sats21m.vogelvault.data.cache.VaultCacheDao
 import com.sats21m.vogelvault.data.cache.VaultDatabase
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.ui.BtcBillPayMutationGateway
@@ -34,6 +37,7 @@ import com.sats21m.vogelvault.ui.TodoMutationGateway
 import com.sats21m.vogelvault.ui.VaultViewModel
 import java.io.IOException
 import java.util.UUID
+import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +47,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 
 /**
  * Application-owned identity leases for drafts awaiting a definitive server
@@ -216,6 +221,30 @@ open class VaultApplication : Application() {
         btcBillPayDraftIds
         btcTransferDraftIds
         todoDraftIds
+        applicationScope.launch(Dispatchers.IO) { scrubLegacyReadTokenIfPaired() }
+    }
+
+    private suspend fun scrubLegacyReadTokenIfPaired() {
+        val stored = storedConvexConfigSource.current()
+        val credential = stored.deviceCredential ?: return
+        if (!stored.hasReadToken || credential.profile == null) return
+        val probe = RowQueryRepositories.convex(convexConfigSource).probeOwnerRevisions(credential.profile)
+        if (probe is ConvexResult.Ok) {
+            synchronized(convexConfigLock) {
+                val currentCredential = storedConvexConfigSource.currentDeviceCredential()
+                if (currentCredential == credential) {
+                    try {
+                        storedConvexConfigSource.removeReadToken()
+                        val updated = storedConvexConfigSource.current()
+                        publishConfigBeforeEpoch { convexConfigSource.update(updated) }
+                    } catch (error: IOException) {
+                        applicationLog.warning(
+                            "Legacy read-token scrub skipped: ${error.javaClass.simpleName}",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -295,34 +324,101 @@ open class VaultApplication : Application() {
         VaultDatabase.create(this)
     }
 
+    private val ledgerMutex = Mutex()
+
+    private val ledgerCachePurger: LedgerCachePurger by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LedgerCachePurger(
+            ledgerMutex = ledgerMutex,
+            currentEpoch = { credentialEpoch.value },
+            clear = ::clearLedgerTables,
+        )
+    }
+
     /**
-     * Destroys the plaintext Room mirror of the household ledger.
+     * Destroys the on-device Room mirror of the household ledger.
      *
      * The cached rows (transactions, merchants, notes, card values, todo text,
      * BTC buys and accounts) are bulkier and more sensitive-adjacent than the
-     * credentials guarding them, yet they live unencrypted in vogel-vault.db.
-     * Whenever the app's authorization ends — a user reset or a server
-     * rejection — the cached ledger must not outlive the credential, or the
-     * reset would remove the keys while leaving the data they protected.
-     * clearAllTables() runs off the main thread; a failure here is allowed to
-     * surface rather than be swallowed, because silently keeping the ledger is
-     * exactly the state this purge exists to prevent.
+     * credentials guarding them. Whenever the app's authorization ends — a user
+     * reset or a server rejection — the cached ledger must not outlive the
+     * credential, or the reset would remove the keys while leaving the data
+     * they protected.
+     *
+     * [expectedEpoch] is the credential epoch this purge was requested for. The
+     * purge is skipped only when a newer purge superseded it (see
+     * [LedgerCachePurger.purge]); null always clears.
      */
-    internal open suspend fun purgeLedgerCache() {
-        withContext(Dispatchers.IO) {
-            database.clearAllTables()
-        }
+    internal open suspend fun purgeLedgerCache(expectedEpoch: Long? = null) {
+        ledgerCachePurger.purge(expectedEpoch)
     }
 
-    /** Process-owned, fire-and-forget entry point for [purgeLedgerCache]. */
-    internal open fun launchLedgerCachePurge() {
-        applicationScope.launch { purgeLedgerCache() }
+    /**
+     * Clears every cache table off the main thread without crashing the process.
+     *
+     * A database that never opened (for example a Keystore or SQLCipher failure
+     * in [VaultDatabase.create]) has no Room instance to clear, so its
+     * unreadable file is deleted instead. A clear that fails on an opened
+     * database is logged: the credential epoch has already advanced, so the old
+     * generation can no longer be served.
+     */
+    private suspend fun clearLedgerTables() {
+        withContext(Dispatchers.IO) {
+            val opened = runCatching { database }.getOrElse { error ->
+                applicationLog.warning(
+                    "Ledger cache never opened (${error.javaClass.simpleName}); deleting its file",
+                )
+                runCatching { deleteDatabase(VaultDatabase.DATABASE_NAME) }
+                return@withContext
+            }
+            runCatching { opened.cacheDao().clearAllCachedRows() }.onFailure { error ->
+                applicationLog.warning("Ledger cache clear failed: ${error.javaClass.simpleName}")
+            }
+        }
     }
 
     private val convexConfigLock = Any()
 
     private val storedConvexConfigSource: SecureConvexConfigSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         SecureConvexConfigSource(this)
+    }
+
+    private val credentialEpochState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        kotlinx.coroutines.flow.MutableStateFlow(storedConvexConfigSource.currentCredentialEpoch())
+    }
+
+    internal val credentialEpoch: StateFlow<Long>
+        get() = credentialEpochState
+
+    /**
+     * Advances the durable and in-process credential epochs together under the
+     * config lock and returns the new epoch.
+     *
+     * The in-process epoch never moves backward or repeats: when the durable
+     * write fails it still advances past its current value.
+     */
+    private fun advanceCredentialEpoch(publishConfig: () -> Unit) {
+        synchronized(convexConfigLock) {
+            advanceCredentialEpochInOrder(
+                currentEpoch = { credentialEpochState.value },
+                persistEpoch = storedConvexConfigSource::persistCredentialEpoch,
+                enqueuePurge = { epoch ->
+                    ledgerCachePurger.launch(applicationScope, epoch) { purgeLedgerCache(it) }
+                },
+                publishConfig = publishConfig,
+                publishEpoch = { epoch -> credentialEpochState.value = epoch },
+                onPersistFailure = { convexConfigSource.update(ConvexConfig()) },
+            )
+        }
+    }
+
+    /**
+     * Publishes configuration through the credential-transition cache fence.
+     * The fence performs exactly four steps in order: persist, enqueuePurge,
+     * publishConfig, publishEpoch. This prevents concurrent loads from pairing
+     * a new epoch with old state.
+     */
+    internal open fun publishConfigBeforeEpoch(publishConfig: () -> Unit) {
+        advanceCredentialEpoch(publishConfig)
     }
 
     /**
@@ -347,6 +443,7 @@ open class VaultApplication : Application() {
             stored = storedConvexConfigSource,
             effective = convexConfigSource,
             storageLock = convexConfigLock,
+            publishEffectiveConfig = ::publishConfigBeforeEpoch,
         )
     }
 
@@ -358,17 +455,37 @@ open class VaultApplication : Application() {
     internal open suspend fun connectBundledReadBootstrap(): ReadBootstrapStatus =
         readBootstrapRepository.connect(
             bundledPair = bundledReadBootstrapPair(),
-            requestTodoWrite = bundledReadBootstrapRequestsTodoWrite(),
         )
 
+    internal open fun boundProfile(): FamilyMember? =
+        synchronized(convexConfigLock) { storedConvexConfigSource.currentDeviceCredential()?.profile }
+
+    /**
+     * Row reads always have a source. When the encrypted cache cannot be opened
+     * the source falls back to live, uncached remote reads (never persisted)
+     * instead of stranding every row slice in `LOADING`.
+     */
     private val rowDataSource: CachedRowDataSource by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         CachedRowDataSource(
             remote = RowQueryRepositories.convex(convexConfigSource),
-            dao = database.cacheDao(),
+            dao = openLedgerCacheDao(),
             configSource = convexConfigSource,
             onUnauthorized = ::recoverRejectedConvexConfig,
+            onReadTokenInvalid = ::recoverRejectedReadToken,
+            credentialEpoch = { credentialEpoch.value },
+            credentialEpochState = credentialEpoch,
+            ledgerMutex = ledgerMutex,
         )
     }
+
+    /** The Room DAO, or null with a non-secret diagnostic when the cache cannot open. */
+    private fun openLedgerCacheDao(): VaultCacheDao? =
+        runCatching { database.cacheDao() }.getOrElse { error ->
+            applicationLog.warning(
+                "Offline ledger cache unavailable (${error.javaClass.simpleName}); serving uncached reads",
+            )
+            null
+        }
 
     internal val transactionActions by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ConvexTransactionActions(deviceMutationClient)
@@ -451,7 +568,8 @@ open class VaultApplication : Application() {
     /** Whether a backend-bound capability-scoped todo credential exists. */
     internal open fun hasTodoWriteCredential(): Boolean =
         synchronized(convexConfigLock) {
-            storedConvexConfigSource.hasDeviceCredential()
+            val credential = storedConvexConfigSource.currentDeviceCredential() ?: return@synchronized false
+            DeviceCapability.TODOS.wire in credential.capabilities
         }
 
     /** Revokes this device before removing its local connection. Failed requests retain access for retry. */
@@ -474,9 +592,21 @@ open class VaultApplication : Application() {
     internal open fun removeTodoWriteCredential(): Result<Unit> =
         synchronized(convexConfigLock) {
             runCatching {
-                storedConvexConfigSource.clearDeviceCredential()
-                check(!storedConvexConfigSource.hasDeviceCredential()) {
-                    "the removed todo device credential was still readable"
+                try {
+                    storedConvexConfigSource.clearDeviceCredential()
+                    check(!storedConvexConfigSource.hasDeviceCredential()) {
+                        "the removed todo device credential was still readable"
+                    }
+                } catch (error: IOException) {
+                    // A failed durable clear must still close the in-memory
+                    // read path and advance the cache fence.
+                    runCatching {
+                        publishConfigBeforeEpoch { convexConfigSource.update(ConvexConfig()) }
+                    }
+                    throw error
+                }
+                publishConfigBeforeEpoch {
+                    convexConfigSource.update(storedConvexConfigSource.current())
                 }
             }
         }
@@ -495,33 +625,36 @@ open class VaultApplication : Application() {
                         remoteForConfig = { config -> FinanceQueryRepositories.convex(config) },
                         configSource = convexConfigSource,
                         onUnauthorized = ::recoverRejectedConvexConfig,
+                        onReadTokenInvalid = ::recoverRejectedReadToken,
                     ),
                     effectiveReadReady = effectiveReadReady,
                     enableRemote = ::enableRemoteRows,
+                    boundProfileProvider = ::boundProfile,
                 ) as T
             }
         }
 
     private fun enableRemoteRows(readToken: String) {
-        val next =
-            ConvexConfig(
-                deploymentUrl = PRODUCTION_DEPLOYMENT,
-                readToken = readToken,
-                remoteReadEnabled = true,
-            )
         synchronized(convexConfigLock) {
+            val next =
+                ConvexConfig(
+                    deploymentUrl = PRODUCTION_DEPLOYMENT,
+                    readToken = readToken,
+                    deviceCredential = storedConvexConfigSource.currentDeviceCredential(),
+                    remoteReadEnabled = true,
+                )
             storedConvexConfigSource.update(next)
-            convexConfigSource.update(next)
+            publishConfigBeforeEpoch { convexConfigSource.update(next) }
         }
     }
 
     /**
-     * Reset removes both grants created by combined bootstrap enrollment.
+     * Reset removes both grants created by device bootstrap enrollment.
      * Clearing the device credential first prevents retained todo access if the
      * later read-config commit fails. Repeating reset on empty storage succeeds.
      *
      * The reset contract removes the household's data, not only the credentials
-     * that could read it: a successful reset also purges the plaintext Room
+     * that could read it: a successful reset also purges the encrypted ledger
      * cache so the ledger does not outlive its keys on device.
      */
     internal open fun removeStoredConvexCredential(): Boolean =
@@ -530,10 +663,8 @@ open class VaultApplication : Application() {
                 resetStoredConvexBootstrap(
                     stored = storedConvexConfigSource,
                     effective = convexConfigSource,
+                    publishEffectiveConfig = ::publishConfigBeforeEpoch,
                 )
-            if (reset) {
-                launchLedgerCachePurge()
-            }
             reset
         }
 
@@ -543,15 +674,34 @@ open class VaultApplication : Application() {
                 rejected = rejected,
                 stored = storedConvexConfigSource,
                 effective = convexConfigSource,
+                publishEffectiveConfig = ::publishConfigBeforeEpoch,
             )
-        }.also {
-            // The 401 self-heal destroyed (or refused) the read credential, so
-            // the cached ledger is no longer backed by any working grant. Purge
-            // it on every rejection, not only when the compare-and-clear won:
-            // a credential the server rejects must not keep rendering its data.
-            launchLedgerCachePurge()
+        }
+
+    private fun recoverRejectedReadToken(rejected: ConvexConfig): Boolean =
+        synchronized(convexConfigLock) {
+            if (!rejected.hasReadToken) return@synchronized false
+            try {
+                val current = storedConvexConfigSource.current()
+                if (!current.hasSameReadConfigurationAs(rejected)) return@synchronized false
+                storedConvexConfigSource.removeReadToken()
+                val updated = storedConvexConfigSource.current()
+                // When a device credential survives, the caller retries at the
+                // advanced epoch. The purge is already queued on the ledger
+                // mutex when this returns, so it runs before that retry's
+                // commit and cannot wipe it.
+                publishConfigBeforeEpoch { convexConfigSource.update(updated) }
+                updated.allowsRemoteRead
+            } catch (_: IOException) {
+                if (convexConfigSource.current().hasSameCredentialAs(rejected)) {
+                    runCatching { publishConfigBeforeEpoch { convexConfigSource.update(ConvexConfig()) } }
+                }
+                false
+            }
         }
 }
+
+private val applicationLog: Logger = Logger.getLogger(VaultApplication::class.java.name)
 
 // Public routing configuration, not a credential.
 internal const val PRODUCTION_DEPLOYMENT = com.sats21m.vogelvault.data.HOUSEHOLD_DEPLOYMENT_URL
@@ -559,12 +709,37 @@ internal const val PRODUCTION_DEPLOYMENT = com.sats21m.vogelvault.data.HOUSEHOLD
 internal fun bundledReadBootstrapPair(): String =
     BuildConfig.CONVEX_READ_BOOTSTRAP_PAIR
 
-/** Public build intent only; no credential or capability value enters UI state. */
-internal fun bundledReadBootstrapRequestsTodoWrite(): Boolean =
-    BuildConfig.CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE
-
 internal fun initialConvexConfig(stored: ConvexConfig): ConvexConfig =
     stored.takeIf(ConvexConfig::allowsRemoteRead) ?: ConvexConfig()
+
+/**
+ * Advances one credential epoch in the order required by the cache fence.
+ * Reading [currentEpoch] happens before persistence so lazy in-memory state
+ * cannot be incremented twice. The exact sequence is persist, queue the purge,
+ * publish configuration, then publish the epoch.
+ */
+internal fun advanceCredentialEpochInOrder(
+    currentEpoch: () -> Long,
+    persistEpoch: (Long) -> Unit,
+    enqueuePurge: (Long) -> Unit,
+    publishConfig: () -> Unit,
+    publishEpoch: (Long) -> Unit,
+    onPersistFailure: () -> Unit = {},
+): Long {
+    val next = Math.addExact(currentEpoch(), 1L)
+    try {
+        persistEpoch(next)
+    } catch (error: Exception) {
+        enqueuePurge(next)
+        onPersistFailure()
+        publishEpoch(next)
+        throw error
+    }
+    enqueuePurge(next)
+    publishConfig()
+    publishEpoch(next)
+    return next
+}
 
 /**
  * Stops a server-rejected stored credential from winning startup precedence.
@@ -577,7 +752,32 @@ internal fun recoverRejectedStoredConvexConfig(
     rejected: ConvexConfig,
     stored: SecureConvexConfigSource,
     effective: MutableConvexConfigSource,
+    publishEffectiveConfig: (() -> Unit) -> Unit = { publish -> publish() },
 ): Boolean {
+    if (rejected.usesDeviceRead) {
+        var storedMatched = false
+        return try {
+            storedMatched = stored.current().hasSameCredentialAs(rejected)
+            if (!storedMatched) {
+                if (effective.current().hasSameCredentialAs(rejected)) {
+                    publishEffectiveConfig { effective.update(ConvexConfig()) }
+                }
+                return false
+            }
+            stored.clearDeviceCredential()
+            publishEffectiveConfig { effective.update(stored.current()) }
+            false
+        } catch (_: IOException) {
+            if (storedMatched || effective.current().hasSameCredentialAs(rejected)) {
+                runCatching { publishEffectiveConfig {
+                    if (effective.current().hasSameCredentialAs(rejected)) {
+                        effective.update(ConvexConfig())
+                    }
+                } }.onFailure { effective.update(ConvexConfig()) }
+            }
+            false
+        }
+    }
     val cleared =
         try {
             stored.clearIfCurrent(rejected)
@@ -587,24 +787,26 @@ internal fun recoverRejectedStoredConvexConfig(
             // removal attempt after restart, but this process still fails
             // closed instead of retrying a rejected credential.
             if (effective.current().hasSameCredentialAs(rejected)) {
-                effective.update(ConvexConfig())
+                runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
+                    .onFailure { effective.update(ConvexConfig()) }
             }
             return false
         }
     if (cleared) {
         if (effective.current().hasSameCredentialAs(rejected)) {
-            effective.update(ConvexConfig())
+            runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
+                .onFailure { effective.update(ConvexConfig()) }
         }
         return false
     }
 
     if (effective.current().hasSameCredentialAs(rejected)) {
         val currentStored = stored.current()
-        effective.update(
-            currentStored.takeIf {
-                it.allowsRemoteRead && !it.hasSameCredentialAs(rejected)
-            } ?: ConvexConfig(),
-        )
+        val replacement = currentStored.takeIf {
+            it.allowsRemoteRead && !it.hasSameCredentialAs(rejected)
+        } ?: ConvexConfig()
+        runCatching { publishEffectiveConfig { effective.update(replacement) } }
+            .onFailure { effective.update(ConvexConfig()) }
     }
     return false
 }
@@ -626,6 +828,7 @@ internal fun removeStoredConvexConfigIfPresent(
 internal fun resetStoredConvexBootstrap(
     stored: SecureConvexConfigSource,
     effective: MutableConvexConfigSource,
+    publishEffectiveConfig: (() -> Unit) -> Unit = { publish -> publish() },
 ): Boolean =
     try {
         stored.clearDeviceCredential()
@@ -636,17 +839,20 @@ internal fun resetStoredConvexBootstrap(
         check(!stored.current().allowsRemoteRead) {
             "the reset read credential was still readable"
         }
-        effective.update(ConvexConfig())
+        publishEffectiveConfig { effective.update(ConvexConfig()) }
         true
     } catch (_: IOException) {
+        runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
         false
     } catch (_: IllegalStateException) {
+        runCatching { publishEffectiveConfig { effective.update(ConvexConfig()) } }
         false
     }
 
 internal fun ConvexConfig.hasSameCredentialAs(other: ConvexConfig): Boolean =
     deploymentUrl == other.deploymentUrl &&
         readTokenOrNull() == other.readTokenOrNull() &&
+        deviceCredential == other.deviceCredential &&
         remoteReadEnabled == other.remoteReadEnabled
 
 internal fun writeConvexConfig(): ConvexConfig =

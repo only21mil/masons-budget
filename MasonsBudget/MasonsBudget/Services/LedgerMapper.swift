@@ -208,7 +208,7 @@ enum LedgerMapper {
     static func mapBTCAccounts(_ snapshot: LegacyBTCSnapshotDTO, owner: FamilyMember) -> [BTCAccount] {
         snapshot.accounts.map { key, entry in
             BTCAccount(
-                key: "\(snapshot.asOf)-\(key)-\(owner)",
+                key: key,
                 label: entry.label,
                 custody: entry.custody == "self_custody" ? .selfCustody : .exchange,
                 btc: entry.btc,
@@ -218,20 +218,10 @@ enum LedgerMapper {
         }
     }
 
-    /// The server's `btcAccounts` identity is the bare `(owner, key)` pair
-    /// ("strike", "river", …); the local SwiftData identity composes
-    /// `"\(asOf)-\(key)-\(owner)"` because `asOf` is rewritten server-side on
-    /// every posting and the `key` attribute is unique. Derive the wire key by
-    /// stripping that composite back to the bare server key. Server account
-    /// keys are single tokens, so the bare key is the segment after the final
-    /// dash of the owner-stripped composite. Keys stored bare (rows synced
-    /// from the server) carry no owner suffix and pass through unchanged.
+    /// Account keys are wire values. SwiftData identity is carried separately
+    /// by `BTCAccount.identity`, so adult and child owners can share a key.
     static func wireAccountKey(from storedKey: String, owner: FamilyMember) -> String {
-        let ownerSuffix = "-\(owner.rawValue)"
-        guard storedKey.hasSuffix(ownerSuffix) else { return storedKey }
-        let withoutOwner = storedKey.dropLast(ownerSuffix.count)
-        guard let lastDash = withoutOwner.lastIndex(of: "-") else { return storedKey }
-        return String(withoutOwner[withoutOwner.index(after: lastDash)...])
+        storedKey
     }
 
     static func mapBTCBuy(_ dto: LegacyBTCBuyDTO, owner: FamilyMember = .victor) throws -> BTCBuy {
@@ -247,6 +237,7 @@ enum LedgerMapper {
             id: dto.id,
             date: parseDate(dto.date),
             source: dto.source,
+            accountKey: dto.accountKey,
             amountBTC: dto.amountBtc,
             amountSats: dto.amountSats,
             priceUSD: dto.priceUsd,
@@ -381,9 +372,9 @@ enum LedgerMapper {
 
     static func mapSonBalances(_ son: LegacySonBalancesDTO) -> [BTCAccount] {
         [
-            BTCAccount(key: "son-strike-mason", label: "Strike", custody: .exchange, btc: son.strike, fiat: 0, owner: .mason),
-            BTCAccount(key: "son-river-mason", label: "River", custody: .exchange, btc: son.river, fiat: 0, owner: .mason),
-            BTCAccount(key: "son-coldcard-mason", label: "Multisig", custody: .selfCustody, btc: son.coldcard, fiat: 0, owner: .mason),
+            BTCAccount(key: "strike", label: "Strike", custody: .exchange, btc: son.strike, fiat: 0, owner: .mason),
+            BTCAccount(key: "river", label: "River", custody: .exchange, btc: son.river, fiat: 0, owner: .mason),
+            BTCAccount(key: "coldcard", label: "Multisig", custody: .selfCustody, btc: son.coldcard, fiat: 0, owner: .mason),
         ]
     }
 
@@ -398,7 +389,9 @@ enum LedgerMapper {
                 id: dto.id,
                 title: dto.effectiveTitle,
                 project: dto.effectiveProject,
+                lane: dto.lane,
                 area: dto.area,
+                notes: dto.text,
                 dueDate: parseTodoDueDate(dto.effectiveDueDate),
                 priority: dto.priority ?? 0,
                 isFlagged: dto.effectiveFlagged,

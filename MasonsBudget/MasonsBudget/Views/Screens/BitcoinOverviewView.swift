@@ -33,14 +33,22 @@ struct BitcoinOverviewView: View {
     @State private var segment: BitcoinSegment = .overview
     @State private var compose: BitcoinComposeRoute?
     @AppStorage("selected_family_member") private var memberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     private var isAdult: Bool { FamilyMember(rawValue: memberRaw)?.isAdult == true }
+
+    /// Contract 7.2: Transfer and Add account open write-only sheets, so they
+    /// are locked off the tailnet. Buy opens the shared entry sheet, which
+    /// locks its own Save and shows the note.
+    private var canWriteBitcoin: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError, otherwiseEnabled: AppWritebackConfig.canWriteBitcoin)
+    }
 
     private var unit: DisplayUnit {
         DisplayUnit(rawValue: displayUnitRaw) ?? .btc
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var balance: CanonicalBTCBalance? {
@@ -98,7 +106,7 @@ struct BitcoinOverviewView: View {
                     accountsCard(balance)
                         .padding(.horizontal, ledgerTokens.metrics.screenGutter)
                     VStack(spacing: 14) {
-                        if isAdult { Button("Transfer Bitcoin") { compose = .transfer }.disabled(!AppWritebackConfig.canWriteBitcoin) }
+                        if isAdult { Button("Transfer Bitcoin") { compose = .transfer }.disabled(!canWriteBitcoin) }
                         NavigationLink("Bill payments") { BTCBillPayView() }
                         NavigationLink("Buys and corrections") { BitcoinEntryHistoryView(entity: .buy, title: "Bitcoin buys") }
                         if isAdult {
@@ -218,11 +226,14 @@ struct BitcoinOverviewView: View {
             HStack {
                 Text("ACCOUNT LEDGER").ledgerType(.sectionLabel).foregroundStyle(theme.textMuted)
                 Spacer()
-                if isAdult { Button("Add account") { compose = .account }.ledgerType(.button).disabled(!AppWritebackConfig.canWriteBitcoin) }
+                if isAdult { Button("Add account") { compose = .account }.ledgerType(.button).disabled(!canWriteBitcoin) }
             }
             .padding(14)
 
             if isAdult { DeviceWriteSetupPrompt().padding(.horizontal, 14) }
+            if isAdult && ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                TailnetWriteLockNote().padding(.horizontal, 14).padding(.bottom, 10)
+            }
             Hairline()
 
             ForEach(Array(balance.accounts.enumerated()), id: \.element.key) { index, account in
@@ -310,7 +321,7 @@ struct BitcoinPriceView: View {
     @State private var glowRadius = LedgerGlowToken.restingRadius
 
     private var displayPrice: Decimal {
-        storedPrice > 0 ? Decimal(storedPrice) : BTCPriceService.fallbackPriceUSD
+        storedPrice > 0 ? Decimal(storedPrice) : 0
     }
 
     private var displayPriceValue: Double {
@@ -324,7 +335,7 @@ struct BitcoinPriceView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(storedPrice > 0 ? "LIVE QUOTE" : "FALLBACK QUOTE")
+                        Text(storedPrice > 0 ? "LIVE QUOTE" : "QUOTE UNAVAILABLE")
                             .ledgerType(.chip)
                             .foregroundStyle(storedPrice > 0 ? theme.success : theme.warn)
                         Spacer()
@@ -335,17 +346,25 @@ struct BitcoinPriceView: View {
 
                     // Whole dollars in the primary ink, cents in the decimals token.
                     // The glow wraps both runs so the pulse stays one bloom.
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        LedgerSettlingNumeral(value: displayPriceValue) {
-                            AppFormatter.priceHeroParts(Decimal($0)).integer
+                    Group {
+                        if storedPrice > 0 {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                LedgerSettlingNumeral(value: displayPriceValue) {
+                                    AppFormatter.priceHeroParts(Decimal($0)).integer
+                                }
+                                .ledgerType(.priceHero)
+                                .foregroundStyle(theme.text)
+                                LedgerSettlingNumeral(value: displayPriceValue) {
+                                    AppFormatter.priceHeroParts(Decimal($0)).decimals
+                                }
+                                .ledgerType(.priceHeroDecimals)
+                                .foregroundStyle(tokens.colors.priceHeroDecimals)
+                            }
+                        } else {
+                            Text("Quote unavailable")
+                                .ledgerType(.priceHero)
+                                .foregroundStyle(theme.warn)
                         }
-                        .ledgerType(.priceHero)
-                        .foregroundStyle(theme.text)
-                        LedgerSettlingNumeral(value: displayPriceValue) {
-                            AppFormatter.priceHeroParts(Decimal($0)).decimals
-                        }
-                        .ledgerType(.priceHeroDecimals)
-                        .foregroundStyle(tokens.colors.priceHeroDecimals)
                     }
                     .minimumScaleFactor(0.7)
                     .ledgerGlow(radius: glowRadius)
@@ -368,7 +387,7 @@ struct BitcoinPriceView: View {
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
 
                 VStack(spacing: 0) {
-                    priceRow("SOURCE", value: source.isEmpty ? "Fallback" : source)
+                    priceRow("SOURCE", value: source.isEmpty ? "Unavailable" : source)
                     Hairline()
                     priceRow("UPDATED", value: updatedLabel)
                 }
@@ -443,6 +462,7 @@ struct BitcoinTransferView: View {
     @State private var date = Date.now
     @State private var isSaving = false
     @State private var message: String?
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     private var member: FamilyMember { FamilyMember(rawValue: memberRaw) ?? .victor }
     private var accounts: [CanonicalBTCBalance.Account] {
@@ -467,7 +487,13 @@ struct BitcoinTransferView: View {
               let totalDebit, totalDebit <= source.sats else { return "The From account does not have enough sats." }
         return nil
     }
-    private var canSave: Bool { AppWritebackConfig.canWriteBitcoin && !isSaving && validationMessage == nil }
+    /// Contract 7.2: also false off the tailnet, which `save()` re-checks.
+    private var canSave: Bool {
+        ReadConnectionStatus.allowsWrite(
+            lastReadError: lastReadError,
+            otherwiseEnabled: AppWritebackConfig.canWriteBitcoin && !isSaving && validationMessage == nil,
+        )
+    }
 
     var body: some View {
         ScrollView {
@@ -476,6 +502,7 @@ struct BitcoinTransferView: View {
                 DeviceWriteSetupPrompt()
                     .ledgerType(.button)
                     .tint(theme.accent)
+                TailnetWriteLockNote()
                 VStack(spacing: 0) {
                     accountPicker("FROM", selection: $sourceKey)
                     Hairline()
@@ -607,6 +634,7 @@ struct AddBitcoinAccountView: View {
     @State private var showingDelete = false
     @State private var document: BitcoinAccountDocument?
     @State private var didLoadDocument = false
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     init(existing: BitcoinDeviceEntry? = nil) {
         self.existing = existing
@@ -625,7 +653,12 @@ struct AddBitcoinAccountView: View {
         }) == true { return "An account with this name already exists." }
         return nil
     }
-    private var canSave: Bool { AppWritebackConfig.canWriteBitcoin && didLoadDocument && !isSaving && validationMessage == nil }
+    /// Contract 7.2: Save and Delete are locked off the tailnet. `save()` and
+    /// `remove()` re-check, so a late confirmation cannot start a write.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+    }
+    private var canSave: Bool { canWrite && AppWritebackConfig.canWriteBitcoin && didLoadDocument && !isSaving && validationMessage == nil }
 
     var body: some View {
         NavigationStack {
@@ -635,6 +668,7 @@ struct AddBitcoinAccountView: View {
                     DeviceWriteSetupPrompt()
                         .ledgerType(.button)
                         .tint(theme.accent)
+                    TailnetWriteLockNote()
                     if !didLoadDocument {
                         Button("Load account details") { Task { await loadDocument() } }
                             .ledgerType(.button)
@@ -658,6 +692,7 @@ struct AddBitcoinAccountView: View {
                         Button("Delete account", role: .destructive) { showingDelete = true }
                             .ledgerType(.button)
                             .tint(theme.danger)
+                            .disabled(!canWrite)
                     }
                 }
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
@@ -731,6 +766,10 @@ struct AddBitcoinAccountView: View {
 
     private func remove() {
         guard let existing, let document else { return }
+        if let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            message = lockNote
+            return
+        }
         isSaving = true
         AppWriteSyncService.deleteBitcoinEntry(.account, id: existing.id, owner: existing.owner, baseUpdatedAtMs: document.updatedAtMs) { result in
             isSaving = false
@@ -771,10 +810,18 @@ struct BitcoinEntryHistoryView: View {
     @State private var message: String?
     @State private var isLoading = false
     @State private var isDeleting = false
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    /// Contract 7.2: Add account and entry Delete are locked off the tailnet.
+    /// Account rows still open the editor, which locks its own Save and Delete.
+    private var canWrite: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+    }
 
     var body: some View {
         List {
             DeviceWriteSetupPrompt()
+            if !canWrite { TailnetWriteLockNote() }
             if isLoading { ProgressView("Loading") }
             if let message { Text(message) }
             ForEach(entries) { entry in
@@ -786,14 +833,14 @@ struct BitcoinEntryHistoryView: View {
                         Text("\(entry.sats) sats · \(entry.date ?? "")").ledgerType(.rowMeta)
                     }
                 }
-                .disabled(isDeleting)
+                .disabled(isDeleting || (entity != .account && !canWrite))
             }
             if entries.isEmpty && !isLoading && message == nil { Text("No entries yet") }
         }
         .navigationTitle(title)
         .toolbar {
             if entity == .account && FamilyMember(rawValue: memberRaw)?.isAdult == true {
-                Button("Add account") { showAddAccount = true }.disabled(!AppWritebackConfig.canWriteBitcoin)
+                Button("Add account") { showAddAccount = true }.disabled(!AppWritebackConfig.canWriteBitcoin || !canWrite)
             }
         }
         .sheet(isPresented: $showAddAccount, onDismiss: { Task { await refresh() } }) { AddBitcoinAccountView() }
@@ -832,6 +879,11 @@ struct BitcoinEntryHistoryView: View {
     }
 
     private func remove(_ entry: BitcoinDeviceEntry) {
+        // A confirmation raised before the tailnet dropped must not start a write now.
+        if let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            message = lockNote
+            return
+        }
         isDeleting = true
         AppWriteSyncService.deleteBitcoinEntry(entity, id: entry.id, owner: entry.owner,
                                                baseUpdatedAtMs: entry.updatedAtMs) { result in

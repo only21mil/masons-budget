@@ -1,5 +1,8 @@
 import SwiftData
 import SwiftUI
+#if os(iOS)
+    import UIKit
+#endif
 
 // MARK: - iOS Tabs
 
@@ -448,7 +451,7 @@ struct ContentView: View {
             guard let btcBalance = canonicalFinancials.btcBalance.value else {
                 return "Unavailable"
             }
-            let btcPrice = BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+            let btcPrice = BTCPriceService.storedPrice ?? 0
             let vooPrice = StockPriceService.vooPrice
             let ibitPrice = StockPriceService.ibitPrice
             let holdingsUsd = holdingAccounts
@@ -582,7 +585,12 @@ struct ContentView: View {
     @ViewBuilder
     private var syncStatusGlyph: some View {
         if syncStatus.phase != .idle {
-            if syncStatus.phase == .failed, syncStatus.canRetry {
+            // Retry re-runs a failed write, so Contract 7.2 locks it off the
+            // tailnet. The read banner already replaces the failure banner's
+            // own Retry there.
+            if syncStatus.phase == .failed, syncStatus.canRetry,
+               ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
+            {
                 Button {
                     syncStatus.retry()
                 } label: {
@@ -632,7 +640,7 @@ struct ContentView: View {
 
     private var syncBanner: some View {
         VStack(spacing: 6) {
-            if profileSyncPending && ConvexConfig.hasReadToken && lastReadError.isEmpty {
+            if profileSyncPending && ConvexConfig.hasReadCredential && lastReadError.isEmpty {
                 ProgressView("Syncing profile…")
                     .ledgerType(.rowMeta)
                     .frame(maxWidth: .infinity)
@@ -646,7 +654,12 @@ struct ContentView: View {
 
     @ViewBuilder
     private var syncFailureBanner: some View {
-        if let message = Self.readSyncMessage(hasReadToken: ConvexConfig.hasReadToken, lastError: lastReadError) {
+        if let message = Self.readSyncMessage(
+            hasReadToken: ConvexConfig.hasReadCredential,
+            hasBoundDevice: AppWritebackConfig.hasStoredCredential && AppWritebackConfig.boundProfile != nil,
+            lastError: lastReadError,
+            lastReadSuccess: lastReadSuccess,
+        ) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(message)
                     .ledgerType(.rowPrimary)
@@ -656,9 +669,23 @@ struct ContentView: View {
                         .foregroundStyle(theme.textMuted)
                 }
                 HStack {
-                    Button("Open Sync Setup") { showSyncSetup = true }
+                    if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                        // Offer the shortcut only where it can work: iOS with
+                        // the Tailscale app installed (scheme allow-listed in
+                        // the iOS Info.plist).
+                        #if os(iOS)
+                            if UIApplication.shared.canOpenURL(Self.tailscaleURL) {
+                                Button("Open Tailscale") {
+                                    UIApplication.shared.open(Self.tailscaleURL)
+                                }
+                                .frame(minHeight: 44)
+                            }
+                        #endif
+                    } else if !lastReadError.localizedCaseInsensitiveContains("OFFLINE") {
+                        Button("Open Sync Setup") { showSyncSetup = true }
                         .frame(minHeight: 44)
-                    if ConvexConfig.hasReadToken {
+                    }
+                    if ConvexConfig.hasReadCredential {
                         Button(retryingRead ? "Refreshing…" : "Retry") {
                             retryRead()
                         }
@@ -751,8 +778,42 @@ struct ContentView: View {
         retryingRead = false
     }
 
-    static func readSyncMessage(hasReadToken: Bool, lastError: String) -> String? {
-        if !hasReadToken { return "Connect this device to load your household data." }
+    #if os(iOS)
+        private static let tailscaleURL = URL(string: "tailscale://")!
+    #endif
+
+    static func readSyncMessage(
+        hasReadToken: Bool,
+        hasBoundDevice: Bool = false,
+        lastError: String,
+        lastReadSuccess: Double = 0,
+    ) -> String? {
+        let savedTime: String = {
+            guard lastReadSuccess > 0 else { return "" }
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .full
+            return " (saved \(formatter.localizedString(for: Date(timeIntervalSince1970: lastReadSuccess), relativeTo: Date())))"
+        }()
+        if ReadConnectionStatus.isOffTailnet(lastReadError: lastError) {
+            // With no successful read there is no saved snapshot to view.
+            return lastReadSuccess == 0
+                ? "Connect Tailscale to load your household data."
+                : "Connect Tailscale to sync — viewing last saved snapshot\(savedTime)."
+        }
+        if lastError.localizedCaseInsensitiveContains("OFFLINE") {
+            return lastReadSuccess == 0
+                ? "You're offline — connect to load your household data."
+                : "You're offline — viewing last saved snapshot\(savedTime)."
+        }
+        // An unpaired install has no saved connection to keep, so pairing
+        // advice outranks the server-configuration message.
+        if !hasReadToken && !hasBoundDevice { return "Connect this device to load your household data." }
+        if lastError.localizedCaseInsensitiveContains("CONFIG_MISSING") {
+            return "The server is temporarily missing its sync configuration. Your saved connection was kept."
+        }
+        if lastError.localizedCaseInsensitiveContains("READ_TOKEN_INVALID") {
+            return "The read access token is invalid. Re-enter it in Sync Setup."
+        }
         if !lastError.isEmpty { return "Some household data could not refresh. Your last downloaded data is still available." }
         return nil
     }
@@ -762,7 +823,10 @@ struct ContentView: View {
     @ViewBuilder
     private func screenForTab(_ tab: AppTab, selection: Binding<AppTab>) -> some View {
         switch tab {
-        case .home: HomeDashboardView(hasReadToken: ConvexConfig.hasReadToken, selectedTab: selection)
+        case .home: HomeDashboardView(
+            hasReadToken: ConvexConfig.hasReadCredential,
+            selectedTab: selection,
+        )
         case .budget: BudgetView()
         case .activity: ActivityView()
         case .bitcoin: BitcoinOverviewView()

@@ -76,7 +76,7 @@ class BtcBillPayEntryFeeTest {
     }
 
     @Test fun `nonzero exact fee survives saved state and refused retry`() {
-        verifyExplicitFee("12.34", 1234L)
+        verifyExplicitFee("0.01", 1L)
     }
 
     private fun verifyExplicitFee(fee: String, cents: Long) {

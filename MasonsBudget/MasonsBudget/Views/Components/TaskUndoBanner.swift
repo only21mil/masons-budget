@@ -6,9 +6,15 @@ struct TaskUndoBanner: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var undoStore: TaskUndoStore
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     private var activeMember: FamilyMember {
         FamilyMember(rawValue: selectedMemberRaw) ?? .victor
+    }
+
+    /// Contract 7.2: Undo is a restore write, so it is locked off the tailnet.
+    private var canUndo: Bool {
+        ReadConnectionStatus.allowsWrite(lastReadError: lastReadError)
     }
 
     var body: some View {
@@ -29,16 +35,20 @@ struct TaskUndoBanner: View {
                         .ledgerType(.body)
                         .foregroundStyle(theme.textMuted)
                         .lineLimit(1)
+                    TailnetWriteLockNote()
                 }
 
                 Spacer()
 
                 Button("Undo") {
-                    undoStore.restore(in: modelContext)
+                    // The store refuses too, so the combined accessibility
+                    // action cannot get past the disabled button.
+                    undoStore.restore(in: modelContext, writesAllowed: canUndo)
                 }
                 .ledgerType(.button)
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(canUndo ? theme.accent : theme.textFaint)
                 .buttonStyle(.plain)
+                .disabled(!canUndo)
 
                 Button {
                     undoStore.dismiss()
@@ -62,7 +72,7 @@ struct TaskUndoBanner: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .ledgerAnimation(.chipAndNavigation, value: todo.id)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Task deleted, undo")
+            .accessibilityLabel(canUndo ? "Task deleted, undo" : "Task deleted. \(ReadConnectionStatus.writeLockNote)")
         }
     }
 }

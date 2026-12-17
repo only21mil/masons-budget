@@ -204,7 +204,7 @@ class RefreshAfterWriteSurfaceTest {
             compose.onNodeWithText("Source").performTextInput("Strike")
             compose.onNodeWithText("Sats").performTextInput("123456")
             compose.onNodeWithText("BTC price (USD)").performTextInput("117000.25")
-            compose.onNodeWithText("Purchase amount (USD)").performTextInput("121.99")
+            compose.onNodeWithText("Purchase amount (USD)").performTextInput("144.44")
             compose.onNode(hasText("Save") and hasClickAction())
                 .performSemanticsAction(SemanticsActions.OnClick)
             Unit

@@ -41,9 +41,10 @@ private fun restoredDeploymentUrl(raw: String?): String? {
  *     "present"/"absent", never a value, because config objects end up in logs
  *     and crash reports whatever anyone intends.
  */
-class ConvexConfig(
+class ConvexConfig internal constructor(
     deploymentUrl: String? = null,
     readToken: String? = null,
+    @PublishedApi internal val deviceCredential: ConvexDeviceCredential? = null,
     /**
      * The kill switch that keeps secretless builds inert.
      *
@@ -61,6 +62,14 @@ class ConvexConfig(
     /** Presence only. There is deliberately no public accessor for the value. */
     val hasReadToken: Boolean
         get() = readToken != null
+
+    /** True when this installation has a server-bound, profile-aware grant. */
+    val hasBoundDevice: Boolean
+        get() = deviceCredential?.profile != null
+
+    /** Device credentials take precedence over the legacy shared token. */
+    val usesDeviceRead: Boolean
+        get() = hasBoundDevice
 
     /**
      * The token itself, visible only inside this module's data layer.
@@ -93,7 +102,7 @@ class ConvexConfig(
             !remoteReadEnabled -> ReadReadiness.DISABLED
             deploymentUrl == null -> ReadReadiness.NO_DEPLOYMENT_URL
             !isSecureDeployment(deploymentUrl) -> ReadReadiness.INSECURE_DEPLOYMENT_URL
-            !hasReadToken -> ReadReadiness.NO_READ_TOKEN
+            !hasBoundDevice && !hasReadToken -> ReadReadiness.NO_READ_CREDENTIAL
             else -> ReadReadiness.READY
         }
 
@@ -104,6 +113,9 @@ class ConvexConfig(
     internal fun hasSameReadConfigurationAs(other: ConvexConfig): Boolean =
         deploymentUrl == other.deploymentUrl &&
             readToken == other.readToken &&
+            deviceCredential?.deviceId == other.deviceCredential?.deviceId &&
+            deviceCredential?.deviceToken == other.deviceCredential?.deviceToken &&
+            deviceCredential?.profile == other.deviceCredential?.profile &&
             remoteReadEnabled == other.remoteReadEnabled
 
     /**
@@ -116,6 +128,7 @@ class ConvexConfig(
     override fun toString(): String =
         "ConvexConfig(deploymentUrl=${deploymentUrl ?: "unset"}, " +
             "readToken=${if (hasReadToken) "present" else "absent"}, " +
+        "deviceCredential=${if (hasBoundDevice) "present" else "absent"}, " +
             "remoteReadEnabled=$remoteReadEnabled)"
 
     private companion object {
@@ -147,8 +160,8 @@ enum class ReadReadiness {
     /** Enabled with a non-HTTPS deployment URL. Refused rather than downgraded. */
     INSECURE_DEPLOYMENT_URL,
 
-    /** Enabled and pointed at HTTPS, but no credential is present. No socket may open. */
-    NO_READ_TOKEN,
+    /** Enabled and pointed at HTTPS, but neither a bound device nor token exists. */
+    NO_READ_CREDENTIAL,
 
     /** Enabled, HTTPS, and a token is present. */
     READY,

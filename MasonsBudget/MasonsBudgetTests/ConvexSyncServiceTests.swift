@@ -6,6 +6,127 @@ import UIKit
 #endif
 
 final class ConvexSyncServiceTests: XCTestCase {
+    @MainActor
+    func testInvalidReadTokenProducesReentryDiagnosticAndPrompt() {
+        let error = ConvexError.structured(path: "tables:listTodos", code: "READ_TOKEN_INVALID")
+        XCTAssertEqual(ConvexSyncService.syncDiagnostic(error), "READ_TOKEN_INVALID")
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, lastError: "READ_TOKEN_INVALID"),
+            "The read access token is invalid. Re-enter it in Sync Setup.",
+        )
+    }
+
+    @MainActor
+    func testSyncDiagnosticsPreserveReachabilityAndServerConfigurationCodes() {
+        let cases: [(ConvexError, String)] = [
+            (.offTailnetOrUnreachable, "OFF_TAILNET"),
+            (.offline, "OFFLINE"),
+            (.structured(path: "tables:listTodos", code: "READ_TOKEN_INVALID"), "READ_TOKEN_INVALID"),
+            (.structured(path: "tables:listTodos", code: "CONFIG_MISSING"), "CONFIG_MISSING"),
+        ]
+        for (error, diagnostic) in cases {
+            XCTAssertEqual(ConvexSyncService.syncDiagnostic(error), diagnostic)
+        }
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: false, hasBoundDevice: false, lastError: "READ_TOKEN_INVALID"),
+            "Connect this device to load your household data.",
+        )
+        XCTAssertEqual(
+            ContentView.readSyncMessage(hasReadToken: true, hasBoundDevice: true, lastError: "CONFIG_MISSING"),
+            "The server is temporarily missing its sync configuration. Your saved connection was kept.",
+        )
+    }
+
+    @MainActor
+    func testOffTailnetWriteLockDerivesFromTheReadDiagnostic() {
+        let offTailnet = ConvexSyncService.syncDiagnostic(ConvexError.offTailnetOrUnreachable)
+        for lastError in [offTailnet, "Todos: OFF_TAILNET", "Updates: OFF_TAILNET", "Transactions: off_tailnet"] {
+            XCTAssertTrue(ReadConnectionStatus.isOffTailnet(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError, otherwiseEnabled: true), lastError)
+            XCTAssertEqual(ReadConnectionStatus.writeLockMessage(lastReadError: lastError), "Saving needs a Tailscale connection.")
+        }
+        // Connected, cleared, or failing for another reason: writes stay
+        // governed by the control's own state alone.
+        for lastError in ["", "OFFLINE", "Updates: OFFLINE", "READ_TOKEN_INVALID", "CONFIG_MISSING", "UNAVAILABLE"] {
+            XCTAssertFalse(ReadConnectionStatus.isOffTailnet(lastReadError: lastError), lastError)
+            XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError), lastError)
+            XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError, otherwiseEnabled: false), lastError)
+            XCTAssertNil(ReadConnectionStatus.writeLockMessage(lastReadError: lastError), lastError)
+        }
+    }
+
+    @MainActor
+    func testOffTailnetWriteLockLiftsOnTheNextSuccessfulRead() {
+        // The persisted key the write surfaces observe through @AppStorage.
+        let store = RecordingSyncMetadataStore()
+        func lastError() -> String { store.string(forKey: ConvexSyncService.lastSyncErrorKey) ?? "" }
+
+        XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        ConvexSyncService.recordFailure(
+            "Todos: \(ConvexSyncService.syncDiagnostic(ConvexError.offTailnetOrUnreachable))",
+            at: 1,
+            to: store,
+        )
+        XCTAssertFalse(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        XCTAssertEqual(ReadConnectionStatus.writeLockMessage(lastReadError: lastError()), ReadConnectionStatus.writeLockNote)
+
+        // Tailscale back on: the next complete read clears the diagnostic, so
+        // Save re-enables with no relaunch.
+        ConvexSyncService.publishSuccessfulSync(versions: [:], totalEntities: 1, timestamp: 2, to: store)
+        XCTAssertTrue(ReadConnectionStatus.allowsWrite(lastReadError: lastError()))
+        XCTAssertNil(ReadConnectionStatus.writeLockMessage(lastReadError: lastError()))
+    }
+
+    @MainActor
+    func testConvexClientMapsOfflineURLErrorToConvexError() async throws {
+        let client = ConvexClient(
+            deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+            requestExecutor: { _ in throw URLError(.notConnectedToInternet) },
+        )
+        do {
+            _ = try await client.fetchVersions()
+            XCTFail("offline read must fail")
+        } catch {
+            guard let convex = error as? ConvexError, case .offline = convex else {
+                return XCTFail("expected ConvexError.offline, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testHasUpdatesPersistsDiagnosticForReachabilityAndConfigurationFailures() async throws {
+        let schema = Schema([TodoItem.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let cases: [(kind: String, diagnostic: String)] = [
+            ("offTailnet", "OFF_TAILNET"),
+            ("offline", "OFFLINE"),
+            ("READ_TOKEN_INVALID", "READ_TOKEN_INVALID"),
+            ("CONFIG_MISSING", "CONFIG_MISSING"),
+        ]
+        for (kind, diagnostic) in cases {
+            let store = RecordingSyncMetadataStore()
+            store.set("victor", forKey: ConvexSyncService.selectedMemberKey)
+            let client = ConvexClient(
+                deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+                requestExecutor: { request in
+                    if kind == "READ_TOKEN_INVALID" || kind == "CONFIG_MISSING" {
+                        let code = kind
+                        let data = try JSONSerialization.data(withJSONObject: [
+                            "status": "error", "errorData": ["code": code], "errorMessage": code,
+                        ])
+                        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+                        return (data, response)
+                    }
+                    throw kind == "offline" ? ConvexError.offline : ConvexError.offTailnetOrUnreachable
+                },
+            )
+            let reader = ConvexDataReader(client: client, rowReadsEnabled: { false })
+            let service = ConvexSyncService(reader: reader, context: ModelContext(container), metadataStore: store)
+            _ = await service.hasUpdates()
+            XCTAssertEqual(store.string(forKey: ConvexSyncService.lastSyncErrorKey), "Updates: \(diagnostic)")
+        }
+    }
     #if os(iOS)
     @MainActor
     func testActivityRetrySurvivesUnavailableButtonDisappearingAfterPartialRows() async throws {
@@ -639,8 +760,11 @@ final class ConvexSyncServiceTests: XCTestCase {
                 let name = args?["name"] as? String ?? "versions"
                 await requests.record(name)
                 let value: Any
-                if path == "dataFiles:getVersions" {
-                    value = ["todos": 42, "transactions": 7]
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "victor", "owners": [[
+                        "owner": "victor", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42, "transactions": 7],
+                    ]]]
                 } else if name == "todos" {
                     value = [Any]()
                 } else {
@@ -714,13 +838,14 @@ final class ConvexSyncServiceTests: XCTestCase {
                              "accounts": [["key": owner == "mason" ? "strike" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000]],
                              "totals": ["sats": 100_000_000, "exchangeSats": 100_000_000, "selfCustodySats": 0]]
                         }]
-                    } else if path == "tables:listBtcAccounts" {
+                    } else if path == "tables:listBtcAccountsPage" {
                         XCTAssertEqual(args?["viewer"] as? String, "rachel")
                         XCTAssertEqual(args?["scope"] as? String, "visible")
-                        value = ["complete": true, "rows": ["victor", "mason"].map { owner -> [String: Any] in
-                            ["owner": owner, "schemaVersion": 2, "asOf": "2026-09-01",
-                             "key": owner == "mason" ? "son-strike-mason" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000]
-                        }]
+                        let owner = args?["owner"] as? String ?? "victor"
+                        value = ["contractVersion": 1, "owner": owner, "rows": [[
+                            "owner": owner, "schemaVersion": 2, "asOf": "2026-09-01",
+                            "key": owner == "mason" ? "son-strike-mason" : owner + "-wallet", "label": owner, "custody": "exchange", "sats": 100_000_000,
+                        ]], "nextCursor": NSNull(), "isDone": true, "domainRevision": 1]
                     } else if path == "dataFiles:get", args?["name"] as? String == "son-balances" {
                         value = ["strike": 1, "river": 0, "coldcard": 0, "total": 1, "lastUpdated": "2026-09-01"]
                     } else {
@@ -971,8 +1096,11 @@ final class ConvexSyncServiceTests: XCTestCase {
                 let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let path = object["path"] as? String
                 let value: Any
-                if path == "dataFiles:getVersions" {
-                    value = ["todos": 42]
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "maddox", "owners": [[
+                        "owner": "maddox", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42],
+                    ]]]
                 } else {
                     entered.fulfill()
                     await gate.wait() // deliberately ignores task cancellation
@@ -1000,6 +1128,87 @@ final class ConvexSyncServiceTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<TodoItem>()).map(\.id), ["keep"])
         XCTAssertNil(store.object(forKey: ConvexSyncService.dataVersionsKey))
         XCTAssertNil(store.object(forKey: ConvexSyncService.nextRetryKey))
+    }
+
+    /// SB2-N2 / CT2-N3 end to end: local writes that complete while the todo
+    /// snapshot is in flight survive it, and the next fresh snapshot still
+    /// removes rows another device deleted (no permanent zombies).
+    @MainActor
+    func testInFlightTodoSnapshotYieldsToLocalWritesCommittedAfterFetchStart() async throws {
+        let store = RecordingSyncMetadataStore()
+        store.set("maddox", forKey: ConvexSyncService.selectedMemberKey)
+        let schema = Schema([TodoItem.self, TodoProject.self, TodoArea.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        let created = TodoItem(id: "created-mid-fetch", title: "New", owner: .maddox, createdBy: "app")
+        let edited = TodoItem(
+            id: "edited-mid-fetch", title: "Before", owner: .maddox, createdBy: "app",
+            updatedAtMs: 1_800_000_000_100, hasServerAuthority: true,
+        )
+        let removedRemotely = TodoItem(
+            id: "removed-remotely", title: "Gone", owner: .maddox, createdBy: "app",
+            updatedAtMs: 1_800_000_000_050, hasServerAuthority: true,
+        )
+        for todo in [created, edited, removedRemotely] { context.insert(todo) }
+        try context.save()
+
+        // Runs while the first open-partition page is being served, i.e.
+        // after the snapshot fetch started.
+        let commitLocalWrites = OneShotMainActorHook {
+            TodoLocalWriteFence.installAcceptedRevision(1_800_000_000_200, on: created)
+            edited.title = "After"
+            TodoLocalWriteFence.installAcceptedRevision(1_800_000_000_300, on: edited)
+        }
+        let serverRows = LockedTodoRows([[
+            "todoId": "edited-mid-fetch", "owner": "maddox", "title": "Stale server copy",
+            "done": false, "flagged": false, "updatedAtMs": 1_800_000_000_100,
+        ]])
+        let client = ConvexClient(
+            deploymentURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+            requestExecutor: { request in
+                let body = try XCTUnwrap(request.httpBody)
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let path = object["path"] as? String
+                let args = object["args"] as? [String: Any] ?? [:]
+                let value: Any
+                if path == "tables:getOwnerRevisions" {
+                    value = ["contractVersion": 1, "viewer": "maddox", "owners": [[
+                        "owner": "maddox", "revision": 1, "updatedAtMs": 1,
+                        "domains": ["todos": 42],
+                    ]]]
+                } else if path == "tables:listTodosPage" {
+                    let done = args["done"] as? Bool ?? false
+                    if !done { await commitLocalWrites.fire() }
+                    value = [
+                        "contractVersion": 1, "owner": "maddox",
+                        "rows": done ? [] : serverRows.current,
+                        "nextCursor": NSNull(), "isDone": true, "domainRevision": 7,
+                    ]
+                } else {
+                    throw URLError(.notConnectedToInternet)
+                }
+                let data = try JSONSerialization.data(withJSONObject: ["status": "success", "value": value])
+                let response = try XCTUnwrap(HTTPURLResponse(
+                    url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil,
+                ))
+                return (data, response)
+            },
+        )
+        let reader = ConvexDataReader(client: client, rowReadsEnabled: { true })
+
+        await ConvexSyncService(reader: reader, context: context, metadataStore: store).syncAll()
+        var remaining = try context.fetch(FetchDescriptor<TodoItem>(sortBy: [SortDescriptor(\.id)]))
+        XCTAssertEqual(remaining.map(\.id), ["created-mid-fetch", "edited-mid-fetch"])
+        XCTAssertEqual(edited.title, "After")
+        XCTAssertEqual(edited.updatedAtMs, 1_800_000_000_300)
+        XCTAssertTrue(created.hasServerAuthority)
+
+        // The next snapshot starts after both writes. Another device has
+        // deleted every todo, so the empty snapshot removes them all.
+        serverRows.current = []
+        await ConvexSyncService(reader: reader, context: context, metadataStore: store).syncAll()
+        remaining = try context.fetch(FetchDescriptor<TodoItem>())
+        XCTAssertEqual(remaining.map(\.id), [])
     }
 
     @MainActor
@@ -1089,6 +1298,43 @@ private struct PartialRowsRefreshHarness: View {
     }
 }
 #endif
+
+/// Runs a main-actor action exactly once from a transport callback.
+private final class OneShotMainActorHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@MainActor () -> Void)?
+
+    init(_ action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    private func take() -> (@MainActor () -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = action
+        action = nil
+        return pending
+    }
+
+    func fire() async {
+        guard let pending = take() else { return }
+        await MainActor.run { pending() }
+    }
+}
+
+private final class LockedTodoRows: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [[String: Any]]
+
+    init(_ rows: [[String: Any]]) {
+        self.rows = rows
+    }
+
+    var current: [[String: Any]] {
+        get { lock.lock(); defer { lock.unlock() }; return rows }
+        set { lock.lock(); rows = newValue; lock.unlock() }
+    }
+}
 
 private final class RecordingSyncMetadataStore: SyncMetadataStoring {
     private var values: [String: Any] = [:]

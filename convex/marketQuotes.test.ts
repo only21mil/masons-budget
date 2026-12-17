@@ -10,6 +10,7 @@ import {
   api,
   freshSecret,
   internalApi,
+  pairMobileDevice,
   setDeploymentEnv,
   testConvex,
   useIsolatedDeploymentEnv,
@@ -276,6 +277,44 @@ describe("authenticated snapshot and cache transitions", () => {
         url: "https://attacker.invalid",
       } as { token: string }),
     ).rejects.toThrow();
+  });
+
+  it("accepts a bound device read without the shared read token and rejects unbound or revoked devices", async () => {
+    const syncToken = freshSecret();
+    setDeploymentEnv({ CONVEX_SYNC_TOKEN: syncToken });
+    const paired = await pairMobileDevice(t, syncToken, "market-bound-device", ["todos:write"], "victor");
+    await expect(
+      t.query(api.getMarketQuoteSnapshot, {
+        deviceId: paired.deviceId,
+        deviceToken: paired.deviceToken,
+      } as never),
+    ).resolves.toMatchObject({ complete: true });
+
+    const unboundToken = freshSecret();
+    await t.run(async (ctx) => {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(unboundToken));
+      await ctx.db.insert("mobileDevices", {
+        deviceId: "market-unbound-device",
+        name: "unbound",
+        tokenHash: Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join(""),
+        pairedAt: Date.now(),
+        lastSeenAt: Date.now(),
+        pairId: "market-unbound-pair",
+        profile: undefined,
+      });
+    });
+    await expect(
+      t.query(api.getMarketQuoteSnapshot, { deviceId: "market-unbound-device", deviceToken: unboundToken } as never),
+    ).rejects.toThrow(/PROFILE_BINDING_REQUIRED/);
+
+    await t.run(async (ctx) => {
+      const device = await ctx.db.query("mobileDevices").withIndex("by_device_id", (q) => q.eq("deviceId", paired.deviceId)).unique();
+      if (!device) throw new Error("paired device missing");
+      await ctx.db.patch(device._id, { revokedAt: Date.now() });
+    });
+    await expect(
+      t.query(api.getMarketQuoteSnapshot, { deviceId: paired.deviceId, deviceToken: paired.deviceToken } as never),
+    ).rejects.toThrow(/DEVICE_UNAUTHORIZED/);
   });
 
   it("returns one unavailable entry for every fixed symbol before first success", async () => {

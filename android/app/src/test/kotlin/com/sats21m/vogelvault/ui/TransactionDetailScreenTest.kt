@@ -72,6 +72,29 @@ class TransactionDetailScreenTest {
     }
 
     @Test
+    fun `legacy income edit derives spend while padded Income derives credit`() {
+        val legacyPoster = RecordingPoster(success())
+        val legacy = transaction(category = "income", amount = 100L)
+        assertEquals(
+            TransactionActionResult.Success,
+            runBlocking { actions(legacyPoster).save(legacy, draft(category = "income", amount = "1.00")) },
+        )
+        val legacyWire = Json.parseToJsonElement(legacyPoster.bodies.single()).jsonObject["args"]!!
+            .jsonObject["transaction"]!!.jsonObject
+        assertEquals("spend", legacyWire["kind"]?.jsonPrimitive?.content)
+
+        val paddedPoster = RecordingPoster(success())
+        val padded = transaction(category = " Income ", amount = 100L)
+        assertEquals(
+            TransactionActionResult.Success,
+            runBlocking { actions(paddedPoster).save(padded, draft(category = " Income ", amount = "1.00")) },
+        )
+        val paddedWire = Json.parseToJsonElement(paddedPoster.bodies.single()).jsonObject["args"]!!
+            .jsonObject["transaction"]!!.jsonObject
+        assertEquals("credit", paddedWire["kind"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `active Bitcoin edit forwards the stored posting fields unchanged`() {
         assertBitcoinEditPosting(
             card = "zeus_lightning",
@@ -232,14 +255,16 @@ class TransactionDetailScreenTest {
         owner: FamilyMember = FamilyMember.VICTOR,
         updatedAtMs: Long = REVISION,
         card: String = "Visa",
+        category: String = "Groceries",
+        amount: Long = 14_218L,
         amountSats: Long? = null,
         bitcoinAccountKey: String? = null,
     ) = Transaction(
         id = "activity-row",
         date = "2026-07-29",
         merchant = "Neighborhood Market",
-        amount = 14_218L,
-        category = "Groceries",
+        amount = amount,
+        category = category,
         card = card,
         note = "original",
         owner = owner,
@@ -251,10 +276,11 @@ class TransactionDetailScreenTest {
     private fun draft(
         amount: String = "142.18",
         method: String = "Visa",
+        category: String = "Groceries",
     ) =
         TransactionDraft(
             merchant = "Neighborhood Market",
-            category = "Groceries",
+            category = category,
             amount = amount,
             method = method,
             date = "2026-07-29",

@@ -35,6 +35,8 @@ import com.sats21m.vogelvault.onServerAccepted
 import com.sats21m.vogelvault.data.BTC_BILL_PAYS_SOURCE_FILE
 import com.sats21m.vogelvault.data.ConvexResult
 import com.sats21m.vogelvault.data.convexWriteFailureMessage
+import com.sats21m.vogelvault.data.btcTupleConsistent
+import com.sats21m.vogelvault.data.BTC_BILL_PAY_TUPLE_TOLERANCE_BPS
 import com.sats21m.vogelvault.domain.BillPayBudgetEffect
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Freshness
@@ -123,6 +125,11 @@ internal fun btcBillPayWriteRequest(
     if (feeUsd.isBlank()) return WriteDraftResult.Invalid("Enter the fee River charged, or 0.")
     val feeCents = Money.exactPositiveMinorUnitsOrNull(feeUsd, scale = 2, allowZero = true)
         ?: return WriteDraftResult.Invalid("Fee must be non-negative with at most two decimal places.")
+    val tupleUsd = runCatching { Math.addExact(amountCents, feeCents) }.getOrNull()
+        ?: return WriteDraftResult.Invalid("Amount and fee are too large.")
+    if (!btcTupleConsistent(spentSats, priceCents, tupleUsd, BTC_BILL_PAY_TUPLE_TOLERANCE_BPS)) {
+        return WriteDraftResult.Invalid("Sats, price and dollars don't agree.")
+    }
 
     return WriteDraftResult.Valid(
         BtcBillPayWriteRequest(
@@ -274,7 +281,7 @@ internal fun BtcBillPayEntrySheet(
                 }
                 VaultButton(
                     label = if (submitting) stringResource(R.string.add_transaction_saving) else stringResource(R.string.write_save),
-                    enabled = !submitting,
+                    enabled = writeControlEnabled(!submitting, LocalOffTailnetWrites.current),
                     onClick = retrySave,
                 )
             }

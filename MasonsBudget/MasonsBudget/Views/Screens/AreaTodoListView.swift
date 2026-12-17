@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AreaTodoListView: View {
     @Environment(\.theme) var theme
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
 
     @Query(sort: \TodoItem.dueDate) private var allTodos: [TodoItem]
@@ -48,6 +49,9 @@ struct AreaTodoListView: View {
             ScreenHeader(title: normalizedAreaName, eyebrow: "AREA")
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
+            if ReadConnectionStatus.isOffTailnet(lastReadError: lastReadError) {
+                TailnetWriteLockNote().listRowSeparator(.hidden)
+            }
 
             if listedTodos.isEmpty {
                 Text("No tasks in this area")

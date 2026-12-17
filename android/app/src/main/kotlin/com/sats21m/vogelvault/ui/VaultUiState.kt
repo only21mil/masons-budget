@@ -11,8 +11,9 @@ import com.sats21m.vogelvault.data.MarketQuoteReadSnapshot
 import com.sats21m.vogelvault.data.RowReadDiagnostic
 import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.data.RowReadProjection
+import com.sats21m.vogelvault.data.OwnerRevisions
 import com.sats21m.vogelvault.data.cache.CachedReadModel
-import com.sats21m.vogelvault.data.cache.CachedRowDataSource
+import com.sats21m.vogelvault.data.cache.RowDataSource
 import com.sats21m.vogelvault.data.rowReadDiagnostics
 import com.sats21m.vogelvault.data.toRowReadFailure
 import com.sats21m.vogelvault.domain.FamilyMember
@@ -28,10 +29,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Everything the UI reads.
@@ -67,8 +73,10 @@ data class VaultUiState(
     val marketQuotes: MarketQuoteSnapshot? = null,
     val marketQuoteStatus: Freshness = Freshness.EMPTY,
     val financeReadDiagnostics: Set<RowReadDiagnostic> = emptySet(),
+    val boundProfile: FamilyMember? = null,
 ) {
-    val switchTargets: List<FamilyMember> get() = activeProfile.gatedSwitchTargets
+    val switchTargets: List<FamilyMember>
+        get() = if (boundProfile?.isAdult == false) listOf(activeProfile) else activeProfile.gatedSwitchTargets
 
     /**
      * The most actionable cause for a single UI notice.
@@ -207,22 +215,35 @@ data class VaultUiState(
 }
 
 class VaultViewModel(
-    private val rowSource: CachedRowDataSource? = null,
+    private val rowSource: RowDataSource? = null,
     private val financeSource: FinanceReadSource? = null,
     remoteInitiallyEnabled: Boolean = rowSource != null || financeSource != null,
     effectiveReadReady: StateFlow<Boolean>? = null,
     private val enableRemote: ((String) -> Unit)? = null,
+    private val boundProfileProvider: (() -> FamilyMember?)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val observeEffectiveReadReady = effectiveReadReady != null
     private val readReady = effectiveReadReady ?: MutableStateFlow(remoteInitiallyEnabled)
+    private val initialBoundProfile = boundProfileProvider?.invoke()
+    private val initialProfile = initialBoundProfile ?: FamilyMember.VICTOR
 
     private val _state = MutableStateFlow(
         if (!readReady.value) {
-            VaultUiState(now = clock())
+            VaultUiState(
+                activeProfile = initialProfile,
+                boundProfile = initialBoundProfile,
+                data = Fixtures.envelope(initialProfile),
+                now = clock(),
+            )
         } else {
-            VaultUiState(data = loadingModel(FamilyMember.VICTOR), now = clock())
+            VaultUiState(
+                activeProfile = initialProfile,
+                boundProfile = initialBoundProfile,
+                data = loadingModel(initialProfile),
+                now = clock(),
+            )
         },
     )
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
@@ -233,10 +254,12 @@ class VaultViewModel(
     private var loadedProfile: FamilyMember? = null
     private var liveUnauthorized = false
     private var loadGeneration = 0L
+    private val ownerRevisionTracker = OwnerRevisionTracker()
+    private val revisionPollMutex = Mutex()
 
     init {
         if (readReady.value && (rowSource != null || financeSource != null)) {
-            connectRows(FamilyMember.VICTOR)
+            connectRows(initialProfile)
         }
         if (observeEffectiveReadReady) {
             viewModelScope.launch {
@@ -265,16 +288,21 @@ class VaultViewModel(
     internal fun switchAuthorizedProfile(next: FamilyMember) = switchProfile(next, authorized = true)
 
     private fun switchProfile(next: FamilyMember, authorized: Boolean) {
+        var accepted = false
         _state.update { current ->
+            accepted = false
             val targets = if (authorized) {
                 current.activeProfile.gatedSwitchTargets
             } else {
                 current.activeProfile.allowedSwitchTargets
             }
+            if (current.boundProfile?.isAdult == false) return@update current
             if (next !in targets) return@update current
 
+            accepted = true
             current.copy(
                 activeProfile = next,
+                boundProfile = current.boundProfile,
                 destination = current.destination.takeIf { it in RAIL_PRIMARY_ORDER } ?: Destination.HOME,
                 data = if (!readReady.value) Fixtures.envelope(next) else loadingModel(next),
                 financeDocument = null,
@@ -291,6 +319,9 @@ class VaultViewModel(
                 selectedMonth = null,
             )
         }
+        // A refused switch keeps the current profile and its revision baseline;
+        // only an accepted switch starts the next profile from a clean tracker.
+        if (accepted) ownerRevisionTracker.clear()
         if (
             readReady.value &&
             (rowSource != null || financeSource != null) &&
@@ -311,6 +342,42 @@ class VaultViewModel(
     fun refreshActiveProfile() {
         if (!readReady.value || (rowSource == null && financeSource == null)) return
         connectRows(_state.value.activeProfile)
+    }
+
+    /** Returns true only when an owner or one of its domain counters advanced. */
+    suspend fun pollOwnerRevisionsAndRefresh(): Boolean = revisionPollMutex.withLock {
+        val source = rowSource ?: return@withLock false
+        val profile = _state.value.activeProfile
+        val result = source.probeOwnerRevisions(profile)
+        if (result !is ConvexResult.Ok) return@withLock false
+        val returningOnline = _state.value.primaryRowReadFailure == RowReadFailure.OFF_TAILNET
+        if (ownerRevisionTracker.update(result.value) || returningOnline) {
+            refreshActiveProfile()
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Adopt the server-bound profile after bootstrap or a viewer rejection. */
+    internal fun adoptBoundProfile(profile: FamilyMember) {
+        ownerRevisionTracker.clear()
+        _state.update { current ->
+            if (current.activeProfile == profile && current.boundProfile == profile) current
+            else current.copy(
+                activeProfile = profile,
+                boundProfile = profile,
+                destination = current.destination.takeIf { it in RAIL_PRIMARY_ORDER } ?: Destination.HOME,
+                data = if (!readReady.value) Fixtures.envelope(profile) else loadingModel(profile),
+                selectedMonth = null,
+                staleAuthorization = false,
+                rowUnauthorized = false,
+                financeUnauthorized = false,
+                rowReadDiagnostics = emptySet(),
+                financeReadDiagnostics = emptySet(),
+            )
+        }
+        if (readReady.value && (rowSource != null || financeSource != null)) connectRows(profile)
     }
 
     fun enableRemoteRows(readToken: String) {
@@ -348,9 +415,12 @@ class VaultViewModel(
 
     private fun activateRemoteRows() {
         loadedProfile = null
-        val profile = _state.value.activeProfile
+        val bound = boundProfileProvider?.invoke()
+        val profile = bound ?: _state.value.activeProfile
         _state.update {
             it.copy(
+                activeProfile = profile,
+                boundProfile = bound ?: it.boundProfile,
                 data = loadingModel(profile),
                 financeDocument = null,
                 financeStatus = Freshness.LOADING,
@@ -387,6 +457,9 @@ class VaultViewModel(
                 rowUnauthorized = false,
                 financeUnauthorized = false,
                 rowReadDiagnostics = emptySet(),
+                // A reset phone no longer belongs to the profile it was bound to,
+                // so a child lock must not outlive the pairing in this process.
+                boundProfile = null,
             )
         }
     }
@@ -403,10 +476,30 @@ class VaultViewModel(
         loadedProfile = profile
         rowJob =
             viewModelScope.launch load@{
-                launch { loadFinance(profile, generation) }
-                val source = rowSource ?: return@load
-                launch {
-                    source.observe(profile).collect { cached ->
+                try {
+                    supervisorScope {
+                        // supervisorScope children report failures to the
+                        // process handler, not to the catch below, so each one
+                        // fails closed locally instead of crashing the app.
+                        launch {
+                            try {
+                                loadFinance(profile, generation)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (_: Exception) {
+                                failFinanceClosed(profile, generation)
+                            }
+                        }
+                        val source = rowSource ?: return@supervisorScope
+                        launch {
+                            source.observe(profile)
+                                .catch { error ->
+                                    // For example a lazy SQLiteException from an
+                                    // encrypted cache opened with the wrong key.
+                                    if (error is CancellationException) throw error
+                                    dropUnreadableCache(profile, generation)
+                                }
+                                .collect { cached ->
                         if (!isCurrentLoad(profile, generation)) return@collect
                         cachedModel = cached
                         _state.update { current ->
@@ -429,31 +522,103 @@ class VaultViewModel(
                                 )
                             }
                         }
-                    }
-                }
-                val loaded = withContext(Dispatchers.Default) { source.load(profile) }
-                if (!isCurrentLoad(profile, generation)) return@load
-                liveModel = loaded.data
-                liveUnauthorized = loaded.unauthorized
-                _state.update { current ->
-                    if (!isCurrentLoad(current, profile, generation)) {
-                        current
-                    } else {
+                            }
+                        }
+                        val loaded = withContext(Dispatchers.Default) { source.load(profile) }
+                        if (!isCurrentLoad(profile, generation)) return@supervisorScope
+                        val bound = boundProfileProvider?.invoke() ?: _state.value.boundProfile
+                        if (
+                            loaded.data.rowReadDiagnostics.any {
+                                it.failure == RowReadFailure.VIEWER_NOT_ALLOWED
+                            } &&
+                            bound != null &&
+                            bound != profile
+                        ) {
+                            adoptBoundProfile(bound)
+                            return@supervisorScope
+                        }
+                        liveModel = loaded.data
+                        liveUnauthorized = loaded.unauthorized
+                        if (!loaded.unauthorized) loaded.ownerRevisions?.let(ownerRevisionTracker::seed)
+                        _state.update { current ->
+                            if (!isCurrentLoad(current, profile, generation)) {
+                                current
+                            } else {
                         // Financial snapshots rejected by authorization are
                         // intentionally hidden, even when Room has stale rows.
                         // Other failures may use stale cache fallback because
                         // they do not invalidate the viewer's right to see it.
                         val cached = cachedModel?.takeUnless { loaded.unauthorized }
+                                current.copy(
+                                    data = loaded.data.withCacheFallback(cached?.data),
+                                    staleAuthorization = loaded.unauthorized || current.financeUnauthorized,
+                                    rowUnauthorized = loaded.unauthorized,
+                                    rowReadDiagnostics = loaded.data.rowReadDiagnostics,
+                                    now = clock(),
+                                )
+                            }
+                        }
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    if (!isCurrentLoad(profile, generation)) return@load
+                    _state.update { current ->
                         current.copy(
-                            data = loaded.data.withCacheFallback(cached?.data),
-                            staleAuthorization = loaded.unauthorized || current.financeUnauthorized,
-                            rowUnauthorized = loaded.unauthorized,
-                            rowReadDiagnostics = loaded.data.rowReadDiagnostics,
+                            data = current.data.markRowsError("row refresh failed"),
+                            staleAuthorization = current.rowUnauthorized || current.financeUnauthorized,
+                            rowReadDiagnostics = setOf(
+                                RowReadDiagnostic(RowReadProjection.TRANSACTIONS, RowReadFailure.MALFORMED_PAYLOAD),
+                            ),
                             now = clock(),
                         )
                     }
                 }
             }
+    }
+
+    /**
+     * The Room cache became unreadable mid-observation. Stop using it: show
+     * the live rows if they arrived, otherwise keep loading until the live
+     * read (still running in the same load) lands without a cache fallback.
+     */
+    private fun dropUnreadableCache(profile: FamilyMember, generation: Long) {
+        if (!isCurrentLoad(profile, generation)) return
+        cachedModel = null
+        _state.update { current ->
+            if (!isCurrentLoad(current, profile, generation)) {
+                current
+            } else {
+                current.copy(
+                    data = liveModel ?: loadingModel(profile),
+                    rowUnauthorized = liveUnauthorized,
+                    staleAuthorization = liveUnauthorized || current.financeUnauthorized,
+                    rowReadDiagnostics = liveModel?.rowReadDiagnostics.orEmpty(),
+                )
+            }
+        }
+    }
+
+    /** An unexpected finance failure shows no values rather than crashing. */
+    private fun failFinanceClosed(profile: FamilyMember, generation: Long) {
+        if (!isCurrentLoad(profile, generation)) return
+        _state.update { current ->
+            if (!isCurrentLoad(current, profile, generation)) {
+                current
+            } else {
+                current.copy(
+                    financeDocument = null,
+                    financeStatus = Freshness.ERROR,
+                    marketQuotes = null,
+                    marketQuoteStatus = Freshness.ERROR,
+                    financeReadDiagnostics = setOf(
+                        RowReadDiagnostic(RowReadProjection.FINANCE, RowReadFailure.MALFORMED_PAYLOAD),
+                        RowReadDiagnostic(RowReadProjection.MARKET_QUOTES, RowReadFailure.MALFORMED_PAYLOAD),
+                    ),
+                    now = clock(),
+                )
+            }
+        }
     }
 
     private suspend fun loadFinance(
@@ -500,6 +665,15 @@ class VaultViewModel(
     private companion object {
         const val REMOTE_CONFIGURATION_ERROR =
             "Authenticated row reads could not be saved securely. Remote reads remain disabled."
+    }
+}
+
+internal fun ownerRevisionsAdvanced(previous: OwnerRevisions, current: OwnerRevisions): Boolean {
+    val prior = previous.owners.associateBy { it.owner }
+    return current.owners.any { now ->
+        val old = prior[now.owner] ?: return@any true
+        now.revision > old.revision ||
+            now.domains.any { (domain, revision) -> revision > (old.domains[domain] ?: 0.0) }
     }
 }
 
@@ -574,9 +748,13 @@ private val FAILURE_DISPLAY_ORDER =
         RowReadFailure.DISABLED,
         RowReadFailure.NOT_CONFIGURED,
         RowReadFailure.DEPLOYMENT_MISCONFIGURED,
+        RowReadFailure.READ_TOKEN_INVALID,
         RowReadFailure.SERVER_REJECTED,
+        RowReadFailure.VIEWER_NOT_ALLOWED,
+        RowReadFailure.PROFILE_BINDING_REQUIRED,
         RowReadFailure.MALFORMED_PAYLOAD,
         RowReadFailure.HTTP,
+        RowReadFailure.OFF_TAILNET,
         RowReadFailure.TRANSPORT,
     )
 
@@ -586,10 +764,14 @@ private val RowReadFailure.titleRes: Int
         RowReadFailure.DISABLED -> R.string.convex_row_failure_disabled_title
         RowReadFailure.NOT_CONFIGURED -> R.string.convex_row_failure_not_configured_title
         RowReadFailure.TRANSPORT -> R.string.convex_row_failure_transport_title
+        RowReadFailure.OFF_TAILNET -> R.string.convex_row_failure_off_tailnet_title
         RowReadFailure.HTTP -> R.string.convex_row_failure_http_title
         RowReadFailure.DEPLOYMENT_MISCONFIGURED ->
             R.string.convex_row_failure_deployment_misconfigured_title
+        RowReadFailure.READ_TOKEN_INVALID -> R.string.convex_row_failure_unauthorized_title
         RowReadFailure.SERVER_REJECTED -> R.string.convex_row_failure_server_rejected_title
+        RowReadFailure.VIEWER_NOT_ALLOWED -> R.string.convex_row_failure_server_rejected_title
+        RowReadFailure.PROFILE_BINDING_REQUIRED -> R.string.convex_row_failure_profile_binding_required_title
         RowReadFailure.MALFORMED_PAYLOAD -> R.string.convex_row_failure_malformed_payload_title
     }
 
@@ -599,10 +781,14 @@ private val RowReadFailure.detailRes: Int
         RowReadFailure.DISABLED -> R.string.convex_row_failure_disabled_detail
         RowReadFailure.NOT_CONFIGURED -> R.string.convex_row_failure_not_configured_detail
         RowReadFailure.TRANSPORT -> R.string.convex_row_failure_transport_detail
+        RowReadFailure.OFF_TAILNET -> R.string.convex_row_failure_off_tailnet_detail
         RowReadFailure.HTTP -> R.string.convex_row_failure_http_detail
         RowReadFailure.DEPLOYMENT_MISCONFIGURED ->
             R.string.convex_row_failure_deployment_misconfigured_detail
+        RowReadFailure.READ_TOKEN_INVALID -> R.string.convex_row_failure_unauthorized_detail
         RowReadFailure.SERVER_REJECTED -> R.string.convex_row_failure_server_rejected_detail
+        RowReadFailure.VIEWER_NOT_ALLOWED -> R.string.convex_row_failure_server_rejected_detail
+        RowReadFailure.PROFILE_BINDING_REQUIRED -> R.string.convex_row_failure_profile_binding_required_detail
         RowReadFailure.MALFORMED_PAYLOAD -> R.string.convex_row_failure_malformed_payload_detail
     }
 
@@ -639,22 +825,36 @@ private fun loadingModel(profile: FamilyMember): ReadModel {
     )
 }
 
-private fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
+internal fun ReadModel.withCacheFallback(cached: ReadModel?): ReadModel {
     if (cached == null) return this
+    val liveSlices = listOf(
+        transactions, budget, income, todos, btcBuys, btcAccounts,
+        btcBillPays, btcTransfers, btcBalance,
+    )
+    val cachedSlices = listOf(
+        cached.transactions, cached.budget, cached.income, cached.todos, cached.btcBuys,
+        cached.btcAccounts, cached.btcBillPays, cached.btcTransfers, cached.btcBalance,
+    )
+    val hasLiveFailure = liveSlices.any { it.status == Freshness.ERROR }
+    val isCommittedCache =
+        cachedSlices.any { it.status == Freshness.STALE } &&
+            cachedSlices.all { it.status == Freshness.STALE || it.status == Freshness.EMPTY }
+    if (!hasLiveFailure || !isCommittedCache) return this
+    return cached
+}
 
-    fun <T> com.sats21m.vogelvault.domain.Slice<T>.fallbackTo(
-        fallback: com.sats21m.vogelvault.domain.Slice<T>,
-    ) = if (status == Freshness.ERROR && fallback.status == Freshness.STALE) fallback else this
-
+private fun ReadModel.markRowsError(diagnostic: String): ReadModel {
+    fun <T> com.sats21m.vogelvault.domain.Slice<T>.error() =
+        copy(status = Freshness.ERROR, source = "Convex rows · $diagnostic", updatedAt = null)
     return copy(
-        transactions = transactions.fallbackTo(cached.transactions),
-        budget = budget.fallbackTo(cached.budget),
-        btcAccounts = btcAccounts.fallbackTo(cached.btcAccounts),
-        btcBuys = btcBuys.fallbackTo(cached.btcBuys),
-        todos = todos.fallbackTo(cached.todos),
-        btcTransfers = btcTransfers.fallbackTo(cached.btcTransfers),
-        income = income.fallbackTo(cached.income),
-        btcBalance = btcBalance.fallbackTo(cached.btcBalance),
-        btcBillPays = btcBillPays.fallbackTo(cached.btcBillPays),
+        transactions = transactions.error(),
+        budget = budget.error(),
+        btcAccounts = btcAccounts.error(),
+        btcBuys = btcBuys.error(),
+        todos = todos.error(),
+        income = income.error(),
+        btcBalance = btcBalance.error(),
+        btcBillPays = btcBillPays.error(),
+        btcTransfers = btcTransfers.error(),
     )
 }

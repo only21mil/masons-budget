@@ -256,7 +256,8 @@ const fn = {
         label: string;
         custody: "exchange" | "self_custody";
         sats: bigint;
-        fiatCents: bigint;
+        fiatCents?: bigint;
+        fiatValuation?: { cents: bigint; priceCents?: bigint };
         asOf: string;
         schemaVersion: bigint;
         updatedAtMs: number;
@@ -355,11 +356,12 @@ const fn = {
             label: string;
             custody: "exchange" | "self_custody";
             sats: bigint;
-            fiatCents: bigint;
+            fiatCents?: bigint;
+            fiatValuation?: { cents: bigint; priceCents?: bigint };
           }>;
           totals: {
             sats: bigint;
-            fiatCents: bigint;
+            fiatCents?: bigint;
             exchangeSats: bigint;
             selfCustodySats: bigint;
           };
@@ -530,7 +532,8 @@ const fn = {
         label: string;
         custody: "exchange" | "self_custody";
         sats: bigint;
-        fiatCents: bigint;
+        fiatCents?: bigint;
+        fiatValuation?: { cents: bigint; priceCents?: bigint };
         asOf: string;
         schemaVersion?: bigint;
       };
@@ -999,6 +1002,27 @@ async function seedPostingLedgers(t: T) {
         postingActivatedAtMs: 1,
         updatedAtMs: 1,
       });
+      const budgetSource = owner === "victor" ? "budget" : "mason-budget";
+      const existingBudget = await ctx.db.query("budgetDocuments")
+        .withIndex("by_source_file", (q) => q.eq("sourceFile", budgetSource)).unique();
+      if (existingBudget) {
+        await ctx.db.patch(existingBudget._id, {
+          categories: [
+            ...(existingBudget.categories ?? []),
+            ...(owner === "victor"
+              ? [{ name: "Groceries", budgetCents: 50_000n }, { name: "Food", budgetCents: 50_000n }, { name: "Fun", budgetCents: 50_000n }, { name: "Utilities", budgetCents: 50_000n }, { name: "Bills", budgetCents: 50_000n }, { name: "Other", budgetCents: 50_000n }]
+              : [{ name: "Fun", budgetCents: 50_000n }]),
+          ],
+        });
+      } else {
+        await ctx.db.insert("budgetDocuments", {
+          sourceFile: budgetSource, owner, month: "2026-07", coinbaseOneBalanceCents: 0n,
+          categories: owner === "victor"
+            ? [{ name: "Groceries", budgetCents: 50_000n }, { name: "Food", budgetCents: 50_000n }, { name: "Fun", budgetCents: 50_000n }, { name: "Utilities", budgetCents: 50_000n }, { name: "Bills", budgetCents: 50_000n }, { name: "Other", budgetCents: 50_000n }]
+            : [{ name: "Fun", budgetCents: 50_000n }],
+          mtdIncomeCents: 0n, ytdIncomeCents: 0n, monthlyHistory: [], updatedAtMs: 1,
+        });
+      }
       await ctx.db.insert("btcAccounts", {
         key: mirrorKey,
         owner,
@@ -2367,6 +2391,37 @@ describe("public Linux/Android read contract", () => {
 });
 
 describe("row mutations", () => {
+  it("persists a valuation quote when legacy fiat cents already match", async () => {
+    await migrateAll(t);
+    const account = {
+      key: "valuation-refresh",
+      owner: "victor" as const,
+      label: "Valuation refresh",
+      custody: "exchange" as const,
+      sats: 1_000n,
+      fiatCents: 60n,
+      asOf: "2026-07-30T00:00:00.000Z",
+    };
+    await t.mutation(fn.upsertBtcAccount, { account });
+    const before = await t.query(fn.listBtcBalanceDocuments, { viewer: "victor", scope: "netWorth" });
+    const beforeRevision = before.rows[0]!.updatedAtMs;
+    await t.mutation(fn.upsertBtcAccount, {
+      baseUpdatedAtMs: beforeRevision,
+      account: {
+        key: account.key,
+        owner: account.owner,
+        label: account.label,
+        custody: account.custody,
+        sats: account.sats,
+        asOf: account.asOf,
+        fiatValuation: { cents: 60n, priceCents: 6_000_000n },
+      },
+    });
+    const after = await t.query(fn.listBtcBalanceDocuments, { viewer: "victor", scope: "netWorth" });
+    expect(after.rows[0]!.updatedAtMs).toBeGreaterThan(beforeRevision);
+    expect(after.rows[0]!.accounts.find((row) => row.key === account.key)?.fiatValuation).toEqual({ cents: 60n, priceCents: 6_000_000n });
+  });
+
   it("upserts one transaction without rewriting the others", async () => {
     await migrateAll(t);
 
@@ -2926,7 +2981,7 @@ describe("row mutations", () => {
         merchant: "Electric Utility",
         category: "Utilities",
         budgetEffect: "budget_category",
-        amountUsdCents: 18_655n,
+        amountUsdCents: 18_560n,
         btcSpentSats: 200_000n,
         btcPriceCents: 9_327_500n,
         platform: "river",
@@ -2954,7 +3009,7 @@ describe("row mutations", () => {
         merchant: "Electric Utility",
         category: "Utilities",
         budgetEffect: "budget_category",
-        amountUsdCents: 18_700n,
+        amountUsdCents: 18_605n,
         btcSpentSats: 200_000n,
         btcPriceCents: 9_327_500n,
         feeUsdCents: 95n,
@@ -2969,7 +3024,7 @@ describe("row mutations", () => {
     expect(rows.filter((row) => row.billPayId === "app-bp-1")).toHaveLength(1);
     expect(rows.find((row) => row.billPayId === "app-bp-1")).toMatchObject({
       budgetEffect: "budget_category",
-      amountUsdCents: 18_700n,
+      amountUsdCents: 18_605n,
       btcSpentSats: 200_000n,
       btcPriceCents: 9_327_500n,
       feeUsdCents: 95n,
@@ -3118,9 +3173,9 @@ describe("row mutations", () => {
     const base = {
       date: "2026-07-24",
       merchant: "Electric Utility",
-      category: "Utilities",
+      category: "Fun",
       budgetEffect: "budget_category" as const,
-      amountUsdCents: 18_655n,
+      amountUsdCents: 20_000n,
       btcSpentSats: 200_000n,
       btcPriceCents: 10_000_000n,
       feeUsdCents: 0n,
@@ -3151,7 +3206,7 @@ describe("row mutations", () => {
     );
     expect(survivor).toBeDefined();
     expect(survivor?.owner).toBe("victor");
-    expect(survivor?.amountUsdCents).toBe(18_655n);
+    expect(survivor?.amountUsdCents).toBe(20_000n);
   });
 
   it("refuses a BTC bill pay source outside the closed source catalogue", async () => {

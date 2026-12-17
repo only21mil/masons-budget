@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
-// Build one private combined bootstrap APK. Gradle reads the pairing value from
-// a validated private path in VOGEL_VAULT_ANDROID_BOOTSTRAP_FILE; it is
-// never accepted in argv or printed by this helper.
+// Build one private Wave 0 v2 device-scoped bootstrap APK. Gradle reads the
+// pairing value from a validated private path in
+// VOGEL_VAULT_ANDROID_BOOTSTRAP_FILE; it is never accepted in argv or printed
+// by this helper. Capabilities come from the minted server slot, not from any
+// Gradle build flag.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +40,9 @@ const generatedBuildConfig = path.join(
 
 export const GITHUB_ACTIONS_READ_BOOTSTRAP_PURPOSE =
   "android-read-bootstrap-apk-v1";
+
+// Contract 2.5 removed this BuildConfig field; it must never reappear.
+const REMOVED_TODO_WRITE_FIELD = "CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE";
 
 function pathInside(parent, candidate) {
   const relative = path.relative(parent, candidate);
@@ -183,32 +188,28 @@ function validateCleanBuildConfig(file, pairingCode) {
   const emptyReadToken = 'public static final String CONVEX_READ_TOKEN = "";';
   const emptyBootstrap =
     'public static final String CONVEX_READ_BOOTSTRAP_PAIR = "";';
-  const readOnlyIntent =
-    "public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = false;";
   if (
     !buildConfig.includes(emptyReadToken) ||
     !buildConfig.includes(emptyBootstrap) ||
-    !buildConfig.includes(readOnlyIntent) ||
+    buildConfig.includes(REMOVED_TODO_WRITE_FIELD) ||
     buildConfig.includes(pairingCode)
   ) {
     throw new Error("The clean replacement build retained read-bootstrap material.");
   }
 }
 
-function validateCombinedBootstrapBuildConfig(file, pairingCode) {
+function validateBootstrapBuildConfig(file, pairingCode) {
   const buildConfig = fs.readFileSync(file, "utf8");
   const emptyReadToken = 'public static final String CONVEX_READ_TOKEN = "";';
   const embeddedBootstrap =
     `public static final String CONVEX_READ_BOOTSTRAP_PAIR = "${pairingCode}";`;
-  const todoWriteIntent =
-    "public static final boolean CONVEX_READ_BOOTSTRAP_REQUEST_TODO_WRITE = true;";
   if (
     !buildConfig.includes(emptyReadToken) ||
     !buildConfig.includes(embeddedBootstrap) ||
-    !buildConfig.includes(todoWriteIntent)
+    buildConfig.includes(REMOVED_TODO_WRITE_FIELD)
   ) {
     throw new Error(
-      "The bootstrap build did not contain the exact combined enrollment intent.",
+      "The bootstrap build did not contain the exact device-scoped enrollment material.",
     );
   }
 }
@@ -257,7 +258,7 @@ export function buildAndroidReadBootstrap({
     if (!fs.statSync(generatedApkPath).isFile()) {
       throw new Error("Gradle did not produce the expected bootstrap APK.");
     }
-    validateCombinedBootstrapBuildConfig(
+    validateBootstrapBuildConfig(
       generatedBuildConfigPath,
       pairingCode,
     );
@@ -341,7 +342,7 @@ export function main(args = process.argv.slice(2), processEnv = process.env) {
   console.log("No pairing value was printed; Gradle intermediates were shredded.");
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === scriptPath) {
   try {
     main();
   } catch (error) {

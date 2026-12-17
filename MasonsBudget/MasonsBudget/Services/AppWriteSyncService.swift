@@ -32,7 +32,7 @@ enum AppWriteSyncService {
         FamilyMember,
         TodoDeviceWriteOperation,
         Double?
-    ) async throws -> Void
+    ) async throws -> Double?
     typealias TodoRevisionRead = @MainActor @Sendable (
         String,
         FamilyMember
@@ -52,8 +52,8 @@ enum AppWriteSyncService {
     }
 
     private static let log = Logger(subsystem: "com.sats21m.masonsbudget", category: "AppWriteSync")
-    private static let maxRetries = 2
-    private static let retryDelay: UInt64 = 2_000_000_000
+    private nonisolated static let maxRetries = 2
+    private nonisolated static let retryDelay: UInt64 = 2_000_000_000
 
     private static func makeClient() -> ConvexClient {
         ConvexClient(deploymentURL: ConvexConfig.deploymentURL)
@@ -192,6 +192,7 @@ enum AppWriteSyncService {
         attempt: @escaping @MainActor @Sendable () async throws -> Double?,
         onAcceptedRevision: (@MainActor @Sendable (Double) -> Void)? = nil,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         onAttemptStart?()
         let operationID = reportSyncStart(label, statusStore: statusStore)
@@ -209,6 +210,7 @@ enum AppWriteSyncService {
                 attempt: attempt,
                 onAcceptedRevision: onAcceptedRevision,
                 onResult: onResult,
+                onDismiss: onDismiss,
             )
         }
         if let blocked = preflight() {
@@ -219,6 +221,7 @@ enum AppWriteSyncService {
                 retry: attemptAgain,
                 onResult: onResult,
                 statusStore: statusStore,
+                onDismiss: onDismiss,
             )
             return
         }
@@ -242,6 +245,7 @@ enum AppWriteSyncService {
                 retry: attemptAgain,
                 onResult: onResult,
                 statusStore: statusStore,
+                onDismiss: onDismiss,
             )
         }
     }
@@ -339,6 +343,7 @@ enum AppWriteSyncService {
         let canonicalOwner = owner.ledgerOwner
         let fileName = canonicalOwner.btcBuysDataFileName
         let label = "Save BTC buy"
+        let acceptedRevision = AcceptedRevisionBox()
         let payload: LegacyBTCBuyDTO
         do {
             payload = try LegacyBTCBuyDTO(appBuy: buy, owner: canonicalOwner)
@@ -359,10 +364,12 @@ enum AppWriteSyncService {
             owner: canonicalOwner,
             to: fileName,
             onOperationStart: onOperationStart,
+            onAcceptedRevision: { accepted in
+                acceptedRevision.value = accepted
+                buy.updatedAtMs = accepted
+            },
             onResult: { result in
-                // Device buy acknowledgements carry no revision. Do not leave
-                // the pre-edit revision attached to the accepted new payload.
-                if result.isOk { buy.updatedAtMs = nil }
+                if result.isOk { buy.updatedAtMs = acceptedRevision.value }
                 onResult?(result)
             },
         )
@@ -425,14 +432,12 @@ enum AppWriteSyncService {
             retryDelayNanoseconds: retryDelay,
             preflight: { writeBlocker(requiresSyncToken: false) },
             write: { payload, activeProfile, operation, baseUpdatedAtMs in
-                let client = AppWritebackClient()
-                let synced = try await client.upsertTodo(
+                try await AppWritebackClient().upsertTodo(
                     payload,
                     activeProfile: activeProfile,
                     operation: operation,
                     baseUpdatedAtMs: baseUpdatedAtMs,
                 )
-                guard synced else { throw AppWriteSyncError.unexpectedPayload }
             },
             readRevision: { id, activeProfile in
                 try await AppWritebackClient().todoRevision(
@@ -478,8 +483,7 @@ enum AppWriteSyncService {
             write: write,
             readRevision: readRevision,
             onAcceptedRevision: { revision in
-                todo.updatedAtMs = revision
-                todo.hasServerAuthority = true
+                TodoLocalWriteFence.installAcceptedRevision(revision, on: todo)
             },
             onResult: onResult,
         )
@@ -526,30 +530,40 @@ enum AppWriteSyncService {
         Task {
             var accepted = writeAlreadyAccepted
             var result = ConvexWriteResult.ok
+            var writeRevision: Double?
             if !accepted {
-                result = await withRetry(
+                let attempt = await withRetryValue(
                     label: "push todo via paired device \(payload.id)",
                     maxRetryCount: automaticRetries,
                     retryDelayNanoseconds: retryDelayNanoseconds,
                 ) {
                     try await write(payload, activeProfile, operation, baseUpdatedAtMs)
                 }
+                result = attempt.result
+                writeRevision = attempt.value.flatMap { $0 }
                 accepted = result.isOk
             }
             let revision = AcceptedRevisionBox()
             if accepted {
-                let revisionResult = await withRetry(
-                    label: "refresh accepted todo revision \(payload.id)",
-                    maxRetryCount: automaticRetries,
-                    retryDelayNanoseconds: retryDelayNanoseconds,
-                ) {
-                    let acceptedRevision = try await readRevision(payload.id, activeProfile)
-                    guard AppWritebackClient.isValidTaskRevision(acceptedRevision) else {
-                        throw AppWriteSyncError.unexpectedPayload
+                // The server holds this write now, even if the revision
+                // readback below fails; fence any snapshot already in flight.
+                TodoLocalWriteFence.recordCompletedWrite(id: payload.id)
+                if let writeRevision, AppWritebackClient.isValidTaskRevision(writeRevision) {
+                    revision.value = writeRevision
+                } else {
+                    await withRetry(
+                        label: "refresh accepted todo revision \(payload.id)",
+                        maxRetryCount: automaticRetries,
+                        retryDelayNanoseconds: retryDelayNanoseconds,
+                    ) {
+                        let acceptedRevision = try await readRevision(payload.id, activeProfile)
+                        guard AppWritebackClient.isValidTaskRevision(acceptedRevision) else {
+                            throw AppWriteSyncError.unexpectedPayload
+                        }
+                        revision.value = acceptedRevision
                     }
-                    revision.value = acceptedRevision
                 }
-                if revisionResult.isOk, let acceptedRevision = revision.value {
+                if let acceptedRevision = revision.value {
                     onAcceptedRevision?(acceptedRevision)
                 }
                 // Readback uses the separate read credential lane. It can
@@ -580,12 +594,14 @@ enum AppWriteSyncService {
     static func deleteTodo(
         _ todo: TodoItem,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         deleteTodo(
             id: todo.id,
             owner: todo.ownerMember,
             baseUpdatedAtMs: todo.updatedAtMs,
             onResult: onResult,
+            onDismiss: onDismiss,
         )
     }
 
@@ -594,6 +610,7 @@ enum AppWriteSyncService {
         owner: FamilyMember? = nil,
         baseUpdatedAtMs: Double? = nil,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         let activeProfile = AppWritebackConfig.activeProfile
         runWriteOperation(
@@ -617,9 +634,13 @@ enum AppWriteSyncService {
                     owner: owner,
                     baseUpdatedAtMs: baseUpdatedAtMs,
                 )
+                // Fence before returning so no snapshot fetched earlier can
+                // resurrect the row once the undo window closes.
+                TodoLocalWriteFence.recordCompletedWrite(id: todoId)
                 return nil
             },
             onResult: onResult,
+            onDismiss: onDismiss,
         )
     }
 
@@ -732,12 +753,11 @@ enum AppWriteSyncService {
                 "amountCents": ConvexTaggedInt64Encoder.encode(cents), "source": source,
             ]
             if let note, !note.isEmpty { row["note"] = note }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertIncomeFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "income", "income": row],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -752,23 +772,27 @@ enum AppWriteSyncService {
             guard member.isAdult else { throw AppWritebackError.remote(.ownerMismatch) }
             guard sats > 0 else { throw ConvexRowMutationError.fractionalMinorUnit(field: "billPay.sats") }
             let feeCents = try ExactMoney.manualFeeCents(from: fee, field: "billPay.fee")
+            let amountCents = try positiveCents(amount, field: "billPay.amount")
+            let priceCents = try positiveCents(price, field: "billPay.price")
+            guard BTCTupleContract.exactBillPay(
+                sats: sats, priceCents: priceCents, amountCents: amountCents, feeCents: feeCents,
+            ) else { throw AppWritebackError.remote(.inconsistentBtcTuple) }
             var row: [String: Any] = [
                 "id": id, "owner": member.ledgerOwner.rawValue, "date": ledgerDate(date),
                 "merchant": merchant, "category": effect == .creditCardPayment ? "Credit Card Payment" : category,
                 "budgetEffect": effect.rawValue, "platform": "river_bitcoin_bill_pay",
-                "amountUsdCents": ConvexTaggedInt64Encoder.encode(try positiveCents(amount, field: "billPay.amount")),
+                "amountUsdCents": ConvexTaggedInt64Encoder.encode(amountCents),
                 "btcSpentSats": ConvexTaggedInt64Encoder.encode(sats),
-                "btcPriceCents": ConvexTaggedInt64Encoder.encode(try positiveCents(price, field: "billPay.price")),
+                "btcPriceCents": ConvexTaggedInt64Encoder.encode(priceCents),
                 "feeUsdCents": ConvexTaggedInt64Encoder.encode(feeCents),
             ]
             if let note, !note.isEmpty { row["note"] = note }
             if let reference, !reference.isEmpty { row["reference"] = reference }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertBtcBillPayFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "bitcoin-bill-pays", "billPay": row],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -783,7 +807,7 @@ enum AppWriteSyncService {
             guard !from.isEmpty, !to.isEmpty, from != to, sats > 0, feeSats >= 0 else {
                 throw AppWritebackError.remote(.validationFailed)
             }
-            try await performLedgerWrite(
+            return try await performLedgerWrite(
                 path: "tables:upsertBtcTransferFromDevice", owner: member, entityID: id,
                 arguments: ["sourceFile": "btc-transfers", "transfer": [
                     "id": id, "owner": member.ledgerOwner.rawValue, "date": ledgerDate(date),
@@ -792,7 +816,6 @@ enum AppWriteSyncService {
                 ]],
                 writer: writer,
             )
-            return nil
         }, onResult: onResult)
     }
 
@@ -811,9 +834,8 @@ enum AppWriteSyncService {
                 "custody": custody.rawValue, "sats": ConvexTaggedInt64Encoder.encode(sats), "asOf": asOf,
             ]]
             if let baseUpdatedAtMs { args["baseUpdatedAtMs"] = baseUpdatedAtMs }
-            try await performLedgerWrite(path: "tables:upsertBtcAccountFromDevice", owner: member,
+            return try await performLedgerWrite(path: "tables:upsertBtcAccountFromDevice", owner: member,
                                          entityID: key, arguments: args, writer: writer)
-            return nil
         }, onResult: onResult)
     }
 
@@ -852,11 +874,12 @@ enum AppWriteSyncService {
     private static func performLedgerWrite(
         path: String, owner: FamilyMember, entityID: String, arguments: [String: Any],
         deleting: Bool = false, writer: LedgerWriter?,
-    ) async throws {
+    ) async throws -> Double? {
         if let writer {
             try await writer(path, owner, entityID, arguments, deleting)
+            return nil
         } else {
-            try await AppWritebackClient().writeLedger(
+            return try await AppWritebackClient().writeLedger(
                 path: path, owner: owner, entityID: entityID, arguments: arguments, deleting: deleting,
             )
         }
@@ -878,6 +901,9 @@ enum AppWriteSyncService {
     /// device. The true branch remains for administrator compatibility checks.
     static func writeBlocker(requiresSyncToken: Bool) -> ConvexWriteResult? {
         if !ConvexConfig.writesEnabled { return .disabled }
+        // An earlier transport failure is diagnostic state only. Let the next
+        // save probe the network instead of turning backoff into a permanent
+        // local write block.
         if requiresSyncToken, !ConvexConfig.hasSyncToken { return .unauthorized }
         return nil
     }
@@ -889,6 +915,7 @@ enum AppWriteSyncService {
         retry: (@MainActor @Sendable () -> Void)?,
         onResult: (@MainActor @Sendable (ConvexWriteResult) -> Void)?,
         statusStore: SyncStatusStore? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         let statusStore = statusStore ?? .shared
         // A Retry button that cannot change the outcome is worse than none: it
@@ -899,6 +926,7 @@ enum AppWriteSyncService {
             id: operationID,
             result: result,
             retry: retryAction,
+            onDismiss: onDismiss,
         )
         onResult?(result)
     }
@@ -960,5 +988,22 @@ enum AppWriteSyncService {
             }
         }
         return lastResult
+    }
+
+    private static func withRetryValue<Value>(
+        label: String,
+        maxRetryCount: Int = maxRetries,
+        retryDelayNanoseconds: UInt64 = retryDelay,
+        operation: @escaping () async throws -> Value,
+    ) async -> (result: ConvexWriteResult, value: Value?) {
+        var value: Value?
+        let result = await withRetry(
+            label: label,
+            maxRetryCount: maxRetryCount,
+            retryDelayNanoseconds: retryDelayNanoseconds,
+        ) {
+            value = try await operation()
+        }
+        return (result, value)
     }
 }

@@ -10,6 +10,7 @@ struct BudgetView: View {
 
     @Query(sort: \BudgetCategory.sortOrder) private var categories: [BudgetCategory]
     @Query(sort: \Transaction.date, order: .reverse) private var allTransactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var allBillPays: [BTCBillPay]
 
     @Query private var snapshots: [MonthlyBudgetSnapshot]
 
@@ -25,7 +26,7 @@ struct BudgetView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     private var myCategories: [BudgetCategory] {
@@ -44,12 +45,30 @@ struct BudgetView: View {
         }
     }
 
+    private var monthBillPays: [BTCBillPay] {
+        allBillPays.filter { bill in
+            activeMember.isSpendingScope(of: bill.ownerMember) &&
+                Calendar.current.isDate(bill.date, equalTo: selectedMonth, toGranularity: .month) &&
+                (try? bill.validatedBudgetEffect()) == .budgetCategory
+        }
+    }
+
     private var monthSpent: Decimal {
-        monthTransactions.reduce(Decimal(0)) { $0 + $1.spendAmount }
+        monthTransactions.reduce(Decimal(0)) { total, tx in
+            total + (tx.isSpend && !BudgetSpendContract.isExcluded(tx.category) ? tx.amount : 0)
+        } + monthBillPays.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
     }
 
     private var monthLimit: Decimal {
         myCategories.reduce(Decimal(0)) { $0 + $1.monthlyBudget }
+    }
+
+    private var uncategorisedSpend: Decimal {
+        Self.uncategorisedSpend(monthSpent: monthSpent, categorySpends: myCategories.map { spentInCategory($0) })
+    }
+
+    static func uncategorisedSpend(monthSpent: Decimal, categorySpends: [Decimal]) -> Decimal {
+        monthSpent - categorySpends.reduce(Decimal(0), +)
     }
 
     private var isCurrent: Bool {
@@ -59,11 +78,17 @@ struct BudgetView: View {
     private func spentForOffset(_ offset: Int) -> Decimal {
         let cal = Calendar.current
         let date = cal.date(byAdding: .month, value: -offset, to: LedgerClock.now) ?? LedgerClock.now
-        return allTransactions.filter { tx in
+        let transactions = allTransactions.filter { tx in
             activeMember.sharesNetWorth(with: tx.ownerMember) &&
                 cal.isDate(tx.date, equalTo: date, toGranularity: .month) &&
-                tx.isSpend
-        }.reduce(Decimal(0)) { $0 + $1.spendAmount }
+                tx.isSpend && !BudgetSpendContract.isExcluded(tx.category)
+        }.reduce(Decimal(0)) { $0 + $1.amount }
+        let billPays = allBillPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                cal.isDate($0.date, equalTo: date, toGranularity: .month) &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
+        return transactions + billPays
     }
 
     private var incomeSummary: CanonicalIncomeSummary? {
@@ -318,6 +343,9 @@ struct BudgetView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if uncategorisedSpend != 0 {
+                    uncategorisedCard
+                }
             }
             .padding(.horizontal, ledgerTokens.metrics.screenGutter)
         }
@@ -380,16 +408,44 @@ struct BudgetView: View {
     }
 
     private func spentInCategory(_ category: BudgetCategory) -> Decimal {
-        monthTransactions
-            .filter { category.matches($0) && $0.isSpend }
-            .reduce(Decimal(0)) { $0 + $1.spendAmount }
+        let categoryID = BudgetSpendContract.categoryIdentity(category.displayName)
+        let txSpend = monthTransactions
+            .filter {
+                $0.isSpend && !BudgetSpendContract.isExcluded($0.category) &&
+                    BudgetSpendContract.categoryIdentity($0.category) == categoryID
+            }
+            .reduce(Decimal(0)) { $0 + $1.amount }
+        let billSpend = monthBillPays
+            .filter {
+                guard BudgetSpendContract.categoryIdentity($0.category) == categoryID,
+                      let effect = try? $0.validatedBudgetEffect()
+                else { return false }
+                return effect == .budgetCategory
+            }
+            .reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
+        return txSpend + billSpend
     }
+
+    private var uncategorisedCard: some View {
+        HStack {
+            Text("Other")
+                .ledgerType(.rowPrimary)
+                .foregroundStyle(theme.text)
+            Spacer()
+            Text(AppFormatter.formatCurrency(uncategorisedSpend))
+                .ledgerType(.rowFigure)
+                .foregroundStyle(theme.text)
+        }
+        .glassCard(padding: AppLayout.paddingCompact, radius: AppLayout.radiusMedium)
+    }
+
 }
 
 /// Both Apple navigation roots use BudgetView and this plan-only action.
 struct BudgetPlanCarryAction: View {
     @Environment(\.theme) private var theme
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
     let viewer: FamilyMember
     let selectedMonth: Date
     var onLoaded: (ConvexBudgetDocumentRow) -> Void = { _ in }
@@ -435,8 +491,12 @@ struct BudgetPlanCarryAction: View {
                 Button("Copy \(BudgetPlanCarry.monthLabel(intent.fromMonth)) plan to \(BudgetPlanCarry.monthLabel(intent.toMonth))") {
                     confirming = intent
                 }
-                .disabled(submitting || loading)
+                .disabled(!ReadConnectionStatus.allowsWrite(
+                    lastReadError: lastReadError,
+                    otherwiseEnabled: !submitting && !loading,
+                ))
                 .accessibilityIdentifier("budget.copyPlan")
+                TailnetWriteLockNote()
             }
             if submitting || loading {
                 ProgressView()
@@ -446,7 +506,7 @@ struct BudgetPlanCarryAction: View {
                     .ledgerType(.rowMeta)
                     .accessibilityIdentifier("budget.copyPlan.feedback")
             }
-            if message != nil, ConvexConfig.hasReadToken, !submitting, !loading {
+            if message != nil, ConvexConfig.hasReadCredential, !submitting, !loading {
                 Button("Refresh budget plan") { Task { await loadPlan() } }
                     .ledgerType(.button)
                     .foregroundStyle(theme.accent)
@@ -518,7 +578,7 @@ struct BudgetPlanCarryAction: View {
         } catch {
             guard isActive, generation == requestGeneration, !Task.isCancelled else { return }
             message = acceptedIntent == nil
-                ? (ConvexConfig.hasReadToken
+                ? (ConvexConfig.hasReadCredential
                     ? "The budget plan could not be loaded. Refresh to try again."
                     : "Unavailable until this device is connected.")
                 : "The plan was copied, but refresh failed. Refresh before copying again."
@@ -528,6 +588,12 @@ struct BudgetPlanCarryAction: View {
     @MainActor
     private func copyPlan(_ pending: BudgetPlanCarryIntent) async {
         guard isActive, !submitting, !loading, pending == intent else { return }
+        // Contract 7.2: a confirmation raised before the tailnet dropped must
+        // not start a write now.
+        if let lockNote = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            message = lockNote
+            return
+        }
         let requestGeneration = generation
         submitting = true
         defer {

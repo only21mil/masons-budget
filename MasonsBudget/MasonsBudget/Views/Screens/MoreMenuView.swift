@@ -31,6 +31,32 @@ struct SyncSetupView: View {
         return !isClaiming && (Self.isValidPairingURL(trimmed) || (trimmed.isEmpty && !AppWritebackConfig.bundledPairingURLs.isEmpty))
     }
 
+    static func diagnosticReadouts(
+        deploymentURL: URL,
+        boundProfile: FamilyMember?,
+        hasReadToken: Bool,
+        hasStoredCredential: Bool,
+        adminTokenPresent: Bool,
+    ) -> [String] {
+        let host = deploymentURL.host ?? deploymentURL.absoluteString
+        let readStatus: String
+        // Reads use the device credential only when it is stored AND bound to
+        // a profile (`ConvexClient.queryAuthenticationArguments`). Either half
+        // alone falls back to the shared read token.
+        if boundProfile != nil, hasStoredCredential {
+            readStatus = "Read: device credential · read token: \(hasReadToken ? "present" : "none")"
+        } else if hasReadToken {
+            readStatus = "Read: shared token · read token: present"
+        } else {
+            readStatus = "Read: none · read token: none"
+        }
+        var rows = ["Server host: \(host)", readStatus]
+        if boundProfile?.isAdult == false {
+            rows.append("Admin token: \(adminTokenPresent ? "present" : "none")")
+        }
+        return rows
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -100,14 +126,29 @@ struct SyncSetupView: View {
                 }
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
 
-                convexReadTokenCard
-                    .glassCard(padding: 14, radius: AppLayout.radiusMedium)
-                    .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                if AppWritebackConfig.boundProfile?.isAdult != false {
+                    convexReadTokenCard
+                        .glassCard(padding: 14, radius: AppLayout.radiusMedium)
+                        .padding(.horizontal, ledgerTokens.metrics.screenGutter)
+                }
 
                 DisclosureGroup("Diagnostics") {
                     Text("Device pairing handles everyday changes. The administrator credential is retained here for compatibility.")
                         .ledgerType(.rowMeta)
-                    ConvexSyncTokenCard()
+                    ForEach(Self.diagnosticReadouts(
+                        deploymentURL: ConvexConfig.deploymentURL,
+                        boundProfile: AppWritebackConfig.boundProfile,
+                        hasReadToken: ConvexConfig.hasReadToken,
+                        hasStoredCredential: AppWritebackConfig.hasStoredCredential,
+                        adminTokenPresent: !ConvexConfig.syncToken.isEmpty,
+                    ), id: \.self) { row in
+                        Text(row)
+                            .ledgerType(.rowMeta)
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    if AppWritebackConfig.boundProfile?.isAdult != false {
+                        ConvexSyncTokenCard()
+                    }
                 }
                 .glassCard(padding: 14, radius: AppLayout.radiusMedium)
                 .padding(.horizontal, ledgerTokens.metrics.screenGutter)
@@ -142,13 +183,18 @@ struct SyncSetupView: View {
                 } else {
                     try await AppWritebackClient().claimPairing(pairingURL: rawURL, deviceName: deviceName)
                 }
+                let childScrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded()
+                _ = await CredentialScrubber.scrubIfDeviceAuthenticated()
                 await MainActor.run {
                     baseURL = AppWritebackConfig.baseURL?.absoluteString ?? ""
                     deviceID = AppWritebackConfig.deviceID
                     deviceTokenEntry = ""
                     hasDeviceToken = AppWritebackConfig.hasDeviceToken
+                    // The scrub may have removed the shared read token; keep
+                    // the Remove button and status line in step with storage.
+                    hasReadToken = ConvexConfig.hasReadToken
                     pairingURL = ""
-                    statusMessage = "Device pairing saved."
+                    statusMessage = CredentialScrubber.pairingStatusMessage(childScrubbed: childScrubbed)
                     isClaiming = false
                 }
             } catch {
@@ -191,7 +237,7 @@ struct SyncSetupView: View {
 
             HStack(spacing: 8) {
                 Circle()
-                    .fill(hasReadToken ? theme.success : theme.warn)
+                    .fill(ConvexConfig.hasReadCredential ? theme.success : theme.warn)
                     .frame(width: 8, height: 8)
                 Text(readTokenStatusText)
                     .ledgerType(.body)
@@ -240,7 +286,9 @@ struct SyncSetupView: View {
     private var readTokenStatusText: String {
         hasReadToken
             ? "A read token is stored on this device."
-            : "No read token. Connect this device to load your data."
+            : (ConvexConfig.hasReadCredential
+                ? "Read: device credential · read token: none"
+                : "No read token. Connect this device to load your data.")
     }
 
     private func saveReadToken() {

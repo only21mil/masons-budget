@@ -9,7 +9,9 @@ final class TodoItem {
     @Attribute(.unique) var id: String
     var title: String
     var project: String?
+    var lane: String?
     var area: String?
+    var notes: String?
     var dueDate: Date?
     var priority: Int
     var isFlagged: Bool
@@ -32,7 +34,9 @@ final class TodoItem {
         id: String,
         title: String,
         project: String? = nil,
+        lane: String? = nil,
         area: String? = nil,
+        notes: String? = nil,
         dueDate: Date? = nil,
         priority: Int = 0,
         isFlagged: Bool = false,
@@ -49,7 +53,9 @@ final class TodoItem {
         self.id = id
         self.title = title
         self.project = project
+        self.lane = lane
         self.area = area
+        self.notes = notes
         self.dueDate = dueDate
         self.priority = priority
         self.isFlagged = isFlagged

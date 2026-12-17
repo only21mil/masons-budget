@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ import com.sats21m.vogelvault.R
 import com.sats21m.vogelvault.domain.DisplayUnit
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Freshness
+import com.sats21m.vogelvault.data.RowReadFailure
 import com.sats21m.vogelvault.ui.components.HorizontalHairline
 import com.sats21m.vogelvault.ui.theme.LocalLedgerTheme
 import com.sats21m.vogelvault.ui.theme.VaultSpace
@@ -124,6 +126,8 @@ fun VaultApp(
     onEnableRemoteRows: (String) -> Unit = {},
     onRemoteRowsConnected: () -> Unit = {},
     onWriteSucceeded: () -> Unit = {},
+    /** Null hides the banner's Open Tailscale action, e.g. when the Tailscale app is not installed. */
+    onOpenTailscale: (() -> Unit)? = null,
     onStartRiverBillPay: (BillPayPrefill) -> Unit = {},
     displayUnit: DisplayUnit = DisplayUnit.BTC,
     onDisplayUnitChange: (DisplayUnit) -> Unit = {},
@@ -194,6 +198,7 @@ fun VaultApp(
             CompositionLocalProvider(
                 LocalLedgerPanePlan provides plan,
                 LocalLedgerSheetRegion provides sheetRegion,
+                LocalOffTailnetWrites provides state.writesUnavailableOffTailnet,
                 com.sats21m.vogelvault.ui.components.LocalLedgerRevealProfile provides state.activeProfile.key,
                 com.sats21m.vogelvault.ui.components.LocalStateBlockRetry provides onWriteSucceeded,
                 com.sats21m.vogelvault.ui.components.LocalFigureUnitCycle provides if (current.supportsFinancialDisplayUnit) ({
@@ -225,7 +230,12 @@ fun VaultApp(
                                 state = state,
                                 refusal = refusal,
                                 profileSwitcher = {
-                                    ProfileSwitcher(state.activeProfile, requestProfileSwitchAuthentication, onSwitchProfile)
+                                    ProfileSwitcher(
+                                        activeProfile = state.activeProfile,
+                                        onAuthenticationRequired = requestProfileSwitchAuthentication,
+                                        onAuthorizedSwitch = onSwitchProfile,
+                                        locked = state.boundProfile?.isAdult == false,
+                                    )
                                 },
                                 current = current,
                                 onNavigate = navigateWithin,
@@ -235,6 +245,7 @@ fun VaultApp(
                                 onEnableRemoteRows = onEnableRemoteRows,
                                 onRemoteRowsConnected = onRemoteRowsConnected,
                                 onWriteSucceeded = onWriteSucceeded,
+                                onOpenTailscale = onOpenTailscale,
                                 onStartRiverBillPay = onStartRiverBillPay,
                                 displayUnit = displayUnit,
                                 onDisplayUnitChange = onDisplayUnitChange,
@@ -272,6 +283,7 @@ private fun VaultScreenContent(
     onEnableRemoteRows: (String) -> Unit,
     onRemoteRowsConnected: () -> Unit,
     onWriteSucceeded: () -> Unit,
+    onOpenTailscale: (() -> Unit)?,
     onStartRiverBillPay: (BillPayPrefill) -> Unit,
     displayUnit: DisplayUnit,
     onDisplayUnitChange: (DisplayUnit) -> Unit,
@@ -289,7 +301,7 @@ private fun VaultScreenContent(
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.width(LocalLedgerPanePlan.current.listWidth)) {
                 com.sats21m.vogelvault.ui.components.LedgerStatusLine(
-                    shellConditions(state, refusal, onWriteSucceeded),
+                    shellConditions(state, refusal, onWriteSucceeded, onOpenTailscale),
                 )
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -351,6 +363,7 @@ internal fun shellConditions(
     state: VaultUiState,
     refusal: ProfileSwitchRefusal?,
     onRetry: () -> Unit,
+    onOpenTailscale: (() -> Unit)? = null,
 ): List<com.sats21m.vogelvault.ui.components.LedgerCondition> {
     val conditions = mutableListOf<com.sats21m.vogelvault.ui.components.LedgerCondition>()
     refusal?.let {
@@ -367,7 +380,33 @@ internal fun shellConditions(
     val title = state.rowReadFailureTitleRes
     val detail = state.rowReadFailureDetailRes
     val projection = state.rowReadFailureProjectionRes
-    if (title != null && detail != null && projection != null) {
+    if (state.primaryRowReadFailure == RowReadFailure.OFF_TAILNET) {
+        val savedAt = listOf(
+            state.data.transactions.updatedAt,
+            state.data.todos.updatedAt,
+            state.data.btcBuys.updatedAt,
+            state.data.btcAccounts.updatedAt,
+        ).filterNotNull().maxOrNull()
+        val hasSnapshot = savedAt != null && listOf(
+            state.data.transactions,
+            state.data.todos,
+            state.data.btcBuys,
+            state.data.btcAccounts,
+        ).any { it.status == Freshness.STALE }
+        val detailText = if (hasSnapshot) {
+            stringResource(R.string.convex_row_failure_off_tailnet_detail, relativeSavedTime(state.now, savedAt!!))
+        } else {
+            stringResource(R.string.convex_row_failure_off_tailnet_no_snapshot_detail)
+        }
+        conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
+            "row-read", stringResource(R.string.convex_row_failure_off_tailnet_title), detailText,
+            80, onOpenTailscale, stringResource(R.string.convex_row_failure_open_tailscale),
+        )
+        conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
+            "off-tailnet-write", stringResource(R.string.convex_row_failure_off_tailnet_title),
+            stringResource(R.string.convex_row_failure_off_tailnet_write_detail), 79,
+        )
+    } else if (title != null && detail != null && projection != null) {
         conditions += com.sats21m.vogelvault.ui.components.LedgerCondition(
             "row-read", stringResource(title), stringResource(detail, stringResource(projection)), 80, onRetry,
         )
@@ -379,6 +418,24 @@ internal fun shellConditions(
         )
     }
     return conditions
+}
+
+/** Localised "just now", "5 minutes ago", "3 hours ago" or "2 days ago" from string resources. */
+@Composable
+private fun relativeSavedTime(now: Long, savedAt: Long): String {
+    val minutes = ((now - savedAt).coerceAtLeast(0L) / 60_000L)
+    val hours = minutes / 60L
+    val days = hours / 24L
+    return when {
+        minutes == 0L -> stringResource(R.string.sync_age_just_now)
+        minutes < 60L -> pluralStringResource(R.plurals.sync_minutes_ago, minutes.toInt(), minutes)
+        hours < 24L -> pluralStringResource(R.plurals.sync_hours_ago, hours.toInt(), hours)
+        else -> pluralStringResource(
+            R.plurals.sync_days_ago,
+            days.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            days,
+        )
+    }
 }
 
 /** The 72dp unfolded rail holds five primary glyphs and scrolls at large font sizes. */
@@ -521,6 +578,7 @@ internal fun VaultTopBar(
                 onAuthorizedSwitch = onAuthorizedSwitch,
                 modifier = Modifier.weight(1f),
                 compact = compact,
+                locked = state.boundProfile?.isAdult == false,
             )
             com.sats21m.vogelvault.ui.components.SyncControl(
                 status = state.worstStatus,

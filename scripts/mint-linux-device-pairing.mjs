@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 export const APPROVED_CONVEX_ORIGIN = "https://victors-macbook-pro.tail69757d.ts.net";
 export const RESPONSE_LIMIT_BYTES = 16 * 1024;
 export const REQUEST_TIMEOUT_MS = 10_000;
+export const CANCEL_RETRY_DELAYS_MS = [0, 100, 250];
 export const LINUX_DEVICE_CAPABILITIES = [
   "todos:write",
   "transactions:write",
@@ -136,6 +137,7 @@ export async function mintLinuxDevicePairing({
   fetchImpl = fetch,
   randomBytes = crypto.randomBytes,
   now = Date.now(),
+  fileSystem = fs,
 }) {
   const convexOrigin = approvedConvexOrigin(convexUrl);
   if (!DEVICE_PROFILES.includes(profile)) {
@@ -146,7 +148,12 @@ export async function mintLinuxDevicePairing({
       "CONVEX_SYNC_TOKEN is required on the trusted operator machine.",
     );
   }
-  if (fs.existsSync(output)) {
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+    throw new Error("--hours must be greater than 0 and at most 24.");
+  }
+  // lstat, not exists: a dangling symlink must stop the run before a server
+  // slot is minted, because the exclusive create below would refuse it anyway.
+  if (fileSystem.lstatSync(output, { throwIfNoEntry: false }) !== undefined) {
     throw new Error("Refusing to overwrite the existing pairing file.");
   }
 
@@ -158,6 +165,44 @@ export async function mintLinuxDevicePairing({
     .update(pairingCode, "utf8")
     .digest("hex");
   const expiresAt = now + hours * 60 * 60 * 1000;
+
+  async function cancelUnknownOutcome() {
+    let lastError;
+    for (const delay of CANCEL_RETRY_DELAYS_MS) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      try {
+        const response = await fetchImpl(`${convexOrigin}/api/mutation`, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            path: "dataFiles:cancelMobilePairings",
+            args: { pairIds: [pairId], token: syncToken },
+            format: "json",
+          }),
+        });
+        if (!response.ok) throw new Error(`cancellation HTTP ${response.status}`);
+        const body = await readCappedJson(response);
+        const value = body?.value;
+        // A retry after a lost response finds the slot already cancelled;
+        // that is as verified as the first cancellation.
+        const accountedFor =
+          body?.status === "success" &&
+          value !== null &&
+          typeof value === "object" &&
+          (value.cancelled === 1 ||
+            value.alreadyCancelled === 1 ||
+            value.notFound === 1 ||
+            (Array.isArray(value.alreadyClaimed) && value.alreadyClaimed.includes(pairId)));
+        if (!accountedFor) throw new Error("cancellation response did not verify the pairing state");
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("Pairing cancellation failed.");
+  }
 
   let response;
   try {
@@ -181,22 +226,29 @@ export async function mintLinuxDevicePairing({
       }),
     });
   } catch {
+    try { await cancelUnknownOutcome(); } catch { /* retain the request failure */ }
     throw new Error(
       "The approved Convex pairing request failed; no secret file was written.",
     );
   }
   if (!response.ok) {
-    throw new Error(
+    const failure = new Error(
       `The approved Convex pairing request failed (${response.status}); ` +
         "no secret file was written.",
     );
+    try { await cancelUnknownOutcome(); } catch { /* retain the original HTTP failure */ }
+    throw failure;
   }
-  const body = await readCappedJson(response);
-  validateSuccessResponse(body, pairId, expiresAt);
+  let body;
+  try {
+    body = await readCappedJson(response);
+    validateSuccessResponse(body, pairId, expiresAt);
+  } catch (error) {
+    try { await cancelUnknownOutcome(); } catch { /* retain the original response failure */ }
+    throw error;
+  }
 
-  fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
-    output,
+  const contents = Buffer.from(
     `${JSON.stringify(
       {
         version: 1,
@@ -208,9 +260,53 @@ export async function mintLinuxDevicePairing({
       null,
       2,
     )}\n`,
-    { encoding: "utf8", flag: "wx", mode: 0o600 },
+    "utf8",
   );
-  fs.chmodSync(output, 0o600);
+  let outputCreated = false;
+  try {
+    fileSystem.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
+    // Exclusive create (O_EXCL also refuses any symlink). The file exists from
+    // this point on, so every later failure, including a short or failed write
+    // such as ENOSPC or EIO, removes it below.
+    const fd = fileSystem.openSync(output, "wx", 0o600);
+    outputCreated = true;
+    let written = false;
+    try {
+      let offset = 0;
+      while (offset < contents.length) {
+        offset += fileSystem.writeSync(fd, contents, offset, contents.length - offset);
+      }
+      fileSystem.fchmodSync(fd, 0o600);
+      written = true;
+    } finally {
+      try {
+        fileSystem.closeSync(fd);
+      } catch (closeError) {
+        // A close failure after a clean write still loses data; a close
+        // failure after a write failure must not mask the write failure.
+        if (written) throw closeError;
+      }
+    }
+  } catch (error) {
+    try {
+      await cancelUnknownOutcome();
+    } catch {
+      // Preserve the output error while still ensuring every cancellation
+      // attempt was bounded and verified when the server accepted it.
+    } finally {
+      if (outputCreated) {
+        try {
+          fileSystem.unlinkSync(output);
+        } catch (cleanupError) {
+          if (cleanupError?.code !== "ENOENT") {
+            // Preserve the original output failure. A non-ENOENT cleanup error
+            // is still safer than exposing a partial secret artifact.
+          }
+        }
+      }
+    }
+    throw error;
+  }
   return { output };
 }
 
@@ -267,8 +363,8 @@ export async function main(
   if (!name || name.length > 80) {
     throw new Error("--name must contain 1-80 characters.");
   }
-  if (!Number.isFinite(hours) || hours <= 0 || hours > 168) {
-    throw new Error("--hours must be greater than 0 and at most 168.");
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+    throw new Error("--hours must be greater than 0 and at most 24.");
   }
   if (profile === null || !DEVICE_PROFILES.includes(profile)) {
     throw new Error(`--profile must be one of: ${DEVICE_PROFILES.join(", ")}.`);

@@ -64,6 +64,7 @@ import {
   type BtcBalanceSourceFile,
   type DocumentSourceFile,
 } from "./documentProjection";
+import { ledgerInsert, ledgerPatch } from "./ledgerWrites";
 
 // ─── Contract with convex/schema.ts and convex/tables.ts ───────────────────
 //
@@ -2108,9 +2109,14 @@ async function writeMigrationTarget(
     case BTC_BALANCE_DOCUMENTS_TABLE:
     case FINANCE_DOCUMENTS_TABLE:
       if (write.existingId === undefined) {
-        await ctx.db.insert(write.table, write.document);
+        await ledgerInsert(ctx, write.table, write.document as never);
       } else {
-        await ctx.db.patch(write.existingId, write.document);
+        await ledgerPatch(
+          ctx,
+          write.table,
+          existing as never,
+          write.document as never,
+        );
       }
       break;
     default:

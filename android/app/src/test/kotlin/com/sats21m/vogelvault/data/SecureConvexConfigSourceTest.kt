@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import com.sats21m.vogelvault.initialConvexConfig
+import com.sats21m.vogelvault.advanceCredentialEpochInOrder
 import com.sats21m.vogelvault.recoverRejectedStoredConvexConfig
 import com.sats21m.vogelvault.resetStoredConvexBootstrap
 import com.sats21m.vogelvault.domain.FamilyMember
@@ -15,6 +16,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
+import javax.crypto.KeyGenerator
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,6 +42,17 @@ class SecureConvexConfigSourceTest {
                 preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE),
                 cipher = TestConfigCipher,
             )
+    }
+
+    @Test
+    fun `empty capabilities ciphertext frame of 29 bytes decrypts`() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val cipher = AndroidKeyStoreConfigCipher("test-empty-capabilities", key)
+
+        val encoded = cipher.encrypt("capabilities", "")
+
+        assertEquals(1 + 12 + 16, Base64.getDecoder().decode(encoded).size)
+        assertEquals("", cipher.decrypt("capabilities", encoded))
     }
 
     @Test
@@ -96,9 +109,9 @@ class SecureConvexConfigSourceTest {
         val restarted = reconstructedSource()
         val restored = restarted.currentBootstrap()
 
-        assertEquals(readToken, committed.readConfig.readTokenOrNull())
+        assertNull(committed.readConfig.readTokenOrNull())
         assertEquals(device, committed.deviceCredential)
-        assertEquals(readToken, restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertEquals(ReadReadiness.READY, restored.readConfig.readiness)
         assertEquals(device, restored.deviceCredential)
         assertFalse(committed.toString().contains(readToken))
@@ -139,14 +152,14 @@ class SecureConvexConfigSourceTest {
 
         source.clearDeviceCredential()
         var restored = reconstructedSource().currentBootstrap()
-        assertEquals(readToken, restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertNull(restored.deviceCredential)
 
         source.updateDeviceCredential(device)
         source.clear()
         restored = reconstructedSource().currentBootstrap()
         assertEquals(ReadReadiness.DISABLED, restored.readConfig.readiness)
-        assertEquals(device, restored.deviceCredential)
+        assertNull(restored.deviceCredential)
     }
 
     @Test
@@ -233,7 +246,7 @@ class SecureConvexConfigSourceTest {
         }
 
         val restored = reconstructedSource().currentBootstrap()
-        assertEquals(oldRead.readTokenOrNull(), restored.readConfig.readTokenOrNull())
+        assertNull(restored.readConfig.readTokenOrNull())
         assertEquals(oldRead.deploymentUrl, restored.readConfig.deploymentUrl)
         assertEquals(oldDevice, restored.deviceCredential)
     }
@@ -260,9 +273,74 @@ class SecureConvexConfigSourceTest {
             ),
         )
 
-        assertEquals(ReadReadiness.DISABLED, source.current().readiness)
-        assertEquals(ReadReadiness.DISABLED, effective.current().readiness)
+        assertEquals(ReadReadiness.READY, source.current().readiness)
+        assertEquals(ReadReadiness.READY, effective.current().readiness)
         assertEquals(device, SecureConvexDeviceCredentialSource(source).currentDeviceCredential())
+    }
+
+    @Test
+    fun `rejected device recovery purges and fails closed when device clear throws`() {
+        val device = ConvexDeviceCredential("android-device", "d".repeat(43), FamilyMember.MASON)
+        val rejected = ConvexConfig(
+            deploymentUrl = "https://example.convex.cloud",
+            deviceCredential = device,
+            remoteReadEnabled = true,
+        )
+        source.commitBootstrap(rejected, device)
+        val failingSource = SecureConvexConfigSource(
+            preferences = ClearCommitFailingPreferences(
+                context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE),
+            ),
+            cipher = TestConfigCipher,
+        )
+        val effective = MutableConvexConfigSource(rejected)
+        var hookCalls = 0
+
+        assertFalse(
+            recoverRejectedStoredConvexConfig(
+                rejected = rejected,
+                stored = failingSource,
+                effective = effective,
+                publishEffectiveConfig = { publish ->
+                    hookCalls += 1
+                    publish()
+                },
+            ),
+        )
+
+        assertEquals(1, hookCalls)
+        assertEquals(ReadReadiness.DISABLED, effective.current().readiness)
+        assertEquals(rejected.deviceCredential, failingSource.current().deviceCredential)
+    }
+
+    @Test
+    fun `rejected device recovery purges and fails closed when stored device diverges`() {
+        val device = ConvexDeviceCredential("android-device", "d".repeat(43), FamilyMember.MASON)
+        val rejected = ConvexConfig(
+            deploymentUrl = "https://example.convex.cloud",
+            deviceCredential = device,
+            remoteReadEnabled = true,
+        )
+        source.commitBootstrap(rejected, device)
+        source.clearDeviceCredential()
+        val effective = MutableConvexConfigSource(rejected)
+        var hookCalls = 0
+
+        assertFalse(
+            recoverRejectedStoredConvexConfig(
+                rejected = rejected,
+                stored = source,
+                effective = effective,
+                publishEffectiveConfig = { publish ->
+                    hookCalls += 1
+                    publish()
+                },
+            ),
+        )
+
+        assertEquals(1, hookCalls)
+        assertEquals(ReadReadiness.DISABLED, effective.current().readiness)
+        assertNull(source.current().deviceCredential)
     }
 
     @Test
@@ -385,6 +463,34 @@ class SecureConvexConfigSourceTest {
     }
 
     @Test
+    fun `cleared token recovery fails closed when epoch persistence throws`() {
+        val rejected = ConvexConfig(
+            deploymentUrl = "https://example.convex.cloud",
+            readToken = "vv-cleared-${UUID.randomUUID()}",
+            remoteReadEnabled = true,
+        )
+        source.update(rejected)
+        val effective = MutableConvexConfigSource(rejected)
+
+        recoverRejectedStoredConvexConfig(
+            rejected = rejected,
+            stored = source,
+            effective = effective,
+            publishEffectiveConfig = { publish ->
+                advanceCredentialEpochInOrder(
+                    currentEpoch = { 4L },
+                    persistEpoch = { throw IOException("epoch persistence failed") },
+                    enqueuePurge = {},
+                    publishConfig = publish,
+                    publishEpoch = {},
+                )
+            },
+        )
+
+        assertFalse(effective.current().allowsRemoteRead)
+    }
+
+    @Test
     fun `failed encrypted-store clear cannot escape unauthorized recovery`() {
         val storedConfig =
             ConvexConfig(
@@ -445,6 +551,47 @@ class SecureConvexConfigSourceTest {
         )
         assertEquals(newerToken, source.current().readTokenOrNull())
         assertEquals(newerToken, effective.current().readTokenOrNull())
+    }
+
+    @Test
+    fun `late device rejection leaves newer stored and effective credential untouched`() {
+        val rejectedDevice =
+            ConvexDeviceCredential("rejected-device", "r".repeat(43), FamilyMember.MASON)
+        val newerDevice =
+            ConvexDeviceCredential("newer-device", "n".repeat(43), FamilyMember.MASON)
+        val rejectedConfig =
+            ConvexConfig(
+                deploymentUrl = "https://example.convex.cloud",
+                deviceCredential = rejectedDevice,
+                remoteReadEnabled = true,
+            )
+        val newerConfig =
+            ConvexConfig(
+                deploymentUrl = "https://example.convex.cloud",
+                deviceCredential = newerDevice,
+                remoteReadEnabled = true,
+            )
+        source.commitBootstrap(newerConfig, newerDevice)
+        val effective = MutableConvexConfigSource(newerConfig)
+        var hookCalls = 0
+
+        assertFalse(
+            recoverRejectedStoredConvexConfig(
+                rejected = rejectedConfig,
+                stored = source,
+                effective = effective,
+                publishEffectiveConfig = { publish ->
+                    hookCalls += 1
+                    publish()
+                },
+            ),
+        )
+
+        assertEquals(0, hookCalls)
+        assertEquals(newerDevice, source.current().deviceCredential)
+        assertEquals(newerDevice, effective.current().deviceCredential)
+        assertEquals(newerConfig.deploymentUrl, effective.current().deploymentUrl)
+        assertEquals(newerConfig.readiness, effective.current().readiness)
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,7 @@ internal class TodoWriteState(
     private val onCredentialRejected: () -> String?,
     private val deletedMessage: (TodoItem) -> String,
     private val undoLabel: String,
+    private val writesAllowed: () -> Boolean = { true },
     /** Every reported failure is a refused write; the caller owns the haptic. */
     private val onWriteRejected: () -> Unit = {},
 ) {
@@ -196,12 +198,13 @@ internal class TodoWriteState(
                         }
                         val feedback = snackbar.showSnackbar(
                             message = deletedMessage(todo),
-                            actionLabel = undoLabel,
+                            actionLabel = undoLabel.takeIf { writesAllowed() },
                             duration = SnackbarDuration.Indefinite,
                         )
                         if (
                             feedback == SnackbarResult.ActionPerformed &&
                             pendingDeletion?.operationToken == operationToken &&
+                            writesAllowed() &&
                             accepted.canUndo(nowMillis())
                         ) {
                             restoreInFlightToken = operationToken
@@ -291,6 +294,7 @@ internal fun rememberTodoWriteState(
     onWriteSucceeded: () -> Unit,
     onCredentialRejected: () -> String?,
     nowMillis: () -> Long,
+    writesAllowed: Boolean = !LocalOffTailnetWrites.current,
 ): TodoWriteState {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -298,6 +302,7 @@ internal fun rememberTodoWriteState(
     val currentCredentialRejected = rememberUpdatedState(onCredentialRejected)
     val currentClock = rememberUpdatedState(nowMillis)
     val currentHaptics = rememberUpdatedState(rememberLedgerHaptics())
+    val currentWritesAllowed = rememberUpdatedState(writesAllowed)
     val undoLabel = stringResource(R.string.todo_undo)
     val state = remember(gateway, activeProfile, scope, snackbar, context, undoLabel) {
         TodoWriteState(
@@ -310,8 +315,14 @@ internal fun rememberTodoWriteState(
             onCredentialRejected = { currentCredentialRejected.value() },
             deletedMessage = { context.getString(R.string.todo_deleted, it.title) },
             undoLabel = undoLabel,
+            writesAllowed = { currentWritesAllowed.value },
             onWriteRejected = { currentHaptics.value.reject() },
         )
+    }
+    LaunchedEffect(writesAllowed) {
+        if (!writesAllowed && state.deletePending) {
+            snackbar.currentSnackbarData?.dismiss()
+        }
     }
     DisposableEffect(state) {
         onDispose(state::close)

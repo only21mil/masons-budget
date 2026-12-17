@@ -1,6 +1,10 @@
 package com.sats21m.vogelvault.data
 
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -36,25 +40,46 @@ internal class ConvexQueryClient(
             ReadReadiness.NO_DEPLOYMENT_URL,
             ReadReadiness.INSECURE_DEPLOYMENT_URL,
             -> return ConvexResult.NotConfigured
-            ReadReadiness.NO_READ_TOKEN -> return ConvexResult.Unauthorized
+            ReadReadiness.NO_READ_CREDENTIAL,
+            -> return ConvexResult.Unauthorized
             ReadReadiness.READY -> Unit
         }
 
         val endpoint = config.queryEndpoint() ?: return ConvexResult.NotConfigured
-        val token = config.readTokenOrNull() ?: return ConvexResult.Unauthorized
-        val body = requestBody(query, token)
+        val body = requestBody(query, config) ?: return ConvexResult.Unauthorized
 
         val response = try {
             http.postJson(endpoint, body)
+        } catch (_: UnknownHostException) {
+            return ConvexResult.Failed(ConvexFailure.OffTailnet)
+        } catch (_: ConnectException) {
+            return ConvexResult.Failed(ConvexFailure.OffTailnet)
+        } catch (_: SocketTimeoutException) {
+            return ConvexResult.Failed(ConvexFailure.OffTailnet)
+        } catch (_: NoRouteToHostException) {
+            return ConvexResult.Failed(ConvexFailure.OffTailnet)
         } catch (_: IOException) {
+            return ConvexResult.Failed(ConvexFailure.Transport)
+        } catch (_: SecurityException) {
             return ConvexResult.Failed(ConvexFailure.Transport)
         }
 
         return parse(response)
     }
 
-    private fun requestBody(query: ConvexQuery, token: String): String {
-        val args = JsonObject(query.arguments() + ("token" to JsonPrimitive(token)))
+    internal fun requestBody(query: ConvexQuery, config: ConvexConfig): String? {
+        val credential = config.deviceCredential
+        val args = when {
+            config.usesDeviceRead && credential != null -> JsonObject(
+                query.arguments() + mapOf(
+                    "deviceId" to JsonPrimitive(credential.deviceId),
+                    "deviceToken" to JsonPrimitive(credential.deviceToken),
+                ),
+            )
+            config.readTokenOrNull() != null ->
+                JsonObject(query.arguments() + ("token" to JsonPrimitive(config.readTokenOrNull())))
+            else -> return null
+        }
         val request = JsonObject(
             linkedMapOf(
                 "path" to JsonPrimitive(query.path),
@@ -67,10 +92,7 @@ internal class ConvexQueryClient(
 
     private fun parse(response: HttpTextResponse): ConvexResult<ConvexValue> {
         if (response.code == HTTP_UNAUTHORIZED) {
-            // A bare 401 is ambiguous, but preserving a genuinely rejected token
-            // bricks every restart. Clearing a good token after a transient proxy
-            // rejection is recoverable, so fail toward credential self-healing.
-            return ConvexResult.Unauthorized
+            return ConvexResult.Failed(ConvexFailure.Http(HTTP_UNAUTHORIZED))
         }
         if (response.code != HTTP_OK) {
             return ConvexResult.Failed(ConvexFailure.Http(response.code))
@@ -96,15 +118,45 @@ internal class ConvexQueryClient(
                 // Production redacts errorMessage but preserves ConvexError data in
                 // errorData. When both exist, errorData is authoritative.
                 val errorData = envelope["errorData"]
-                val message = if (errorData == null || errorData is JsonNull) {
-                    envelope["errorMessage"].stringOrNull()
-                } else {
-                    errorData.stringOrNull()
-                }
-                classifyConvexError(message)
+                classifyErrorEnvelope(errorData, envelope["errorMessage"].stringOrNull())
             }
 
             else -> ConvexResult.Failed(ConvexFailure.InvalidResponse)
+        }
+    }
+
+    private fun classifyErrorEnvelope(
+        errorData: JsonElement?,
+        errorMessage: String?,
+    ): ConvexResult<Nothing> {
+        val data = when (errorData) {
+            is JsonObject -> errorData
+            is JsonPrimitive -> errorData.contentOrNull?.let {
+                runCatching { JSON.parseToJsonElement(it) as? JsonObject }.getOrNull()
+            }
+            else -> null
+        }
+        val code = data?.get("code").stringOrNull()?.uppercase()
+        return when (code) {
+            "CONFIG_MISSING" -> ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured)
+            "DEVICE_UNAUTHORIZED" -> ConvexResult.Unauthorized
+            "PROFILE_BINDING_REQUIRED" -> ConvexResult.Failed(ConvexFailure.ProfileBindingRequired)
+            "VIEWER_NOT_ALLOWED" -> ConvexResult.Failed(ConvexFailure.ViewerNotAllowed)
+            "READ_FORBIDDEN" -> ConvexResult.Failed(ConvexFailure.Forbidden)
+            "READ_TOKEN_INVALID" -> ConvexResult.Failed(ConvexFailure.ReadTokenInvalid)
+            "PAGE_SIZE_INVALID", "CURSOR_INVALID", "VALIDATION_FAILED" ->
+                ConvexResult.Failed(ConvexFailure.ServerRejected(code = code))
+            else -> if (data == null) {
+                classifyConvexError(
+                    when {
+                        errorData is JsonPrimitive && errorData.isString -> errorData.contentOrNull
+                        errorData == null || errorData is JsonNull -> errorMessage
+                        else -> null
+                    },
+                )
+            } else {
+                ConvexResult.Failed(ConvexFailure.ServerRejected(code = code))
+            }
         }
     }
 
@@ -143,7 +195,7 @@ internal fun <T> classifyConvexError(message: String?): ConvexResult<T> {
     if (message?.contains("is not configured", ignoreCase = true) == true) {
         return ConvexResult.Failed(ConvexFailure.DeploymentMisconfigured)
     }
-    if (message?.contains("Unauthorized", ignoreCase = true) == true) {
+    if (message?.contains("Unauthorized: invalid read token", ignoreCase = true) == true) {
         return ConvexResult.Unauthorized
     }
     return ConvexResult.Failed(ConvexFailure.ServerRejected())

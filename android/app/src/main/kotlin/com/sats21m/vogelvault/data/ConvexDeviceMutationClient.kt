@@ -107,19 +107,31 @@ internal class ConvexDeviceMutationClient(
     }
 
     private fun parse(response: HttpTextResponse): ConvexResult<ConvexValue> {
-        if (response.code == 401 || response.code == 403) return ConvexResult.Unauthorized
-        if (response.code != HTTP_OK) return ConvexResult.Failed("http ${response.code}")
+        // A bare status has no proof that the paired device credential was
+        // rejected. Only the structured DEVICE_UNAUTHORIZED envelope below
+        // may trigger credential recovery.
+        if (response.code != HTTP_OK && response.code != 401 && response.code != 403) {
+            return ConvexResult.Failed(ConvexFailure.Http(response.code))
+        }
         val envelope = try {
             JSON.parseToJsonElement(response.body) as? JsonObject
         } catch (error: SerializationException) {
             null
-        } ?: return ConvexResult.Failed("malformed response envelope")
+        } ?: return if (response.code == 401 || response.code == 403) {
+            ConvexResult.Failed(ConvexFailure.Http(response.code))
+        } else {
+            ConvexResult.Failed(ConvexFailure.MalformedResponse)
+        }
 
         return when (envelope.string("status")) {
-            "success" -> envelope["value"]
-                ?.takeUnless { it is JsonNull }
-                ?.let { ConvexResult.Ok(ConvexValue(it, response.body)) }
-                ?: ConvexResult.Missing
+            "success" -> if (response.code != HTTP_OK) {
+                ConvexResult.Failed(ConvexFailure.Http(response.code))
+            } else {
+                envelope["value"]
+                    ?.takeUnless { it is JsonNull }
+                    ?.let { ConvexResult.Ok(ConvexValue(it, response.body)) }
+                    ?: ConvexResult.Missing
+            }
             "error" -> classifyDeviceError(envelope["errorData"])
             else -> ConvexResult.Failed("unrecognised response envelope")
         }
@@ -133,7 +145,7 @@ internal class ConvexDeviceMutationClient(
             }
             else -> null
         } ?: return ConvexResult.Failed("convex rejection")
-        return when (data.string("code")) {
+        return when (data.string("code")?.uppercase()) {
             "DEVICE_UNAUTHORIZED" -> ConvexResult.Unauthorized
             "PROFILE_BINDING_REQUIRED" -> ConvexResult.Failed(DEVICE_PROFILE_BINDING_REQUIRED_REASON)
             "REVISION_REQUIRED" -> ConvexResult.Failed(DEVICE_REVISION_REQUIRED_REASON)
@@ -143,6 +155,10 @@ internal class ConvexDeviceMutationClient(
             "PLAN_EXISTS" -> ConvexResult.Failed(DEVICE_PLAN_EXISTS_REASON)
             "OWNER_MISMATCH", "OWNER_SOURCE_MISMATCH" -> ConvexResult.Failed("task owner was rejected")
             "VALIDATION_FAILED" -> ConvexResult.Failed("task was rejected as invalid")
+            "INCONSISTENT_BTC_TUPLE" -> ConvexResult.Failed(ConvexFailure.InconsistentBtcTuple)
+            "CATEGORY_NOT_IN_BUDGET" -> ConvexResult.Failed(ConvexFailure.CategoryNotInBudget)
+            "ACCOUNT_NOT_FOUND" -> ConvexResult.Failed(ConvexFailure.AccountNotFound)
+            "ACCOUNT_IMMUTABLE" -> ConvexResult.Failed(ConvexFailure.AccountImmutable)
             else -> ConvexResult.Failed("convex rejection")
         }
     }

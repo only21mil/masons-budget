@@ -6,6 +6,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
  * A poster that refuses to talk to anything and remembers being asked.
@@ -19,6 +27,49 @@ class RecordingPoster(private val response: HttpTextResponse = HttpTextResponse(
     override suspend fun postJson(url: String, body: String): HttpTextResponse {
         urls += url
         bodies += body
+        val request = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
+        val path = (request?.get("path") as? JsonPrimitive)?.contentOrNull
+        if (path == "tables:getOwnerRevisions") {
+            val viewer = (request["args"]?.jsonObject?.get("viewer") as? JsonPrimitive)?.content ?: "victor"
+            val owners = listOf("victor", "rachel", "mason", "maddox")
+                .joinToString(",") { "{\"owner\":\"$it\",\"revision\":1,\"domains\":{},\"updatedAtMs\":1}" }
+            return HttpTextResponse(200, "{\"status\":\"success\",\"value\":{\"contractVersion\":1,\"viewer\":\"$viewer\",\"owners\":[$owners]}}")
+        }
+        if (path?.endsWith("Page") == true) {
+            val value = runCatching { Json.parseToJsonElement(response.body).jsonObject["value"]?.jsonObject }.getOrNull()
+            val args = request["args"]?.jsonObject
+            val owner = (args?.get("owner") as? JsonPrimitive)?.content ?: "victor"
+            val sourceRows = value?.get("rows") as? JsonArray ?: JsonArray(emptyList())
+            val supportedOwners = setOf("victor", "rachel", "mason", "maddox")
+            val hasRequestedOwner = sourceRows.any { row ->
+                ((row as? JsonObject)?.get("owner") as? JsonPrimitive)?.content == owner
+            }
+            val hasUnknownOwner = sourceRows.any { row ->
+                ((row as? JsonObject)?.get("owner") as? JsonPrimitive)?.contentOrNull
+                    ?.let { it !in supportedOwners } == true
+            }
+            val rows = if (hasRequestedOwner || hasUnknownOwner) {
+                JsonArray(sourceRows.filter { row ->
+                    val rowOwner = ((row as? JsonObject)?.get("owner") as? JsonPrimitive)?.contentOrNull
+                    rowOwner == null || rowOwner == owner || hasUnknownOwner
+                })
+            } else JsonArray(emptyList())
+            if (value?.get("complete") == null) return HttpTextResponse(200, response.body)
+            return HttpTextResponse(
+                200,
+                JsonObject(mapOf(
+                    "status" to JsonPrimitive("success"),
+                    "value" to JsonObject(mapOf(
+                        "contractVersion" to JsonPrimitive(1),
+                        "owner" to JsonPrimitive(owner),
+                        "rows" to rows,
+                        "nextCursor" to JsonNull,
+                        "isDone" to JsonPrimitive(true),
+                        "domainRevision" to JsonPrimitive(1),
+                    )),
+                )).toString(),
+            )
+        }
         return response
     }
 }
@@ -119,7 +170,7 @@ class ConvexReadGateTest {
         val config = ConvexConfig(deploymentUrl = DEPLOYMENT, readToken = "   ", remoteReadEnabled = true)
 
         assertFalse(config.hasReadToken)
-        assertEquals(ReadReadiness.NO_READ_TOKEN, config.readiness)
+        assertEquals(ReadReadiness.NO_READ_CREDENTIAL, config.readiness)
         assertFalse(config.allowsRemoteRead)
     }
 

@@ -66,6 +66,9 @@ targets:
       path: Config/Info-iOS-generated.plist
       properties:
         VogelVaultBundledPairingURLsB64: "$(VOGEL_VAULT_BUNDLED_PAIRING_URLS_B64)"
+        # canOpenURL gate for the off-tailnet "Open Tailscale" shortcut.
+        LSApplicationQueriesSchemes:
+          - tailscale
         UIAppFonts:
           - SourceCodePro-Light.ttf
           - SourceCodePro-Regular.ttf

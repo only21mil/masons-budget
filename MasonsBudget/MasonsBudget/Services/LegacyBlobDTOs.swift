@@ -244,6 +244,7 @@ struct LegacyBTCBuyDTO: Codable {
     let id: String
     let date: String
     let source: String
+    let accountKey: String?
     let amountSats: Int64
     let amountBtc: Decimal
     let priceUsd: Decimal
@@ -262,6 +263,7 @@ struct LegacyBTCBuyDTO: Codable {
         id: String,
         date: String,
         source: String,
+        accountKey: String? = nil,
         amountSats: Int64,
         amountBtc: Decimal,
         priceUsd: Decimal,
@@ -278,6 +280,7 @@ struct LegacyBTCBuyDTO: Codable {
         self.id = id
         self.date = date
         self.source = source
+        self.accountKey = accountKey
         self.amountSats = amountSats
         self.amountBtc = amountBtc
         self.priceUsd = priceUsd
@@ -293,7 +296,7 @@ struct LegacyBTCBuyDTO: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, date, source, usd, note, status, owner
+        case id, date, source, accountKey, usd, note, status, owner
         case amountSats = "amount_sats"
         case amountBtc = "amount_btc"
         case priceUsd = "price_usd"
@@ -309,6 +312,7 @@ struct LegacyBTCBuyDTO: Codable {
         id = try container.decode(String.self, forKey: .id)
         date = try container.decode(String.self, forKey: .date)
         source = try container.decode(String.self, forKey: .source)
+        accountKey = try container.decodeIfPresent(String.self, forKey: .accountKey)
         amountSats = try container.decode(Int64.self, forKey: .amountSats)
         amountBtc = try container.decode(Decimal.self, forKey: .amountBtc)
         priceUsd = try container.decode(Decimal.self, forKey: .priceUsd)
@@ -328,6 +332,7 @@ struct LegacyBTCBuyDTO: Codable {
         try container.encode(id, forKey: .id)
         try container.encode(date, forKey: .date)
         try container.encode(source, forKey: .source)
+        try container.encodeIfPresent(accountKey, forKey: .accountKey)
         try container.encode(amountSats, forKey: .amountSats)
         try container.encode(amountBtc, forKey: .amountBtc)
         try container.encode(priceUsd, forKey: .priceUsd)
@@ -354,6 +359,7 @@ extension LegacyBTCBuyDTO {
             id: buy.id,
             date: LegacyTransactionDTO.dateString(from: buy.date),
             source: buy.source,
+            accountKey: buy.accountKey,
             amountSats: buy.amountSats,
             amountBtc: buy.amountBTC,
             priceUsd: buy.priceUSD,
@@ -655,6 +661,7 @@ struct LegacyTodoDTO: Codable {
     let title: String?
     let text: String?
     let project: String?
+    let lane: String?
     let area: String?
     let category: String?
     let type: String?
@@ -678,7 +685,7 @@ struct LegacyTodoDTO: Codable {
     let updatedAtMs: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, text, project, area, category, type, due, date, deadline, when, priority, flag, flagged, done, completed, status, owner, assignee
+        case id, title, text, project, lane, area, category, type, due, date, deadline, when, priority, flag, flagged, done, completed, status, owner, assignee
         case dueDate = "due_date"
         case camelDueDate = "dueDate"
         case updatedAt = "updated_at"
@@ -692,7 +699,9 @@ struct LegacyTodoDTO: Codable {
         id: String,
         title: String,
         project: String? = nil,
+        lane: String? = nil,
         area: String? = nil,
+        notes: String? = nil,
         dueDate: String? = nil,
         priority: Int = 0,
         flag: Bool = false,
@@ -705,8 +714,9 @@ struct LegacyTodoDTO: Codable {
     ) {
         self.id = id
         self.title = title
-        text = nil
+        text = notes
         self.project = project
+        self.lane = lane
         self.area = area
         category = "sats"
         type = "sats"
@@ -733,6 +743,7 @@ struct LegacyTodoDTO: Codable {
         rowId: String,
         title: String,
         project: String?,
+        lane: String?,
         area: String?,
         due: String?,
         notes: String?,
@@ -749,6 +760,7 @@ struct LegacyTodoDTO: Codable {
         self.title = title
         text = notes
         self.project = project
+        self.lane = lane
         self.area = area
         category = nil
         type = nil
@@ -783,6 +795,7 @@ struct LegacyTodoDTO: Codable {
         title = try container.decodeIfPresent(String.self, forKey: .title)
         text = try container.decodeIfPresent(String.self, forKey: .text)
         project = try container.decodeIfPresent(String.self, forKey: .project)
+        lane = try container.decodeIfPresent(String.self, forKey: .lane)
         area = try container.decodeIfPresent(String.self, forKey: .area)
         category = try container.decodeIfPresent(String.self, forKey: .category)
         type = try container.decodeIfPresent(String.self, forKey: .type)
@@ -813,6 +826,7 @@ struct LegacyTodoDTO: Codable {
         try container.encodeIfPresent(title, forKey: .title)
         try container.encodeIfPresent(text, forKey: .text)
         try container.encodeIfPresent(project, forKey: .project)
+        try container.encodeIfPresent(lane, forKey: .lane)
         try container.encodeIfPresent(area, forKey: .area)
         try container.encodeIfPresent(category, forKey: .category)
         try container.encodeIfPresent(type, forKey: .type)
@@ -835,7 +849,11 @@ struct LegacyTodoDTO: Codable {
             id: todo.id,
             title: todo.title,
             project: todo.project,
+            lane: todo.lane,
+            // Keep the server's lane distinct from the display project.
+            // Existing callers leave it nil and retain the old wire shape.
             area: todo.area,
+            notes: todo.notes,
             dueDate: todo.dueDate.map(Self.dateString),
             priority: todo.priority,
             flag: todo.isFlagged,
@@ -859,7 +877,7 @@ struct LegacyTodoDTO: Codable {
     }
 
     var effectiveProject: String? {
-        project ?? category ?? type
+        project ?? lane ?? category ?? type
     }
 
     var effectiveOwner: FamilyMember? {

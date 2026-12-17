@@ -685,8 +685,28 @@ require_(
       errorMessage: "[Request ID: test] Server Error",
       errorData: "Unauthorized: CONVEX_READ_TOKEN is not configured (fail-closed).",
     }),
-  ).status === "unauthorized",
-  "convex: the fail-closed rejection is also unauthorized",
+  ).status === "unavailable",
+  "convex: the fail-closed misconfiguration is unavailable, never a credential rejection",
+)
+
+require_(
+  envelope(
+    JSON.stringify({
+      status: "error",
+      errorData: { code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." },
+    }),
+  ).status === "unavailable",
+  "convex: structured CONFIG_MISSING is unavailable, not unauthorized",
+)
+
+require_(
+  envelope(
+    JSON.stringify({
+      status: "error",
+      errorData: { code: "VALIDATION_FAILED", message: "Unauthorized: invalid read token" },
+    }),
+  ).status === "unavailable",
+  "convex: a structured non-auth code wins over Unauthorized-looking text",
 )
 
 // Trap 2 in the runbook: before the gated code is deployed, a `token` argument
@@ -826,20 +846,39 @@ let rowGeneration = 1
 const rowRepository = createConvexRowRepository({
   configuration: () => ({ generation: rowGeneration, settings: readySettings }),
   post: async (_endpoint, requestBody) => {
-    rowResponses.push(JSON.parse(requestBody))
+    const parsedRowRequest = JSON.parse(requestBody)
+    rowResponses.push(parsedRowRequest)
+    const pageOwner = parsedRowRequest.args?.owner
     return {
       httpStatus: 200,
       body: JSON.stringify({
         status: "success",
         value: {
-          complete: true,
-          rows: [
+          contractVersion: 1,
+          owner: pageOwner,
+          nextCursor: null,
+          isDone: true,
+          domainRevision: 1,
+          rows: pageOwner !== "victor" ? [] : [
             {
               txId: "test-1",
               owner: "victor",
               date: "2026-07-26",
               month: "2026-07",
               merchant: "Test merchant",
+              amountCents: { $integer: "AQAAAAAAAAA=" },
+              spendAmount: { $integer: "AQAAAAAAAAA=" },
+              displaySpendAmount: { $integer: "AQAAAAAAAAA=" },
+              hasOppositeSpendSign: false,
+              category: "Other",
+              updatedAtMs: 1,
+            },
+            {
+              txId: "test-other-month",
+              owner: "victor",
+              date: "2026-08-02",
+              month: "2026-08",
+              merchant: "Other month merchant",
               amountCents: { $integer: "AQAAAAAAAAA=" },
               spendAmount: { $integer: "AQAAAAAAAAA=" },
               displaySpendAmount: { $integer: "AQAAAAAAAAA=" },
@@ -855,7 +894,7 @@ const rowRepository = createConvexRowRepository({
   now: () => 1,
 })
 
-const rowResult = await rowRepository.query({ kind: "transactions" }, "victor")
+const rowResult = await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
 require_(
   rowResult.status === "ok" &&
     rowResult.kind === "transactions" &&
@@ -870,10 +909,22 @@ require_(
   "rows: configuration never reaches a result",
 )
 require_(
-  rowResponses[0]?.path === "tables:listTransactions" &&
+  rowResponses[0]?.path === "tables:listTransactionsPage" &&
     rowResponses[0]?.args?.viewer === "victor" &&
+    rowResponses[0]?.args?.owner === "victor" &&
+    !Object.hasOwn(rowResponses[0]?.args ?? {}, "month") &&
+    rowResponses[0]?.args?.cursor === null &&
+    rowResponses[0]?.args?.pageSize === 250 &&
     rowResponses[0]?.args?.token === SAMPLE_CREDENTIAL,
-  "rows: a fixed path carries the credential only on the wire",
+  "rows: a fixed path carries the credential only on the wire and never sends month",
+)
+require_(
+  rowResult.status === "ok" &&
+    rowResult.kind === "transactions" &&
+    rowResult.rows.length === 1 &&
+    rowResult.rows[0]?.txId === "test-1" &&
+    rowResult.rows[0]?.month === "2026-07",
+  "rows: the requested month is filtered on the client, not the wire",
 )
 
 let tokenlessCalls = 0
@@ -898,11 +949,19 @@ require_(
   "rows: missing read credentials classify as auth without opening a socket",
 )
 
-await rowRepository.query({ kind: "transactions" }, "victor")
-require_(rowResponses.length === 1, "rows: an identical request is cached within one config generation")
+// One paged request fans out to one call per owner; the cache must not add any.
+const callsPerRowQuery = rowResponses.length
+await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
+require_(
+  callsPerRowQuery > 0 && rowResponses.length === callsPerRowQuery,
+  "rows: an identical request is cached within one config generation",
+)
 rowGeneration = 2
-await rowRepository.query({ kind: "transactions" }, "victor")
-require_(rowResponses.length === 2, "rows: a new config generation cannot reuse the old cache")
+await rowRepository.query({ kind: "transactions", month: "2026-07" }, "victor")
+require_(
+  rowResponses.length === callsPerRowQuery * 2,
+  "rows: a new config generation cannot reuse the old cache",
+)
 
 const rowFailure = async (value, request = { kind: "transactions" }, profile = "victor") => {
   const repository = createConvexRowRepository({

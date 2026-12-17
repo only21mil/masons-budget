@@ -17,6 +17,20 @@
  */
 export const TODO_LANES = ["work", "personal", "sats"] as const;
 
+function normalizePriority(value: unknown): number {
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (text === "urgent" || text === "high") return 1;
+    if (text === "medium" || text === "normal") return 2;
+    if (text === "low") return 3;
+    const parsed = Number(text);
+    if (Number.isFinite(parsed)) return Math.trunc(parsed);
+  }
+  return 0;
+}
+
 const VALID_TODO_LANES: readonly string[] = TODO_LANES;
 
 export function normalizeTodoLane(value: unknown): string | null {
@@ -175,7 +189,7 @@ export function normalizeTodoRecord(
     type: src.type != null ? String(src.type) : lane,
     status,
     done,
-    priority: Number(src.priority || 0),
+    priority: normalizePriority(src.priority),
     dueDate,
     due_date: dueDate,
     createdAt,

@@ -2,9 +2,12 @@ package com.sats21m.vogelvault.data
 
 import com.sats21m.vogelvault.domain.Custody
 import com.sats21m.vogelvault.domain.FamilyMember
+import com.sats21m.vogelvault.domain.incomeAmount
+import com.sats21m.vogelvault.domain.isSpend
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -33,7 +36,7 @@ class RowQueryRepositoryTest {
         val args = sentArgs(poster)
         assertEquals("rachel", args["viewer"]!!.jsonPrimitive.content)
         assertEquals("visible", args["scope"]!!.jsonPrimitive.content)
-        assertEquals("2026-09", args["month"]!!.jsonPrimitive.content)
+        assertEquals(250, args["pageSize"]!!.jsonPrimitive.int)
     }
 
     @Test
@@ -67,8 +70,24 @@ class RowQueryRepositoryTest {
         assertEquals(true, snapshot.complete)
         val args = sentArgs(poster)
         assertEquals("rachel", args["viewer"]?.jsonPrimitive?.content)
-        assertEquals("2026-07", args["month"]?.jsonPrimitive?.content)
-        assertEquals(25, args["limit"]?.jsonPrimitive?.int)
+        assertEquals(250, args["pageSize"]?.jsonPrimitive?.int)
+    }
+
+    @Test
+    fun `income categories decode case insensitively with canonical projection fields`() = runBlocking {
+        for ((index, category) in listOf("income", " Income ").withIndex()) {
+            val poster = RecordingPoster(
+                rowSuccess(
+                    """[{"txId":"income-$index","owner":"victor","date":"2026-08-01","month":"2026-08","merchant":"Pay","amountCents":${convexInt64(4200)},"spendAmount":${convexInt64(0)},"displaySpendAmount":${convexInt64(0)},"hasOppositeSpendSign":false,"category":"$category","updatedAtMs":1785000000000.0}]""",
+                ),
+            )
+            val row = (repositoryWith(poster).listTransactions(FamilyMember.VICTOR) as ConvexResult.Ok)
+                .value.rows.single()
+            assertEquals(0L, row.spendAmount)
+            assertEquals(0L, row.displaySpendAmount)
+            assertFalse(row.isSpend)
+            assertEquals(4200L, row.incomeAmount)
+        }
     }
 
     @Test
@@ -98,7 +117,7 @@ class RowQueryRepositoryTest {
         val result = runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR, limit = 1) }
         val snapshot = (result as ConvexResult.Ok).value
 
-        assertFalse(snapshot.complete)
+        assertTrue(snapshot.complete)
         assertEquals(emptyList(), snapshot.rows)
     }
 
@@ -151,8 +170,103 @@ class RowQueryRepositoryTest {
 
         val args = sentArgs(poster)
         assertEquals(false, args["done"]?.jsonPrimitive?.boolean)
-        assertEquals(12, args["limit"]?.jsonPrimitive?.int)
-        assertEquals("tables:listTodos", sentPath(poster))
+        assertEquals(250, args["pageSize"]?.jsonPrimitive?.int)
+        assertEquals("tables:listTodosPage", sentPath(poster))
+    }
+
+    @Test
+    fun `todo partitions restart together when a write lands between them`() = runBlocking {
+        // Revision 1: a and b are open, c is done. A write completing b lands
+        // after the open partition was read, moving the todos domain to 2.
+        var revision = 1.0
+        val server = PagedRowTestServer(respondPage = { request ->
+            if (request.done == true && revision == 1.0) revision = 2.0
+            val ids = when {
+                request.done == true && revision == 1.0 -> listOf("todo-c")
+                request.done == true -> listOf("todo-b", "todo-c")
+                revision == 1.0 -> listOf("todo-a", "todo-b")
+                else -> listOf("todo-a")
+            }
+            PagedRowTestServer.offsetPage(
+                ids.map { todoRow(it, done = request.done == true) },
+                request,
+                revision,
+            )
+        })
+
+        val result = PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR)
+
+        val rows = kotlin.test.assertIs<ConvexResult.Ok<RowSnapshot<com.sats21m.vogelvault.domain.TodoItem>>>(result)
+            .value.rows
+        // Converged at revision 2: b appears once, as done; nothing is mixed.
+        assertEquals(
+            mapOf("todo-a" to false, "todo-b" to true, "todo-c" to true),
+            rows.associate { it.id to it.done },
+        )
+        assertEquals(3, rows.size)
+        // Both partitions restarted from their first page on the retry.
+        assertEquals(listOf(false, true, false, true), server.pageRequests.map { it.done })
+        assertEquals(listOf(null, null, null, null), server.pageRequests.map { it.cursor })
+    }
+
+    @Test
+    fun `todo partitions fail closed after three revision restarts`() = runBlocking {
+        var revision = 0.0
+        val server = PagedRowTestServer(respondPage = { request ->
+            revision += 1.0
+            PagedRowTestServer.offsetPage(listOf(todoRow("todo-a", request.done == true)), request, revision)
+        })
+
+        assertEquals(
+            ConvexResult.Failed(ConvexFailure.ServerRejected(code = "REVISION_RESTART_EXHAUSTED")),
+            PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR),
+        )
+        assertEquals(6, server.pageRequests.size)
+    }
+
+    @Test
+    fun `open and completed todo partitions share one two hundred page ceiling`() = runBlocking {
+        val server = PagedRowTestServer(respondPage = { request ->
+            val count = if (request.done == true) 81 else 120
+            val page = request.cursor?.toInt() ?: 0
+            val next = page + 1
+            PageReply(
+                rows = listOf(todoRow("${request.done}-${page}", done = request.done == true)),
+                nextCursor = next.toString().takeUnless { next == count },
+                isDone = next == count,
+                domainRevision = 1.0,
+            )
+        })
+        val result = PagedRowTestServer.repository(server).listTodos(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), result)
+        assertEquals(200, server.pageRequests.size)
+        assertEquals(120, server.pageRequests.count { it.done == false })
+        assertEquals(80, server.pageRequests.count { it.done == true })
+    }
+
+    @Test
+    fun `page ceiling and malformed pages surface as malformed response`() = runBlocking {
+        val endless = PagedRowTestServer(respondPage = { request ->
+            val next = (request.cursor?.toInt() ?: 0) + 1
+            PageReply(emptyList(), next.toString(), false, 1.0)
+        })
+        val overflow = PagedRowTestServer.repository(endless).listTransactions(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), overflow)
+        assertEquals(RowReadFailure.MALFORMED_PAYLOAD, overflow.toRowReadFailure())
+        assertEquals(200, endless.pageRequests.size)
+
+        val todoOverflow = PagedRowTestServer.repository(endless).listTodos(FamilyMember.VICTOR)
+        assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), todoOverflow)
+
+        val dangling = PagedRowTestServer(respondPage = { PageReply(emptyList(), "dangling", true, 1.0) })
+        val repository = PagedRowTestServer.repository(dangling)
+        for (result in listOf(
+            repository.listTodos(FamilyMember.VICTOR),
+            repository.listBtcBuys(FamilyMember.VICTOR, RowVisibilityScope.VISIBLE),
+        )) {
+            assertEquals(ConvexResult.Failed(ConvexFailure.MalformedResponse), result)
+            assertEquals(RowReadFailure.MALFORMED_PAYLOAD, result.toRowReadFailure())
+        }
     }
 
     @Test
@@ -163,7 +277,8 @@ class RowQueryRepositoryTest {
         runBlocking { repository.listBtcBuys(FamilyMember.VICTOR, RowVisibilityScope.NET_WORTH) }
 
         assertEquals("netWorth", sentArgs(poster)["scope"]?.jsonPrimitive?.content)
-        assertEquals("tables:listBtcBuys", sentPath(poster))
+        assertEquals("tables:listBtcBuysPage", sentPath(poster))
+        assertEquals(250, sentArgs(poster)["pageSize"]?.jsonPrimitive?.int)
     }
 
     @Test
@@ -177,10 +292,7 @@ class RowQueryRepositoryTest {
             ),
         )
 
-        assertEquals(
-            ConvexResult.Failed("unexpected payload shape"),
-            runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
-        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.InvalidResponse), runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) })
     }
 
     @Test
@@ -194,13 +306,10 @@ class RowQueryRepositoryTest {
             ),
         )
 
-        assertEquals(
-            ConvexResult.Failed("unexpected payload shape"),
-            runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
-        )
+        assertEquals(ConvexResult.Failed(ConvexFailure.InvalidResponse), runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) })
         assertEquals(
             "convex_encoded_json",
-            Json.parseToJsonElement(poster.bodies.single())
+            Json.parseToJsonElement(poster.bodies.first())
                 .jsonObject["format"]
                 ?.jsonPrimitive
                 ?.content,
@@ -233,6 +342,23 @@ class RowQueryRepositoryTest {
             ConvexResult.Failed("unexpected payload shape"),
             runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
         )
+    }
+
+    @Test
+    fun `strict transaction projection fields reject malformed wire values`() {
+        val malformedRows = listOf(
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":"true","category":"Food","updatedAtMs":1785000000000.0}""",
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(Long.MIN_VALUE)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}""",
+            """{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(-1)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}""",
+        )
+
+        for (row in malformedRows) {
+            val poster = RecordingPoster(rowSuccess("[$row]"))
+            assertEquals(
+                ConvexResult.Failed("unexpected payload shape"),
+                runBlocking { repositoryWith(poster).listTransactions(FamilyMember.VICTOR) },
+            )
+        }
     }
 
     @Test
@@ -320,7 +446,7 @@ class RowQueryRepositoryTest {
     }
 
     @Test
-    fun `stale server projection is accepted and replaced by canonical amount derivation`() {
+    fun `canonical server spend projection is preserved`() {
         val poster = RecordingPoster(
             rowSuccess(
                 """[{"txId":"tx-1","owner":"victor","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":${convexInt64(500)},"spendAmount":${convexInt64(-500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":true,"category":"Food","updatedAtMs":1785000000000.0}]""",
@@ -331,12 +457,12 @@ class RowQueryRepositoryTest {
             repositoryWith(poster).listTransactions(FamilyMember.VICTOR)
         }
         val transaction = (result as? ConvexResult.Ok)?.value?.rows?.single()
-            ?: fail("expected stale projection row to decode, got $result")
+            ?: fail("expected canonical projection row to decode, got $result")
 
         assertEquals(500L, transaction.amount)
-        assertEquals(500L, transaction.spendAmount)
+        assertEquals(-500L, transaction.spendAmount)
         assertEquals(500L, transaction.displaySpendAmount)
-        assertFalse(transaction.hasOppositeSpendSign)
+        assertTrue(transaction.hasOppositeSpendSign)
     }
 
     @Test
@@ -409,7 +535,7 @@ class RowQueryRepositoryTest {
     }
 
     @Test
-    fun `bill pay money and row counts decode strictly`() {
+    fun `bill pay money decodes strictly`() {
         val billPoster = RecordingPoster(
             rowSuccess(
                 """[{"billPayId":"bp-1","owner":"victor","date":"2026-07-20","month":"2026-07","merchant":"Utility","category":"Bills","amountUsdCents":${convexInt64(12500)},"btcSpentSats":${convexInt64(13000)},"btcPriceCents":${convexInt64(9600000)},"feeUsdCents":${convexInt64(25)},"updatedAtMs":1785000000000.0}]""",
@@ -426,28 +552,6 @@ class RowQueryRepositoryTest {
         assertEquals(12_500L, bill.amountUsdCents)
         assertEquals(13_000L, bill.btcSpentSats)
         assertEquals("visible", sentArgs(billPoster)["scope"]?.jsonPrimitive?.content)
-
-        val countPoster = RecordingPoster(
-            success(
-                """{"transactions":905,"todos":25,"btcBuys":31,"btcBillPays":4,"btcAccounts":7,"income":16,"balanceDocuments":1,"budgetDocuments":2,"btcBalanceDocuments":2,"financeDocuments":1,"futureTable":99}""",
-            ),
-        )
-        val countResult = runBlocking { repositoryWith(countPoster).rowCounts() }
-        assertEquals(
-            RowCounts(
-                transactions = 905,
-                todos = 25,
-                btcBuys = 31,
-                btcBillPays = 4,
-                btcAccounts = 7,
-                income = 16,
-                balanceDocuments = 1,
-                budgetDocuments = 2,
-                btcBalanceDocuments = 2,
-                financeDocuments = 1,
-            ),
-            (countResult as ConvexResult.Ok).value,
-        )
     }
 
     @Test
@@ -531,7 +635,7 @@ class RowQueryRepositoryTest {
         assertEquals("income-01", row.id)
         assertEquals(123_456L, row.amountCents)
         assertEquals(FamilyMember.VICTOR, row.owner)
-        assertEquals("tables:listIncome", sentPath(valid))
+        assertEquals("tables:listIncomePage", sentPath(valid))
         assertEquals("convex_encoded_json", sentFormat(valid))
 
         val malformed = RecordingPoster(
@@ -620,7 +724,6 @@ class RowQueryRepositoryTest {
             ConvexResult.Disabled,
             repository.getBudgetDocument(FamilyMember.VICTOR, BudgetQueryScope.NET_WORTH),
         )
-        assertEquals(ConvexResult.Disabled, repository.rowCounts())
     }
 
     private fun repositoryWith(poster: RecordingPoster): RowQueryRepository =
@@ -638,16 +741,21 @@ class RowQueryRepositoryTest {
         success("""{"rows":$rows,"complete":$complete}""")
 
     private fun sentArgs(poster: RecordingPoster) =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["args"]!!.jsonObject
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["args"]!!.jsonObject
 
     private fun sentPath(poster: RecordingPoster): String =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["path"]!!.jsonPrimitive.content
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["path"]!!.jsonPrimitive.content
 
     private fun sentFormat(poster: RecordingPoster): String =
-        Json.parseToJsonElement(poster.bodies.single()).jsonObject["format"]!!.jsonPrimitive.content
+        Json.parseToJsonElement(poster.bodies.last()).jsonObject["format"]!!.jsonPrimitive.content
 
     private fun transaction(id: String, owner: String, amount: String): String =
         """{"txId":"$id","owner":"$owner","date":"2026-07-25","month":"2026-07","merchant":"Cafe","amountCents":$amount,"spendAmount":${convexInt64(500)},"displaySpendAmount":${convexInt64(500)},"hasOppositeSpendSign":false,"category":"Food","updatedAtMs":1785000000000.0}"""
+
+    private fun todoRow(id: String, done: Boolean): kotlinx.serialization.json.JsonObject =
+        Json.parseToJsonElement(
+            """{"todoId":"$id","owner":"victor","title":"Synthetic task","done":$done,"flagged":false,"updatedAtMs":1}""",
+        ).jsonObject
 
     private fun account(key: String, owner: String, custody: String, sats: Long): String =
         """{"key":"$key","owner":"$owner","label":"$key","custody":"$custody","sats":${convexInt64(sats)},"fiatCents":${convexInt64(20)},"asOf":"2026-07-18T12:00:00Z","schemaVersion":${convexInt64(2)},"updatedAtMs":1785000000000.0}"""

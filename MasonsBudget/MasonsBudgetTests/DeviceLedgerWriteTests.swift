@@ -116,7 +116,8 @@ final class DeviceLedgerWriteTests: XCTestCase {
                 ]
                 if isBuy {
                     row.merge(["buyId": "race", "source": concurrentValue, "sats": tagged,
-                               "priceUsdCents": tagged, "usdCents": tagged]) { _, new in new }
+                               "priceUsdCents": ConvexTaggedInt64Encoder.encode(10_000),
+                               "usdCents": ConvexTaggedInt64Encoder.encode(1)]) { _, new in new }
                 } else {
                     row.merge(["txId": "race", "merchant": concurrentValue,
                                "amountCents": tagged, "category": "Food"]) { _, new in new }
@@ -145,7 +146,7 @@ final class DeviceLedgerWriteTests: XCTestCase {
                 if isBuy {
                     let buy = LegacyBTCBuyDTO(
                         id: "race", date: "2026-09-13", source: "Submitted", amountSats: 100,
-                        amountBtc: Decimal(string: "0.000001")!, priceUsd: 1, usd: 1,
+                        amountBtc: Decimal(string: "0.000001")!, priceUsd: 100, usd: Decimal(string: "0.01")!,
                         note: nil, status: nil, costBasisStatus: nil, loggedBy: nil,
                         archimedesRequestId: nil, owner: "victor", updatedAtMs: 1234,
                     )
@@ -295,7 +296,7 @@ final class DeviceLedgerWriteTests: XCTestCase {
             done.fulfill()
         }
         AppWriteSyncService.pushIncome(id: "new-entry", date: .now, amount: Decimal(string: "12.34")!, source: "Job", note: nil, member: .mason, writer: writer, onResult: complete)
-        AppWriteSyncService.pushBillPay(id: "new-entry", date: .now, merchant: "Card", category: "ignored", effect: .creditCardPayment, amount: 12, sats: 12345, price: 100000, fee: 0, member: .rachel, writer: writer, onResult: complete)
+        AppWriteSyncService.pushBillPay(id: "new-entry", date: .now, merchant: "Card", category: "ignored", effect: .creditCardPayment, amount: 12.35, sats: 12345, price: 100000, fee: 0, member: .rachel, writer: writer, onResult: complete)
         AppWriteSyncService.pushTransfer(id: "new-entry", date: .now, from: "river", to: "cold", sats: 5000, feeSats: 42, member: .victor, writer: writer, onResult: complete)
         AppWriteSyncService.pushAccount(key: "new-entry", label: "Savings", custody: .selfCustody, sats: 0, asOf: "2026-09-13T00:00:00.000Z", member: .victor, baseUpdatedAtMs: 987, writer: writer, onResult: complete)
         await fulfillment(of: [done], timeout: 2)

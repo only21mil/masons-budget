@@ -14,22 +14,16 @@ final class AppWritebackConfigTests: XCTestCase {
         }
         XCTAssertNil(AppWritebackConfig.resolvedBaseURL("http://framework-desktop.tail69757d.ts.net"))
         XCTAssertNil(AppWritebackConfig.resolvedBaseURL("https://framework-desktop.tail69757d.ts.net/path"))
-        XCTAssertEqual(
-            AppWritebackConfig.resolvedBaseURL("https://example.convex.cloud")?.absoluteString,
-            "https://example.convex.cloud",
-        )
+        XCTAssertNil(AppWritebackConfig.resolvedBaseURL("https://example.convex.cloud"))
     }
 
     func testPairingLinkIssuedBeforeTheMoveClaimsAgainstTheCurrentDeployment() throws {
         let retired = try XCTUnwrap(URL(string: "https://framework-desktop.tail69757d.ts.net/#pair=p.s"))
         XCTAssertEqual(AppWritebackClient.pairingBaseURL(from: retired), ConvexConfig.deploymentURL)
         let lookalike = try XCTUnwrap(URL(string: "https://framework-desktop.tail69757d.ts.net.example.test/#pair=p.s"))
-        XCTAssertEqual(
-            AppWritebackClient.pairingBaseURL(from: lookalike)?.host,
-            "framework-desktop.tail69757d.ts.net.example.test",
-        )
+        XCTAssertNil(AppWritebackClient.pairingBaseURL(from: lookalike))
         let cloud = try XCTUnwrap(URL(string: "https://example.convex.cloud/#pair=p.s"))
-        XCTAssertEqual(AppWritebackClient.pairingBaseURL(from: cloud)?.absoluteString, "https://example.convex.cloud")
+        XCTAssertNil(AppWritebackClient.pairingBaseURL(from: cloud))
     }
 
     func testPairingRefusesEveryOriginButTheHouseholdBeforeSendingTheProof() async {
@@ -79,7 +73,7 @@ final class AppWritebackConfigTests: XCTestCase {
     func testBlankDeviceTokenCannotMixNewIdentifiersWithOldCredential() {
         let credentials = InMemoryCredentialStore()
         XCTAssertTrue(AppWritebackConfig.save(
-            baseURL: "https://first.example",
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
             deviceID: "device-one",
             deviceToken: "test-device-token",
             profile: .mason,
@@ -94,7 +88,7 @@ final class AppWritebackConfigTests: XCTestCase {
             credentialStore: credentials,
         ))
 
-        XCTAssertEqual(AppWritebackConfig.baseURL?.absoluteString, "https://first.example")
+        XCTAssertEqual(AppWritebackConfig.baseURL, ConvexConfig.deploymentURL)
         XCTAssertEqual(AppWritebackConfig.deviceID, "device-one")
         XCTAssertEqual(credentials.stored, "test-device-token")
         XCTAssertEqual(AppWritebackConfig.boundProfile, .mason)
@@ -103,7 +97,7 @@ final class AppWritebackConfigTests: XCTestCase {
     func testFailedCredentialReplacementPreservesPreviousPairing() {
         let credentials = InMemoryCredentialStore()
         XCTAssertTrue(AppWritebackConfig.save(
-            baseURL: "https://first.example",
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
             deviceID: "device-one",
             deviceToken: "old-token",
             profile: .rachel,
@@ -119,7 +113,7 @@ final class AppWritebackConfigTests: XCTestCase {
             credentialStore: credentials,
         ))
 
-        XCTAssertEqual(AppWritebackConfig.baseURL?.absoluteString, "https://first.example")
+        XCTAssertEqual(AppWritebackConfig.baseURL, ConvexConfig.deploymentURL)
         XCTAssertEqual(AppWritebackConfig.deviceID, "device-one")
         XCTAssertEqual(credentials.stored, "old-token")
         XCTAssertEqual(AppWritebackConfig.boundProfile, .rachel)
@@ -139,6 +133,206 @@ final class AppWritebackConfigTests: XCTestCase {
         XCTAssertTrue(AppWritebackConfig.deviceID.isEmpty)
         XCTAssertFalse(AppWritebackConfig.hasDeviceToken)
         XCTAssertNil(AppWritebackConfig.boundProfile)
+    }
+
+    func testChildPairingAdoptsServerProfileFromFreshVictorInstall() {
+        UserDefaults.standard.set(FamilyMember.victor.rawValue, forKey: ConvexSyncService.selectedMemberKey)
+        XCTAssertEqual(AppWritebackConfig.activeProfile, .victor)
+        XCTAssertFalse(AppWritebackConfig.profileSwitcherIsLocked)
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "child-device",
+            deviceToken: "child-device-token",
+            profile: .mason,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        AppWritebackConfig.adoptBoundProfile(.mason)
+        XCTAssertEqual(AppWritebackConfig.activeProfile, .mason)
+        XCTAssertTrue(AppWritebackConfig.profileSwitcherIsLocked)
+    }
+
+    // MARK: - Child admin-token scrub (SB2-N1 / SB2-O1 / SB2-S1 / CT2-N2)
+
+    func testChildAdminTokenScrubSuccessClearsTheDiagnostic() {
+        for child in [FamilyMember.mason, .maddox] {
+            var token = "admin-token"
+            var removals = 0
+            let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+                profile: child,
+                readToken: { token },
+                removeToken: { removals += 1; token = ""; return true },
+            )
+            XCTAssertTrue(scrubbed, child.rawValue)
+            XCTAssertEqual(removals, 1, child.rawValue)
+            XCTAssertEqual(token, "", child.rawValue)
+            XCTAssertNil(CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed))
+            XCTAssertEqual(CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed), "Device pairing saved.")
+        }
+    }
+
+    func testChildAdminTokenScrubFailureRaisesTheDiagnostic() {
+        let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+            profile: .mason,
+            readToken: { "admin-token" },
+            removeToken: { false },
+        )
+        XCTAssertFalse(scrubbed)
+        XCTAssertEqual(
+            CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed),
+            "Admin token still present — contact Victor",
+        )
+        XCTAssertEqual(
+            CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed),
+            "Device pairing saved. Admin token still present.",
+        )
+    }
+
+    func testAdultAndUnboundDevicesKeepTheAdminTokenWithoutADiagnostic() {
+        // Contract 5 section 5.5: adult phones intentionally retain the token.
+        let profiles: [FamilyMember?] = [.victor, .rachel, nil]
+        for profile in profiles {
+            var removals = 0
+            let scrubbed = CredentialScrubber.scrubChildSyncTokenIfNeeded(
+                profile: profile,
+                readToken: { "admin-token" },
+                removeToken: { removals += 1; return true },
+            )
+            XCTAssertTrue(scrubbed, profile?.rawValue ?? "unbound")
+            XCTAssertEqual(removals, 0, profile?.rawValue ?? "unbound")
+            XCTAssertNil(CredentialScrubber.adminTokenDiagnostic(childScrubbed: scrubbed))
+            XCTAssertEqual(CredentialScrubber.pairingStatusMessage(childScrubbed: scrubbed), "Device pairing saved.")
+        }
+    }
+
+    // MARK: - Profile switching follows the device binding
+
+    func testAdultBoundDeviceCanReturnFromAChildProfile() throws {
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "adult-phone",
+            deviceToken: "adult-device-token",
+            profile: .rachel,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        XCTAssertEqual(AppWritebackConfig.boundProfile, .rachel)
+        XCTAssertTrue(AppAuthenticationState.allowsTarget(.rachel, from: .mason, boundProfile: .rachel))
+        XCTAssertTrue(AppAuthenticationState.allowsTarget(.victor, from: .maddox, boundProfile: .rachel))
+
+        var state = AppAuthenticationState(profileRaw: FamilyMember.rachel.rawValue, lockEnabled: true)
+        _ = state.transition(to: .active)
+        let unlock = try XCTUnwrap(state.begin(.unlock))
+        XCTAssertEqual(state.complete(unlock, success: true, at: 100), .unlocked)
+        let toChild = try XCTUnwrap(state.begin(.switchProfile(.mason)))
+        XCTAssertEqual(state.complete(toChild, success: true, at: 101), .switched(.mason))
+        let back = try XCTUnwrap(state.begin(.switchProfile(.rachel)), "an adult-bound device must be able to leave the child profile")
+        XCTAssertEqual(state.complete(back, success: true, at: 102), .switched(.rachel))
+        XCTAssertEqual(state.profileRaw, FamilyMember.rachel.rawValue)
+    }
+
+    func testChildBoundDeviceStaysOnItsOwnProfile() throws {
+        XCTAssertTrue(AppWritebackConfig.save(
+            baseURL: ConvexConfig.deploymentURL.absoluteString,
+            deviceID: "child-phone",
+            deviceToken: "child-device-token",
+            profile: .mason,
+            credentialStore: InMemoryCredentialStore(),
+        ))
+        var state = AppAuthenticationState(profileRaw: FamilyMember.mason.rawValue, lockEnabled: true)
+        _ = state.transition(to: .active)
+        let unlock = try XCTUnwrap(state.begin(.unlock))
+        XCTAssertEqual(state.complete(unlock, success: true, at: 100), .unlocked)
+        for target in [FamilyMember.victor, .rachel, .maddox] {
+            XCTAssertFalse(AppAuthenticationState.allowsTarget(target, from: .mason, boundProfile: .mason))
+            XCTAssertNil(state.begin(.switchProfile(target)), target.rawValue)
+        }
+    }
+
+    func testBundledPairingStopsAfterNonRetryableFailure() {
+        XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.unexpectedResponse))
+        XCTAssertFalse(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.remote(.ownerMismatch)))
+        XCTAssertTrue(AppWritebackClient.shouldTryNextBundledPairing(after: AppWritebackError.remote(.pairingExpired)))
+    }
+
+    func testQueryWithUnboundCredentialFallsBackToReadToken() {
+        let args = ConvexClient.queryAuthenticationArguments(
+            args: ["viewer": "victor"],
+            deviceID: "device",
+            deviceToken: "device-token",
+            boundProfile: nil,
+            readToken: "shared-token",
+            baseURL: ConvexConfig.deploymentURL,
+        )
+        XCTAssertEqual(args["token"] as? String, "shared-token")
+        XCTAssertNil(args["deviceId"])
+        XCTAssertNil(args["deviceToken"])
+    }
+
+    func testBoundQueryUsesDeviceCredentialWithoutReadToken() {
+        let args = ConvexClient.queryAuthenticationArguments(
+            args: ["viewer": "mason"],
+            deviceID: "device",
+            deviceToken: "device-token",
+            boundProfile: .mason,
+            readToken: "shared-token",
+            baseURL: ConvexConfig.deploymentURL,
+        )
+        XCTAssertEqual(args["deviceId"] as? String, "device")
+        XCTAssertEqual(args["deviceToken"] as? String, "device-token")
+        XCTAssertNil(args["token"])
+    }
+
+    func testChildDiagnosticsArePresenceOnlyAndReadOnly() {
+        let rows = SyncSetupView.diagnosticReadouts(
+            deploymentURL: ConvexConfig.deploymentURL,
+            boundProfile: .mason,
+            hasReadToken: false,
+            hasStoredCredential: true,
+            adminTokenPresent: true,
+        )
+        XCTAssertEqual(rows[0], "Server host: \(ConvexConfig.deploymentURL.host!)")
+        XCTAssertEqual(rows[1], "Read: device credential · read token: none")
+        XCTAssertEqual(rows[2], "Admin token: present")
+        XCTAssertFalse(rows.joined(separator: " ").contains("secret"))
+    }
+
+    func testHalfConfiguredDeviceCredentialDoesNotClaimDeviceReads() {
+        func readLine(boundProfile: FamilyMember?, hasStoredCredential: Bool, hasReadToken: Bool) -> String {
+            SyncSetupView.diagnosticReadouts(
+                deploymentURL: ConvexConfig.deploymentURL,
+                boundProfile: boundProfile,
+                hasReadToken: hasReadToken,
+                hasStoredCredential: hasStoredCredential,
+                adminTokenPresent: false,
+            )[1]
+        }
+
+        // (a) Bound profile, but no stored credential.
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: false, hasReadToken: true),
+            "Read: shared token · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: false, hasReadToken: false),
+            "Read: none · read token: none",
+        )
+        // (b) Stored credential, but no bound profile.
+        XCTAssertEqual(
+            readLine(boundProfile: nil, hasStoredCredential: true, hasReadToken: true),
+            "Read: shared token · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: nil, hasStoredCredential: true, hasReadToken: false),
+            "Read: none · read token: none",
+        )
+        // Both halves present: the device credential is what reads use.
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: true, hasReadToken: true),
+            "Read: device credential · read token: present",
+        )
+        XCTAssertEqual(
+            readLine(boundProfile: .victor, hasStoredCredential: true, hasReadToken: false),
+            "Read: device credential · read token: none",
+        )
     }
 
     func testTaskCredentialMustHaveAndMatchAProfileBinding() {

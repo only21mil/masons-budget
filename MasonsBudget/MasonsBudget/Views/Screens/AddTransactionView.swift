@@ -27,6 +27,51 @@ struct AddTransactionAmountIntent: Equatable {
     }
 }
 
+/// The small state transition owned by the type and method controls. Keeping
+/// it separate from SwiftUI makes the distinction between a type switch and an
+/// explicit method choice testable without rendering the form.
+struct AddTransactionFormState: Equatable {
+    var txType: AddTransactionView.TxType
+    var method: String
+    var merchant: String
+    var selectedCategory: String
+
+    /// Returns true when the type switch changed the method programmatically.
+    /// BTC Buy has no method picker, so switching to it leaves the current
+    /// method untouched.
+    @discardableResult
+    mutating func switchType(to newType: AddTransactionView.TxType) -> Bool {
+        guard txType != newType else { return false }
+        txType = newType
+        guard newType != .btcBuy else { return false }
+        let nextMethod = TransactionSourceCatalog.defaultSource(for: Self.activityType(for: newType))
+        guard method != nextMethod else { return false }
+        method = nextMethod
+        return true
+    }
+
+    /// Applies saved defaults for the selected method when the form appears,
+    /// the profile changes, or the user explicitly selects a method.
+    mutating func applyUserMethodChange(
+        to newMethod: String,
+        defaults: EntryFormDefaults,
+        validCategories: [String],
+    ) {
+        method = newMethod
+        selectedCategory = validCategories.contains(defaults.category) ? defaults.category : ""
+        merchant = defaults.merchant
+    }
+
+    static func activityType(for type: AddTransactionView.TxType) -> TransactionActivityType {
+        switch type {
+        case .spend: .spend
+        case .income: .income
+        case .transfer: .transfer
+        case .btcBuy: .spend
+        }
+    }
+}
+
 @MainActor
 final class AddTransactionCreateIDStore: ObservableObject {
     enum Entry {
@@ -69,6 +114,7 @@ struct AddTransactionView: View {
     @Environment(\.modelContext) var modelContext
     @AppStorage("display_unit") private var displayUnitRaw = DisplayUnit.btc.rawValue
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     @Query private var categories: [BudgetCategory]
 
@@ -78,6 +124,7 @@ struct AddTransactionView: View {
     @State private var selectedCategory = ""
     /// Selected payment-source wire (TransactionSourceCatalog), never a display label.
     @State private var method: String
+    @State private var suppressNextMethodDefaults = false
     /// Bitcoin account for a Bitcoin-native method. Synced BTCAccounts are
     /// queried; a Bitcoin-native save requires a selection.
     @State private var bitcoinAccountKey: String?
@@ -86,9 +133,10 @@ struct AddTransactionView: View {
     @State private var note = ""
     @State private var extraOptionsOpen = false
     @Query(sort: \Transaction.date, order: .reverse) private var history: [Transaction]
-    private enum EntryField: Hashable { case merchant, price, note }
+    private enum EntryField: Hashable { case merchant, price, fee, note }
     @FocusState private var focusedField: EntryField?
     @State private var btcBuyPrice = ""
+    @State private var btcBuyFee = ""
     @State private var amountValidationMessage: String?
     @State private var commitHaptic = LedgerHapticTrigger()
     /// Holds the in-flight write and its cause-specific rejection message. The
@@ -108,7 +156,7 @@ struct AddTransactionView: View {
     }
 
     private var btcPrice: Decimal {
-        BTCPriceService.storedPrice ?? BTCPriceService.fallbackPriceUSD
+        BTCPriceService.storedPrice ?? 0
     }
 
     init(initialType: TransactionActivityType = .spend) {
@@ -136,7 +184,7 @@ struct AddTransactionView: View {
         }
     }
 
-    enum TxType: String, CaseIterable {
+    enum TxType: String, CaseIterable, Hashable {
         case spend = "Spend"
         case income = "Income"
         case transfer = "Transfer"
@@ -179,6 +227,32 @@ struct AddTransactionView: View {
         return Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) ?? 0
     }
 
+    static func btcBuyFeeCents(from rawValue: String) -> Int64? {
+        let cleaned = rawValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "$", with: "")
+        guard !cleaned.isEmpty else { return 0 }
+        // `Decimal(string:)` accepts a numeric prefix, so "1.2x" would save as
+        // $1.20. Only plain unsigned dot-decimal text is a fee.
+        guard isPlainUnsignedDecimal(cleaned) else { return nil }
+        guard let dollars = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return try? ExactMoney.manualFeeCents(from: dollars, field: "bitcoinBuy.feeUsdCents")
+    }
+
+    private static func isPlainUnsignedDecimal(_ text: String) -> Bool {
+        var sawDigit = false
+        var sawDot = false
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "0" ... "9": sawDigit = true
+            case "." where !sawDot: sawDot = true
+            default: return false
+            }
+        }
+        return sawDigit
+    }
+
     private var computedSats: Decimal {
         switch inputUnit {
         case .sats: numericAmount
@@ -209,6 +283,7 @@ struct AddTransactionView: View {
                             Text(inlineMessage).ledgerType(.body).foregroundStyle(theme.danger)
                                 .accessibilityIdentifier("entry.validation")
                         }
+                        TailnetWriteLockNote()
                         saveButton
                         if focusedField == nil {
                             numPad.disabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
@@ -238,8 +313,19 @@ struct AddTransactionView: View {
         }
         .interactiveDismissDisabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
         .onAppear { restoreDefaults() }
-        .onChange(of: method) { _, _ in restoreDefaults() }
+        .onChange(of: method) { _, _ in
+            guard !suppressNextMethodDefaults else {
+                suppressNextMethodDefaults = false
+                return
+            }
+            restoreDefaults()
+        }
         .onChange(of: selectedMemberRaw) { _, _ in restoreDefaults() }
+        // Only the BTC buy account needs a default on a type switch; the
+        // merchant and category the user already typed stay put.
+        .onChange(of: txType) { _, newType in
+            if newType == .btcBuy { defaultBitcoinAccountIfNeeded() }
+        }
     }
 
     private var saveButton: some View {
@@ -252,7 +338,10 @@ struct AddTransactionView: View {
         .background(theme.accentFill)
         .clipShape(RoundedRectangle(cornerRadius: 3))
         .buttonStyle(.plain)
-        .disabled(writeFeedback.isSaving || writeFeedback.isRetryPending)
+        .disabled(!ReadConnectionStatus.allowsWrite(
+            lastReadError: lastReadError,
+            otherwiseEnabled: !writeFeedback.isSaving && !writeFeedback.isRetryPending,
+        ))
         .accessibilityIdentifier("entry.save.pinned")
     }
 
@@ -263,12 +352,18 @@ struct AddTransactionView: View {
             ForEach(TxType.selectableCases, id: \.self) { t in
                 Button {
                     if txType != t {
-                        txType = t
-                        selectedCategory = ""
-                        // Each activity has its own default payment source; a
-                        // selection carried across a type switch could be
-                        // unsupported (e.g. a fiat card on income).
-                        method = TransactionSourceCatalog.defaultSource(for: activityTypeFor(t))
+                        var form = AddTransactionFormState(
+                            txType: txType,
+                            method: method,
+                            merchant: merchant,
+                            selectedCategory: selectedCategory,
+                        )
+                        let changedMethod = form.switchType(to: t)
+                        txType = form.txType
+                        method = form.method
+                        merchant = form.merchant
+                        selectedCategory = form.selectedCategory
+                        if changedMethod { suppressNextMethodDefaults = true }
                     }
                 } label: {
                     Text(t.rawValue)
@@ -377,17 +472,31 @@ struct AddTransactionView: View {
                 fieldRow(label: "Price") {
                     TextField("USD per BTC", text: $btcBuyPrice)
                         .focused($focusedField, equals: .price)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
                         .submitLabel(.done).onSubmit { focusedField = nil }
                 }
+                fieldRow(label: "Fee") {
+                    TextField("USD", text: $btcBuyFee)
+                        .focused($focusedField, equals: .fee)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                }
             }
-            fieldRow(label: txType == .income ? "Source" : txType == .btcBuy ? "Account" : "Merchant") {
-                TextField(txType == .income ? "Employer or source" : txType == .btcBuy ? "Strike, River…" : "Where?", text: $merchant)
-                    .ledgerType(.rowPrimary)
-                    .focused($focusedField, equals: .merchant)
-                    .submitLabel(.done).onSubmit { focusedField = nil }
-                    .accessibilityIdentifier("entry.merchant")
+            if txType != .btcBuy {
+                fieldRow(label: txType == .income ? "Source" : "Merchant") {
+                    TextField(txType == .income ? "Employer or source" : "Where?", text: $merchant)
+                        .ledgerType(.rowPrimary)
+                        .focused($focusedField, equals: .merchant)
+                        .submitLabel(.done).onSubmit { focusedField = nil }
+                        .accessibilityIdentifier("entry.merchant")
+                }
             }
-            if txType == .spend {
+            if txType == .btcBuy {
+                if activeMember?.ledgerOwner.isAdult == true { accountField }
+            } else if txType == .spend {
                 Hairline()
                 fieldRow(label: "Category") {
                     Menu {
@@ -429,7 +538,7 @@ struct AddTransactionView: View {
                     noteField
                 }
                 .ledgerType(.rowPrimary).padding(14)
-                if isBitcoinNativeMethod { accountField }
+                if isBitcoinNativeMethod, activeMember?.ledgerOwner.isAdult == true { accountField }
             } else { noteField }
         }
         .foregroundStyle(theme.text)
@@ -446,7 +555,7 @@ struct AddTransactionView: View {
     private var accountField: some View {
         fieldRow(label: "Account") {
             Menu {
-                ForEach(adultBtcAccounts, id: \.key) { account in
+                ForEach(adultBtcAccounts, id: \.identity) { account in
                     Button(account.label) { bitcoinAccountKey = account.key }
                 }
             } label: {
@@ -469,8 +578,24 @@ struct AddTransactionView: View {
     private func restoreDefaults() {
         guard let member = activeMember else { selectedCategory = ""; merchant = ""; return }
         let defaults = EntryFormDefaults.load(owner: member.ledgerOwner, method: method)
-        selectedCategory = scopedCategories.contains { $0.name == defaults.category || $0.displayName == defaults.category } ? defaults.category : ""
-        merchant = defaults.merchant
+        var form = AddTransactionFormState(
+            txType: txType,
+            method: method,
+            merchant: merchant,
+            selectedCategory: selectedCategory,
+        )
+        form.applyUserMethodChange(
+            to: method,
+            defaults: defaults,
+            validCategories: scopedCategories.flatMap { [$0.name, $0.displayName] },
+        )
+        selectedCategory = form.selectedCategory
+        merchant = form.merchant
+        defaultBitcoinAccountIfNeeded()
+    }
+    private func defaultBitcoinAccountIfNeeded() {
+        guard txType == .btcBuy, activeMember?.ledgerOwner.isAdult == true, bitcoinAccountKey == nil else { return }
+        bitcoinAccountKey = adultBtcAccounts.first(where: { $0.key == "river" })?.key ?? adultBtcAccounts.first?.key
     }
     private func fieldRow(label: String, @ViewBuilder content: () -> some View) -> some View {
         HStack {
@@ -489,16 +614,7 @@ struct AddTransactionView: View {
     /// Spend, income, and transfer map to the shared activity types; all
     /// selectable cases here are payment-source activities.
     private var activityType: TransactionActivityType {
-        activityTypeFor(txType)
-    }
-
-    private func activityTypeFor(_ t: TxType) -> TransactionActivityType {
-        switch t {
-        case .spend: .spend
-        case .income: .income
-        case .transfer: .transfer
-        case .btcBuy: .spend
-        }
+        AddTransactionFormState.activityType(for: txType)
     }
 
     private var pickerOptions: [TransactionSourceOption] {
@@ -625,6 +741,8 @@ struct AddTransactionView: View {
 
     private func saveTransaction() {
         guard !writeFeedback.isSaving, !writeFeedback.isRetryPending else { return }
+        // Contract 7.2: never start (or silently queue) a write off the tailnet.
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         guard let activeMember else {
             rejectSave("Select a valid family profile")
             return
@@ -732,7 +850,7 @@ struct AddTransactionView: View {
     }
 
     private func saveIncome(member: FamilyMember) {
-        let savedDefaults = EntryFormDefaults(category: selectedCategory, merchant: merchant)
+        let savedDefaults = EntryFormDefaults(category: "", merchant: merchant)
         let defaultsMethod = method
         let amountUSD = inputUnit == .usd ? numericAmount : computedSats / 100_000_000 * conversionBTCPrice
         guard amountUSD > 0 else {
@@ -763,8 +881,6 @@ struct AddTransactionView: View {
 
     private func saveBTCBuy(owner activeMember: FamilyMember) {
         let ledgerOwner = activeMember.ledgerOwner
-        let savedDefaults = EntryFormDefaults(category: selectedCategory, merchant: merchant)
-        let defaultsMethod = method
         let sats = roundedSats(from: abs(computedSats))
         guard sats > 0 else {
             rejectSave("Enter an amount")
@@ -774,18 +890,43 @@ struct AddTransactionView: View {
         let btc = Decimal(sats) / 100_000_000
         let price = effectiveBTCBuyPrice
         let usd = inputUnit == .usd ? abs(numericAmount) : btc * price
-        let source = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        let account = source.isEmpty ? "Bitcoin Buy" : source
+        guard let feeCents = Self.btcBuyFeeCents(from: btcBuyFee) else {
+            rejectSave("Enter a valid non-negative fee.")
+            return
+        }
+        let satsExact = sats
+        let priceCents = (price * 100).clampedInt64
+        let usdCents = (usd * 100).clampedInt64
+        guard BTCTupleContract.exactBuy(sats: satsExact, priceCents: priceCents, usdCents: usdCents) else {
+            rejectSave("Sats, price and dollars don't agree. Check for a missing or extra digit.")
+            return
+        }
+        let accountKey: String?
+        if ledgerOwner.isAdult {
+            guard let selected = bitcoinAccountKey, !selected.isEmpty else {
+                rejectSave("Choose the Bitcoin account this buy posts to.")
+                return
+            }
+            accountKey = selected
+        } else {
+            accountKey = nil
+        }
+        let account = accountKey.flatMap { key in adultBtcAccounts.first(where: { $0.key == key })?.label }
+            ?? "Bitcoin Buy"
         let date = incomeDate
+        let roundedPrice = Decimal(priceCents) / 100
+        let roundedUSD = Decimal(usdCents) / 100
 
         let buy = BTCBuy(
             id: createIDs.bitcoinBuyID,
             date: date,
             source: account,
+            accountKey: accountKey,
             amountBTC: btc,
             amountSats: sats,
-            priceUSD: price,
-            usd: usd,
+            priceUSD: roundedPrice,
+            usd: roundedUSD,
+            feeUsdCents: feeCents,
             note: note.isEmpty ? "Logged in app" : note,
             loggedBy: "app",
             owner: ledgerOwner,
@@ -794,7 +935,7 @@ struct AddTransactionView: View {
             lotId: buy.id,
             date: LegacyTransactionDTO.dateString(from: date),
             sats: sats,
-            basisUsd: usd,
+            basisUsd: roundedUSD,
             label: account,
             owner: ledgerOwner,
         )
@@ -815,7 +956,7 @@ struct AddTransactionView: View {
             },
             afterResult: { [createIDs, dismiss, haptic = $commitHaptic] result in
                 haptic.wrappedValue.fire(result.isOk ? .success : .error)
-                if createIDs.recordServerResult(result, for: .bitcoinBuy) { savedDefaults.save(owner: ledgerOwner, method: defaultsMethod); dismiss() }
+                if createIDs.recordServerResult(result, for: .bitcoinBuy) { dismiss() }
             },
         )
     }

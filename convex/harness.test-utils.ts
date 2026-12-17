@@ -23,8 +23,12 @@ const modules: Record<string, () => Promise<unknown>> = {
   "./dataFiles.ts": () => import("./dataFiles"),
   "./dateValidation.ts": () => import("./dateValidation"),
   "./deviceAuth.ts": () => import("./deviceAuth"),
+  "./deviceAdmin.ts": () => import("./deviceAdmin"),
   "./marketQuoteAcquire.ts": () => import("./marketQuoteAcquire"),
   "./marketQuotes.ts": () => import("./marketQuotes"),
+  "./ledgerWrites.ts": () => import("./ledgerWrites"),
+  "./pairingMigration.ts": () => import("./pairingMigration"),
+  "./revisions.ts": () => import("./revisions"),
   "./readCanary.ts": () => import("./readCanary"),
   "./tables.ts": () => import("./tables"),
   "./todoNormalize.ts": () => import("./todoNormalize"),
@@ -70,7 +74,7 @@ export const api = {
     "marketQuotes:getSnapshot" as unknown as FunctionReference<
       "query",
       "public",
-      { token?: string },
+      { token?: string; deviceId?: string; deviceToken?: string },
       {
         quotes: {
           symbol: "BTC" | "VOO" | "IBIT";
@@ -120,6 +124,7 @@ export const api = {
         deviceName: string;
         deviceId: string;
         deviceToken: string;
+      responseVersion?: 2;
       },
       {
         ok: true;
@@ -195,8 +200,10 @@ export const internalApi = {
 
 const DEPLOYMENT_ENV_KEYS = [
   "CONVEX_READ_TOKEN",
+  "CONVEX_READ_TOKEN_NEXT",
   "ALLOW_TOKENLESS_READ",
   "CONVEX_SYNC_TOKEN",
+  "CONVEX_SYNC_TOKEN_NEXT",
   "ALLOW_TOKENLESS_SYNC",
   "DEVICE_TOKEN_PEPPER",
 ] as const;

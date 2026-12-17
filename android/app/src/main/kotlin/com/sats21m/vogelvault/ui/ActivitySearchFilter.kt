@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.testTag
 import com.sats21m.vogelvault.domain.FamilyMember
 import com.sats21m.vogelvault.domain.Transaction
 import com.sats21m.vogelvault.domain.IncomeEntry
+import com.sats21m.vogelvault.domain.isIncomeCategory
 import com.sats21m.vogelvault.ui.theme.VaultSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,7 +64,7 @@ internal class ActivitySearchIndex private constructor(
         val fields: List<String>,
     ) {
         fun matches(filter: ActivityTransactionFilter): Boolean {
-            val isIncome = transaction.category.equals("Income", ignoreCase = true)
+            val isIncome = isIncomeCategory(transaction.category)
             return when (filter) {
                 ActivityTransactionFilter.ALL -> true
                 ActivityTransactionFilter.INCOME -> false

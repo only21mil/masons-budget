@@ -123,7 +123,12 @@ internal class QuickAddApplication : com.sats21m.vogelvault.VaultApplication() {
             http = object : com.sats21m.vogelvault.data.HttpPoster {
                 override suspend fun postJson(url: String, body: String): com.sats21m.vogelvault.data.HttpTextResponse {
                     requests.incrementAndGet()
-                    return com.sats21m.vogelvault.data.HttpTextResponse(401, "")
+                    // A bare 401 is only an HTTP failure; a rejected device credential
+                    // arrives as the structured DEVICE_UNAUTHORIZED envelope.
+                    return com.sats21m.vogelvault.data.HttpTextResponse(
+                        200,
+                        """{"status":"error","errorData":{"code":"DEVICE_UNAUTHORIZED"}}""",
+                    )
                 }
             },
         ))

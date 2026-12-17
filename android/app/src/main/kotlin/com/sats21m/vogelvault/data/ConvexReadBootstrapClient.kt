@@ -34,6 +34,7 @@ internal enum class ReadBootstrapStatus {
     NETWORK_ERROR,
     INVALID_RESPONSE,
     STORAGE_ERROR,
+    DEVICE_ID_CONFLICT,
 }
 
 /** The two trusted fields decoded from the build-generated bootstrap value. */
@@ -141,8 +142,7 @@ internal class ProductionReadBootstrapPoster : ReadBootstrapPoster {
 
 /** Holds credentials only long enough for the repository to persist them. */
 internal class BootstrapCredential(
-    val readToken: String,
-    val deviceCredential: ConvexDeviceCredential? = null,
+    val deviceCredential: ConvexDeviceCredential,
 ) {
     override fun toString(): String = "BootstrapCredential(redacted)"
 }
@@ -188,9 +188,13 @@ internal class ConvexReadBootstrapClient(
 ) {
     suspend fun claim(
         claim: ReadBootstrapClaim,
-        requestTodoWrite: Boolean = false,
+    ): BootstrapClientResult = claimInternal(claim, retryOnConflict = true)
+
+    private suspend fun claimInternal(
+        claim: ReadBootstrapClaim,
+        retryOnConflict: Boolean,
     ): BootstrapClientResult {
-        val requestedDeviceCredential = if (requestTodoWrite) {
+        val requestedDeviceCredential = run {
             val generated = try {
                 credentialGenerator.generate()
             } catch (_: Exception) {
@@ -200,17 +204,14 @@ internal class ConvexReadBootstrapClient(
                 return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_BUNDLE)
             }
             generated
-        } else {
-            null
         }
         val args = linkedMapOf<String, JsonElement>(
             "pairId" to JsonPrimitive(claim.pairId),
             "proof" to JsonPrimitive(claim.proof),
         ).apply {
-            requestedDeviceCredential?.let { credential ->
-                put("deviceId", JsonPrimitive(credential.deviceId))
-                put("deviceToken", JsonPrimitive(credential.deviceToken))
-            }
+            put("deviceId", JsonPrimitive(requestedDeviceCredential.deviceId))
+            put("deviceToken", JsonPrimitive(requestedDeviceCredential.deviceToken))
+            put("clientContract", JsonPrimitive(2))
         }
         val body = JsonObject(
             linkedMapOf(
@@ -243,27 +244,35 @@ internal class ConvexReadBootstrapClient(
             null
         } ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
 
+        val errorStatus = if ((envelope["status"] as? JsonPrimitive)?.contentOrNull == "error") {
+            parseError(envelope)
+        } else {
+            null
+        }
         return when ((envelope["status"] as? JsonPrimitive)?.contentOrNull) {
             "success" -> parseSuccess(envelope, requestedDeviceCredential)
-            "error" -> BootstrapClientResult.Failure(parseError(envelope))
+            "error" -> when (errorStatus) {
+                ReadBootstrapStatus.DEVICE_ID_CONFLICT ->
+                    if (retryOnConflict) claimInternal(claim, retryOnConflict = false)
+                    else BootstrapClientResult.Failure(ReadBootstrapStatus.NETWORK_ERROR)
+                else -> BootstrapClientResult.Failure(
+                    errorStatus ?: ReadBootstrapStatus.INVALID_RESPONSE,
+                )
+            }
             else -> BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         }
     }
 
     private fun parseSuccess(
         envelope: JsonObject,
-        requestedDeviceCredential: ConvexDeviceCredential?,
+        requestedDeviceCredential: ConvexDeviceCredential,
     ): BootstrapClientResult {
         if (envelope.keys != setOf("status", "value")) {
             return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         }
         val value = envelope["value"] as? JsonObject
             ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
-        val expectedKeys = if (requestedDeviceCredential == null) {
-            setOf("ok", "readToken", "pairedAt", "capabilities")
-        } else {
-            setOf("ok", "readToken", "pairedAt", "deviceId", "capabilities", "profile")
-        }
+        val expectedKeys = setOf("ok", "pairedAt", "deviceId", "capabilities", "profile")
         if (value.keys != expectedKeys) {
             return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         }
@@ -271,11 +280,6 @@ internal class ConvexReadBootstrapClient(
         if (ok == null || ok.isString || ok.booleanOrNull != true) {
             return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         }
-        val token = (value["readToken"] as? JsonPrimitive)
-            ?.takeIf(JsonPrimitive::isString)
-            ?.contentOrNull
-            ?.takeIf(::isBoundedReadToken)
-            ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
         val pairedAtPrimitive = value["pairedAt"] as? JsonPrimitive
         val pairedAt = pairedAtPrimitive?.takeUnless { it.isString }?.doubleOrNull
         if (pairedAt == null || !pairedAt.isFinite() || pairedAt < 0.0) {
@@ -289,12 +293,7 @@ internal class ConvexReadBootstrapClient(
                     ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
             }
             ?: return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
-        val boundDeviceCredential = if (requestedDeviceCredential == null) {
-            if (capabilities.isNotEmpty()) {
-                return BootstrapClientResult.Failure(ReadBootstrapStatus.INVALID_RESPONSE)
-            }
-            null
-        } else {
+        val boundDeviceCredential = run {
             val returnedDeviceId = (value["deviceId"] as? JsonPrimitive)
                 ?.takeIf(JsonPrimitive::isString)
                 ?.contentOrNull
@@ -313,7 +312,7 @@ internal class ConvexReadBootstrapClient(
             requestedDeviceCredential.copy(profile = profile, capabilities = capabilities.toSet())
         }
         return BootstrapClientResult.Success(
-            BootstrapCredential(token, boundDeviceCredential),
+            BootstrapCredential(deviceCredential = boundDeviceCredential),
         )
     }
 
@@ -345,6 +344,10 @@ internal class ConvexReadBootstrapClient(
             "ANDROID_READ_BOOTSTRAP_PROOF_INVALID" ->
                 ReadBootstrapStatus.PROOF_REJECTED
             "CONFIG_MISSING" -> ReadBootstrapStatus.SERVER_MISCONFIGURED
+            "ANDROID_BOOTSTRAP_CONTRACT_MISMATCH",
+            "ANDROID_BOOTSTRAP_CLIENT_UPGRADE_REQUIRED",
+            -> ReadBootstrapStatus.INVALID_BUNDLE
+            "DEVICE_ID_CONFLICT" -> ReadBootstrapStatus.DEVICE_ID_CONFLICT
             "VALIDATION_FAILED" -> ReadBootstrapStatus.INVALID_BUNDLE
             else -> ReadBootstrapStatus.INVALID_RESPONSE
         }
@@ -353,12 +356,8 @@ internal class ConvexReadBootstrapClient(
     private companion object {
         const val BOOTSTRAP_PATH = "dataFiles:claimAndroidReadBootstrap"
         const val CONVEX_RESPONSE_FORMAT = "convex_encoded_json"
-        const val TODO_WRITE_CAPABILITY = "todos:write"
         const val MAX_ERROR_DATA_BYTES = 4_096
         val JSON = Json { isLenient = false; allowSpecialFloatingPointValues = false }
-
-        fun isBoundedReadToken(value: String): Boolean =
-            value.length in 32..512 && value.all { it.code in 0x21..0x7e }
 
         fun isCanonicalGeneratedCredential(credential: ConvexDeviceCredential): Boolean =
             isCanonicalBase64Url(credential.deviceId, READ_BOOTSTRAP_DEVICE_ID_BYTES) &&
@@ -388,39 +387,38 @@ internal class ConvexReadBootstrapRepository(
     private val effective: MutableConvexConfigSource,
     private val client: ConvexReadBootstrapClient = ConvexReadBootstrapClient(),
     private val storageLock: Any = Any(),
+    private val publishEffectiveConfig: (() -> Unit) -> Unit = { publish -> publish() },
 ) {
     suspend fun connect(
         bundledPair: String,
-        requestTodoWrite: Boolean = false,
     ): ReadBootstrapStatus {
         if (bundledPair.isEmpty()) return ReadBootstrapStatus.UNAVAILABLE
         val claim = ReadBootstrapClaim.parse(bundledPair)
             ?: return ReadBootstrapStatus.INVALID_BUNDLE
-        return when (val result = client.claim(claim, requestTodoWrite)) {
+        return when (val result = client.claim(claim)) {
             is BootstrapClientResult.Failure -> result.status
             is BootstrapClientResult.Success -> persist(result.credential)
         }
     }
 
     private fun persist(credential: BootstrapCredential): ReadBootstrapStatus {
+        val deviceCredential = credential.deviceCredential
         val next = ConvexConfig(
             deploymentUrl = HOUSEHOLD_DEPLOYMENT_URL,
-            readToken = credential.readToken,
+            readToken = null,
+            deviceCredential = deviceCredential,
             remoteReadEnabled = true,
         )
         return synchronized(storageLock) {
             try {
-                val durable = stored.commitBootstrap(next, credential.deviceCredential)
+                val durable = stored.commitBootstrap(next, deviceCredential)
                 if (!durable.readConfig.hasSameReadCredential(next)) {
                     return@synchronized ReadBootstrapStatus.STORAGE_ERROR
                 }
-                if (
-                    credential.deviceCredential != null &&
-                    durable.deviceCredential != credential.deviceCredential
-                ) {
+                if (durable.deviceCredential != deviceCredential || durable.readConfig.hasBoundDevice.not()) {
                     return@synchronized ReadBootstrapStatus.STORAGE_ERROR
                 }
-                effective.update(durable.readConfig)
+                publishEffectiveConfig { effective.update(durable.readConfig) }
                 ReadBootstrapStatus.CONNECTED
             } catch (_: Exception) {
                 ReadBootstrapStatus.STORAGE_ERROR
@@ -432,6 +430,7 @@ internal class ConvexReadBootstrapRepository(
 private fun ConvexConfig.hasSameReadCredential(other: ConvexConfig): Boolean =
     deploymentUrl == other.deploymentUrl &&
         readTokenOrNull() == other.readTokenOrNull() &&
+        deviceCredential == other.deviceCredential &&
         remoteReadEnabled == other.remoteReadEnabled
 
 private const val READ_BOOTSTRAP_DEVICE_ID_BYTES = 16

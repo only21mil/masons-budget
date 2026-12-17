@@ -10,6 +10,7 @@ import com.sats21m.vogelvault.domain.TodoItem
 import com.sats21m.vogelvault.domain.Transaction
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 class VaultUiStateStatusTest {
     @Test
@@ -83,4 +84,23 @@ class VaultUiStateStatusTest {
             base.copy(data = base.data.copy(btcBillPays = base.data.btcBillPays.copy(status = Freshness.ERROR))).worstStatus,
         )
     }
+
+    @Test
+    fun `cache fallback swaps the whole committed model after one live failure`() {
+        val live = VaultUiState.of(FamilyMember.VICTOR, status = Freshness.LIVE).data.copy(
+            transactions = VaultUiState.of(FamilyMember.VICTOR, status = Freshness.ERROR).data.transactions,
+        )
+        val cached = VaultUiState.of(FamilyMember.VICTOR, status = Freshness.STALE).data
+        val result = live.withCacheFallback(cached)
+        assertEquals(cached, result)
+        assertNotEquals(live, result)
+    }
+
+    @Test
+    fun `cache fallback leaves live model unchanged when cache is unavailable`() {
+        val live = VaultUiState.of(FamilyMember.VICTOR, status = Freshness.ERROR).data
+        val unavailable = VaultUiState.of(FamilyMember.VICTOR, status = Freshness.EMPTY).data
+        assertEquals(live, live.withCacheFallback(unavailable))
+    }
+
 }

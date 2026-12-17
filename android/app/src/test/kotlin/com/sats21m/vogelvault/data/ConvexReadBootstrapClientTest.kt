@@ -31,9 +31,9 @@ class ConvexReadBootstrapClientTest {
         Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
     )
     private val bundle = "$pairId.$proof"
-    private val readToken = "r".repeat(43)
     private val deviceId = canonicalBase64Url(ByteArray(16) { (it + 1).toByte() })
     private val deviceToken = canonicalBase64Url(ByteArray(32) { (it + 17).toByte() })
+    private val device = ConvexDeviceCredential(deviceId, deviceToken)
 
     @Test
     fun `parser accepts only locked canonical wire format`() {
@@ -60,25 +60,27 @@ class ConvexReadBootstrapClientTest {
 
     @Test
     fun `claim sends exact fixed mutation args and returns a redacted credential result`() = runBlocking {
-        val poster = RecordingBootstrapPoster(success(readToken))
+        val poster = RecordingBootstrapPoster(successV2(device))
         val result = ConvexReadBootstrapClient(
             poster,
-            ReadBootstrapDeviceCredentialGenerator { error("read-only claim generated a device credential") },
+            ReadBootstrapDeviceCredentialGenerator { device },
         ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)))
 
         val success = assertIs<BootstrapClientResult.Success>(result)
-        assertEquals(readToken, success.credential.readToken)
-        assertFalse(success.toString().contains(readToken))
-        assertFalse(success.credential.toString().contains(readToken))
+        assertEquals(deviceId, success.credential.deviceCredential.deviceId)
+        assertEquals(FamilyMember.VICTOR, success.credential.deviceCredential.profile)
 
         val wire = Json.parseToJsonElement(requireNotNull(poster.body)).jsonObject
         assertEquals(setOf("path", "args", "format"), wire.keys)
         assertEquals("dataFiles:claimAndroidReadBootstrap", wire["path"]!!.jsonPrimitive.content)
         assertEquals("convex_encoded_json", wire["format"]!!.jsonPrimitive.content)
         val args = wire["args"]!!.jsonObject
-        assertEquals(setOf("pairId", "proof"), args.keys)
+        assertEquals(setOf("pairId", "proof", "deviceId", "deviceToken", "clientContract"), args.keys)
         assertEquals(pairId, args["pairId"]!!.jsonPrimitive.content)
         assertEquals(proof, args["proof"]!!.jsonPrimitive.content)
+        assertEquals(deviceId, args["deviceId"]!!.jsonPrimitive.content)
+        assertEquals(deviceToken, args["deviceToken"]!!.jsonPrimitive.content)
+        assertEquals("2", args["clientContract"]!!.jsonPrimitive.content)
         assertFalse("readToken" in args)
         assertFalse("syncToken" in args)
         assertFalse("token" in args)
@@ -87,16 +89,15 @@ class ConvexReadBootstrapClientTest {
 
     @Test
     fun `todo write claim generates canonical local credential and requires matching response`() = runBlocking {
-        val poster = EchoingWriteBootstrapPoster(readToken)
+        val poster = EchoingWriteBootstrapPoster()
         val result = ConvexReadBootstrapClient(poster).claim(
             requireNotNull(ReadBootstrapClaim.parse(bundle)),
-            requestTodoWrite = true,
         )
 
         val success = assertIs<BootstrapClientResult.Success>(result)
         val wire = Json.parseToJsonElement(requireNotNull(poster.body)).jsonObject
         val args = wire["args"]!!.jsonObject
-        assertEquals(setOf("pairId", "proof", "deviceId", "deviceToken"), args.keys)
+        assertEquals(setOf("pairId", "proof", "deviceId", "deviceToken", "clientContract"), args.keys)
         val deviceId = args["deviceId"]!!.jsonPrimitive.content
         val deviceToken = args["deviceToken"]!!.jsonPrimitive.content
         assertEquals(22, deviceId.length)
@@ -116,7 +117,7 @@ class ConvexReadBootstrapClientTest {
 
     @Test
     fun `todo write claim fails closed before transport for a malformed local credential`() = runBlocking {
-        val poster = RecordingBootstrapPoster(writeSuccess(readToken, deviceId))
+        val poster = RecordingBootstrapPoster(writeSuccess(deviceId))
         val result = ConvexReadBootstrapClient(
             poster,
             ReadBootstrapDeviceCredentialGenerator {
@@ -124,7 +125,6 @@ class ConvexReadBootstrapClientTest {
             },
         ).claim(
             requireNotNull(ReadBootstrapClaim.parse(bundle)),
-            requestTodoWrite = true,
         )
 
         assertEquals(
@@ -137,16 +137,16 @@ class ConvexReadBootstrapClientTest {
     @Test
     fun `strict success decoder rejects extras coercions and malformed credentials`() = runBlocking {
         val invalidBodies = listOf(
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":[],"extra":true}}""",
-            """{"status":"success","value":{"ok":"true","readToken":"$readToken","pairedAt":1,"capabilities":[]}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"short","pairedAt":1,"capabilities":[]}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":"1","capabilities":[]}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":-1,"capabilities":[]}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":["todos:write"]}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":[],"deviceId":"unexpected"}}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":{}},"extra":true}""",
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":[]},"extra":true}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":[],"profile":"victor","extra":true}}""",
+            """{"status":"success","value":{"ok":"true","pairedAt":1,"deviceId":"$deviceId","capabilities":[],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":"1","deviceId":"$deviceId","capabilities":[],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":-1,"deviceId":"$deviceId","capabilities":[],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":["todos:write"],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"unexpected","capabilities":[],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":{},"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":[],"profile":"unknown"}}""",
+            """{"status":"success","value":{"ok":true,"readToken":"legacy","pairedAt":1,"deviceId":"$deviceId","capabilities":[],"profile":"victor"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":[]},"extra":true}""",
         )
 
         invalidBodies.forEach { body ->
@@ -162,9 +162,9 @@ class ConvexReadBootstrapClientTest {
             deviceToken = deviceToken,
         )
         val validValue =
-            """{"ok":true,"readToken":"$readToken","pairedAt":1,"deviceId":"${requested.deviceId}","capabilities":["todos:write"],"profile":"mason"}"""
+            """{"ok":true,"pairedAt":1,"deviceId":"${requested.deviceId}","capabilities":["todos:write"],"profile":"mason"}"""
         val invalidValues = listOf(
-            """{"ok":true,"readToken":"$readToken","pairedAt":1,"capabilities":["todos:write"]}""",
+            """{"ok":true,"pairedAt":1,"capabilities":["todos:write"],"profile":"mason"}""",
             validValue.replace(requested.deviceId, "different-device"),
             validValue.replace("[\"todos:write\"]", "[\"todos:write\",\"todos:write\"]"),
             validValue.replace("todos:write", "admin:write"),
@@ -179,7 +179,6 @@ class ConvexReadBootstrapClientTest {
                 ReadBootstrapDeviceCredentialGenerator { requested },
             ).claim(
                 requireNotNull(ReadBootstrapClaim.parse(bundle)),
-                requestTodoWrite = true,
             )
             assertEquals(
                 ReadBootstrapStatus.INVALID_RESPONSE,
@@ -195,11 +194,11 @@ class ConvexReadBootstrapClientTest {
         for (mask in 0 until (1 shl all.size)) {
             val grants = all.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
             val encoded = grants.joinToString(",") { "\"$it\"" }
-            val value = """{"ok":true,"readToken":"$readToken","pairedAt":1,"deviceId":"$deviceId","capabilities":[$encoded],"profile":"mason"}"""
+            val value = """{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":[$encoded],"profile":"mason"}"""
             val result = ConvexReadBootstrapClient(
                 RecordingBootstrapPoster("""{"status":"success","value":$value}"""),
                 ReadBootstrapDeviceCredentialGenerator { requested },
-            ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)), requestTodoWrite = true)
+            ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)))
             assertEquals(grants.toSet(), assertIs<BootstrapClientResult.Success>(result).credential.deviceCredential?.capabilities)
         }
     }
@@ -247,25 +246,31 @@ class ConvexReadBootstrapClientTest {
         val context: Application = RuntimeEnvironment.getApplication()
         val preferences = context.getSharedPreferences("bootstrap-${UUID.randomUUID()}", Context.MODE_PRIVATE)
         val stored = SecureConvexConfigSource(preferences, TestCipher)
-        val device = ConvexDeviceCredential(
+        val existingDevice = ConvexDeviceCredential(
             "existing-device",
             "d".repeat(43),
             FamilyMember.MASON,
         )
-        stored.updateDeviceCredential(device)
+        stored.updateDeviceCredential(existingDevice)
+        val claimedDevice = ConvexDeviceCredential(deviceId, deviceToken)
         val effective = MutableConvexConfigSource(ConvexConfig())
         val repository = ConvexReadBootstrapRepository(
             stored,
             effective,
-            ConvexReadBootstrapClient(RecordingBootstrapPoster(success(readToken))),
+            ConvexReadBootstrapClient(
+                RecordingBootstrapPoster(successV2(claimedDevice)),
+                ReadBootstrapDeviceCredentialGenerator { claimedDevice },
+            ),
         )
 
         assertEquals(ReadBootstrapStatus.CONNECTED, repository.connect(bundle))
         assertEquals(ReadReadiness.READY, stored.current().readiness)
         assertEquals(ReadReadiness.READY, effective.current().readiness)
-        assertEquals(readToken, effective.current().readTokenOrNull())
-        assertEquals(device, SecureConvexDeviceCredentialSource(stored).currentDeviceCredential())
-        preferences.all.values.forEach { value -> assertNotEquals(readToken, value) }
+        assertNull(effective.current().readTokenOrNull())
+        val persisted = requireNotNull(SecureConvexDeviceCredentialSource(stored).currentDeviceCredential())
+        assertEquals(claimedDevice.deviceId, persisted.deviceId)
+        assertEquals(claimedDevice.deviceToken, persisted.deviceToken)
+        assertEquals(FamilyMember.VICTOR, persisted.profile)
     }
 
     @Test
@@ -280,18 +285,18 @@ class ConvexReadBootstrapClientTest {
             store,
             effective,
             ConvexReadBootstrapClient(
-                RecordingBootstrapPoster(writeSuccess(readToken, device.deviceId)),
+                RecordingBootstrapPoster(writeSuccess(device.deviceId)),
                 ReadBootstrapDeviceCredentialGenerator { device },
             ),
         )
 
         assertEquals(
             ReadBootstrapStatus.CONNECTED,
-            repository.connect(bundle, requestTodoWrite = true),
+            repository.connect(bundle),
         )
         assertEquals(device.copy(profile = FamilyMember.MASON), store.deviceCredential)
-        assertEquals(readToken, store.readConfig?.readTokenOrNull())
-        assertEquals(readToken, effective.current().readTokenOrNull())
+        assertNull(store.readConfig?.readTokenOrNull())
+        assertNull(effective.current().readTokenOrNull())
     }
 
     @Test
@@ -300,11 +305,15 @@ class ConvexReadBootstrapClientTest {
         val delegate = context.getSharedPreferences("bootstrap-fail-${UUID.randomUUID()}", Context.MODE_PRIVATE)
         val stored = SecureConvexConfigSource(CommitFailingPreferences(delegate), TestCipher)
         val effective = MutableConvexConfigSource(ConvexConfig())
-        val poster = RecordingBootstrapPoster(success(readToken))
+        val claimedDevice = ConvexDeviceCredential(deviceId, deviceToken)
+        val poster = RecordingBootstrapPoster(successV2(claimedDevice))
         val repository = ConvexReadBootstrapRepository(
             stored,
             effective,
-            ConvexReadBootstrapClient(poster),
+            ConvexReadBootstrapClient(
+                poster,
+                ReadBootstrapDeviceCredentialGenerator { claimedDevice },
+            ),
         )
 
         assertEquals(ReadBootstrapStatus.UNAVAILABLE, repository.connect(""))
@@ -321,11 +330,11 @@ class ConvexReadBootstrapClientTest {
             },
         ).claim(requireNotNull(ReadBootstrapClaim.parse(bundle)))
 
-    private fun success(token: String): String =
-        """{"status":"success","value":{"ok":true,"readToken":"$token","pairedAt":1800000000000,"capabilities":[]}}"""
+    private fun successV2(device: ConvexDeviceCredential): String =
+        """{"status":"success","value":{"ok":true,"pairedAt":1800000000000,"deviceId":"${device.deviceId}","capabilities":[],"profile":"victor"}}"""
 
-    private fun writeSuccess(token: String, deviceId: String): String =
-        """{"status":"success","value":{"ok":true,"readToken":"$token","pairedAt":1800000000000,"deviceId":"$deviceId","capabilities":["todos:write"],"profile":"mason"}}"""
+    private fun writeSuccess(deviceId: String): String =
+        """{"status":"success","value":{"ok":true,"pairedAt":1800000000000,"deviceId":"$deviceId","capabilities":["todos:write"],"profile":"mason"}}"""
 }
 
 private data class HttpTextResponseFixture(
@@ -346,7 +355,7 @@ private class RecordingBootstrapPoster(private val responseBody: String) : ReadB
     override fun toString(): String = "RecordingBootstrapPoster(bytes=${body?.length ?: 0})"
 }
 
-private class EchoingWriteBootstrapPoster(private val readToken: String) : ReadBootstrapPoster {
+private class EchoingWriteBootstrapPoster : ReadBootstrapPoster {
     var body: String? = null
         private set
 
@@ -356,7 +365,7 @@ private class EchoingWriteBootstrapPoster(private val readToken: String) : ReadB
         val deviceId = args["deviceId"]!!.jsonPrimitive.content
         return ReadBootstrapHttpResponse(
             200,
-            """{"status":"success","value":{"ok":true,"readToken":"$readToken","pairedAt":1,"deviceId":"$deviceId","capabilities":["todos:write"],"profile":"mason"}}""",
+            """{"status":"success","value":{"ok":true,"pairedAt":1,"deviceId":"$deviceId","capabilities":["todos:write"],"profile":"mason"}}""",
         )
     }
 

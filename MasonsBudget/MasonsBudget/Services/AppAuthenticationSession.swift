@@ -96,8 +96,10 @@ final class AppAuthenticationSession: ObservableObject {
     func select(_ member: FamilyMember, completion: @escaping () -> Void) {
         reconcileProfile()
         guard state.phase == .active, !isAuthenticating, state.isUnlocked,
-              let source = FamilyMember(rawValue: state.profileRaw),
-              source != member, source.allowedSwitchTargets.contains(member)
+              let source = FamilyMember(rawValue: state.profileRaw)
+        else { return }
+        guard source != member,
+              AppAuthenticationState.allowsTarget(member, from: source, boundProfile: AppWritebackConfig.boundProfile)
         else { return }
         if state.reuseUnlock(to: member, at: ProcessInfo.processInfo.systemUptime) {
             defaults.set(member.rawValue, forKey: "selected_family_member")

@@ -282,8 +282,7 @@ enum MoneyOutTodayContract {
         var total: Int64 = 0
 
         for transaction in transactions where viewer.isSpendingScope(of: transaction.owner) && transaction.day == day {
-            guard transaction.category.caseInsensitiveCompare("Income") != .orderedSame,
-                  transaction.category.caseInsensitiveCompare(BTCBillPayBudgetEffect.creditCardPaymentCategory) != .orderedSame
+            guard !BudgetSpendContract.isExcluded(transaction.category)
             else { continue }
             total = try adding(transaction.amountCents, to: total)
         }

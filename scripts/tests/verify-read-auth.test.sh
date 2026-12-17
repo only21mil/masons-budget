@@ -65,7 +65,8 @@ done
 token="$(node -e '
   const fs = require("node:fs");
   const request = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  if (request.path !== "dataFiles:list") process.exit(91);
+  if (!["dataFiles:list", "tables:getOwnerRevisions", "marketQuotes:getSnapshot"].includes(request.path)) process.exit(91);
+  if (request.path === "tables:getOwnerRevisions" && request.args?.viewer !== "victor") process.exit(90);
   process.stdout.write(request.args?.token ?? "");
 ' "$request")"
 
@@ -87,6 +88,21 @@ auth_rejection() {
   printf '%s' '200'
 }
 
+structured_auth_rejection() {
+  printf '%s' '{"status":"error","errorData":{"code":"READ_TOKEN_INVALID","message":"invalid read token"},"errorMessage":"SERVER-AUTHORED-ERROR-DETAIL"}' >"$output"
+  printf '%s' '200'
+}
+
+structured_non_auth_rejection() {
+  local mode="$1"
+  if [ "$mode" = "string" ]; then
+    printf '%s' '{"status":"error","errorData":"{\"code\":\"VALIDATION_FAILED\",\"message\":\"Unauthorized: invalid read token\"}","errorMessage":"Server Error"}' >"$output"
+  else
+    printf '%s' '{"status":"error","errorData":{"code":"VALIDATION_FAILED","message":"Unauthorized: invalid read token"},"errorMessage":"Server Error"}' >"$output"
+  fi
+  printf '%s' '200'
+}
+
 other_rejection() {
   printf '%s' '{"status":"error","errorData":"SERVER-AUTHORED-OUTAGE-DETAIL","errorMessage":"Server Error"}' >"$output"
   printf '%s' '200'
@@ -98,6 +114,19 @@ case "${VERIFY_READ_AUTH_TEST_SCENARIO:?}" in
     ;;
   wrong_known_good)
     auth_rejection "Unauthorized: invalid read token"
+    ;;
+  structured_auth)
+    structured_auth_rejection
+    ;;
+  structured_unconfigured)
+    printf '%s' '{"status":"error","errorData":{"code":"CONFIG_MISSING","message":"read auth is not configured (fail-closed)."}}' >"$output"
+    printf '%s' '200'
+    ;;
+  structured_non_auth_object)
+    structured_non_auth_rejection object
+    ;;
+  structured_non_auth_string)
+    structured_non_auth_rejection string
     ;;
   unconfigured)
     auth_rejection "Unauthorized: CONVEX_READ_TOKEN is not configured"
@@ -224,10 +253,31 @@ printf 'ok - default MBP URL without --url\n'
 run_case "verified enforcement" enforced present 0 ENFORCED --verbose
 run_case "missing known-good credential" enforced absent 2 CLOSED-UNCONFIRMED
 run_case "wrong supplied known-good credential" wrong_known_good present 1 WRONG-KNOWN-GOOD
+run_case "structured read token rejection" structured_auth present 1 WRONG-KNOWN-GOOD
 run_case "deployment token unconfigured" unconfigured present 1 TOKEN-UNCONFIGURED
+run_case "structured deployment token unconfigured" structured_unconfigured present 1 TOKEN-UNCONFIGURED
+run_case "structured validation error object is not auth" structured_non_auth_object present 1 OUTAGE
+run_case "structured validation error JSON string is not auth" structured_non_auth_string present 1 OUTAGE
 run_case "server outage" outage present 1 OUTAGE
 run_case "transport outage" transport_outage present 1 OUTAGE
 run_case "anonymous reads open" open present 1 OPEN
 run_case "wrong credential accepted" wrong_credential_accepted present 1 OPEN
+
+for probe in tables marketQuotes; do
+  probe_output="$(
+    CONVEX_READ_TOKEN='known-good-test-token-DO-NOT-PRINT' \
+    VERIFY_READ_AUTH_CURL="$stub" \
+    VERIFY_READ_AUTH_TEST_SCENARIO=enforced \
+    PATH="$test_dir/bin:$PATH" \
+    "$subject" --probe "$probe" --expect enforced 2>&1
+  )"
+  assert_contains "$probe_output" "probe: ${probe}:"
+done
+set +e
+invalid_probe_output="$(env -u CONVEX_READ_TOKEN VERIFY_READ_AUTH_CURL="$stub" VERIFY_READ_AUTH_TEST_SCENARIO=enforced PATH="$test_dir/bin:$PATH" "$subject" --probe invalid 2>&1)"
+invalid_probe_rc=$?
+set -e
+[ "$invalid_probe_rc" -eq 2 ] || fail "invalid --probe returned $invalid_probe_rc, expected 2"
+assert_contains "$invalid_probe_output" "--probe must be dataFiles, tables, or marketQuotes"
 
 printf '%s\n' "verify-read-auth tests passed"

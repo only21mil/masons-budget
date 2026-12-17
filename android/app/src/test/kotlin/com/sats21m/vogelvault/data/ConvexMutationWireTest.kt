@@ -11,6 +11,35 @@ import org.junit.Test
 
 class ConvexMutationWireTest {
     @Test
+    fun `bitcoin buy uses accountKey and bill pay never sends legacy bitcoinAccountKey`() {
+        val buy = BtcBuyInput(
+            id = "buy-account",
+            date = "2026-08-25",
+            source = "River",
+            sats = 100_000L,
+            priceUsdCents = 6_000_000L,
+            usdCents = 6_000L,
+            accountKey = "cold-storage",
+        ).toJson()
+        assertEquals("cold-storage", buy["accountKey"]?.jsonPrimitive?.content)
+        assertEquals(null, buy["bitcoinAccountKey"])
+
+        val billPay = BtcBillPayInput(
+            id = "bill-account",
+            owner = FamilyMember.VICTOR,
+            date = "2026-08-25",
+            merchant = "Utility",
+            category = "Utilities",
+            budgetEffect = com.sats21m.vogelvault.domain.BillPayBudgetEffect.BUDGET_CATEGORY,
+            amountUsdCents = 100L,
+            btcSpentSats = 1_000L,
+            btcPriceCents = 6_000_000L,
+            feeUsdCents = 1L,
+        ).toJson()
+        assertEquals(null, billPay["accountKey"])
+        assertEquals(null, billPay["bitcoinAccountKey"])
+    }
+    @Test
     fun `Bitcoin buy fee is exact explicit and nonnegative on the wire`() {
         val input = BtcBuyInput(
             id = "buy-fee",
@@ -135,6 +164,15 @@ class ConvexMutationWireTest {
         }
 
         transaction(category = "Income", kind = TransactionKind.CREDIT, amountCents = 1L)
+    }
+
+    @Test
+    fun `legacy income spelling stays a spend while trimmed exact Income is a credit`() {
+        val legacy = transaction(category = "income", kind = TransactionKind.SPEND, amountCents = 100L)
+        assertEquals("spend", legacy.toJson()["kind"]?.jsonPrimitive?.content)
+
+        val exact = transaction(category = "Income", kind = TransactionKind.CREDIT, amountCents = 100L)
+        assertEquals("credit", exact.toJson()["kind"]?.jsonPrimitive?.content)
     }
 
     private fun transaction(

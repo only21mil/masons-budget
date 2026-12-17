@@ -197,6 +197,7 @@ private fun TransactionEditorDialog(
     onChanged: () -> Unit,
     viewer: FamilyMember = transaction.owner,
 ) {
+    val isOffTailnet = LocalOffTailnetWrites.current
     val application = LocalContext.current.applicationContext as? VaultApplication
     val access = application?.deviceCapabilities ?: DeviceCapabilities()
     val writeReason = access.unavailableReason(viewer, DeviceCapability.TRANSACTIONS)
@@ -206,7 +207,7 @@ private fun TransactionEditorDialog(
     val unavailableReason = writeReason
         ?: if (transaction.updatedAtMs <= 0L) "Refresh this transaction before editing it." else null
         ?: if (viewer.ledgerOwner != transaction.owner.ledgerOwner) "Switch to this record's profile to make changes." else null
-    val canWrite = unavailableReason == null && viewer.ledgerOwner == transaction.owner.ledgerOwner
+    val canWrite = !isOffTailnet && unavailableReason == null && viewer.ledgerOwner == transaction.owner.ledgerOwner
     val stateKeys = arrayOf(transaction.owner.key, transaction.id)
     var merchant by rememberSaveable(*stateKeys) { mutableStateOf(transaction.merchant) }
     var category by rememberSaveable(*stateKeys) { mutableStateOf(transaction.category) }
@@ -258,6 +259,7 @@ private fun TransactionEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(VaultSpace.md),
             ) {
                 item {
+                    OffTailnetWriteNote(isOffTailnet)
                     unavailableReason?.let { Text(it) }
                     Text(
                         stringResource(R.string.transaction_detail_title),
@@ -405,6 +407,7 @@ private fun TransactionEditorDialog(
                         confirmDelete = false
                         runAction { actions.delete(transaction) }
                     },
+                    enabled = !working && canWrite,
                 ) {
                     Text(
                         stringResource(R.string.transaction_delete_confirm_action),
@@ -508,7 +511,7 @@ private fun editedPaymentSourceCard(
     }
 
 private fun originalKind(transaction: Transaction): TransactionKind =
-    if (transaction.category == "Income" || transaction.amount < 0L) {
+    if (transaction.category.trim() == "Income" || transaction.amount < 0L) {
         TransactionKind.CREDIT
     } else {
         TransactionKind.SPEND

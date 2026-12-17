@@ -402,6 +402,25 @@ test("payment-source builder rejects wrong routes and field combinations", () =>
   )
 })
 
+test("transaction bitcoinAccountKey rejects surrounding whitespace", () => {
+  assert.throws(
+    () => buildTransactionWriteRequest("victor", {
+      id: "padded-bitcoin-account",
+      date: "2026-08-20",
+      merchant: "Bitcoin merchant",
+      amountCents: 2_500n,
+      kind: "spend",
+      category: "Shopping",
+      owner: "victor",
+      sourceFile: "transactions",
+      paymentSource: "zeus_on_chain",
+      amountSats: 10n,
+      bitcoinAccountKey: " river ",
+    }),
+    (error: unknown) => error instanceof WriteContractError && error.code === "invalid-input",
+  )
+})
+
 test("every Bitcoin-native source supports debit spend and credit Income", () => {
   const base = {
     id: "bitcoin-source-contract",

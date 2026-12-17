@@ -16,6 +16,47 @@ enum LocalSaveFailure: Equatable {
     }
 }
 
+/// Contract 7.2 off-tailnet write lockout, derived from the persisted read
+/// diagnostic (`ConvexSyncService.lastSyncErrorKey`). While the last read
+/// failed off the tailnet, every write control is disabled and shows
+/// `writeLockNote`; nothing is queued. A successful read clears the
+/// diagnostic, so writes re-enable on the next refresh with no relaunch.
+enum ReadConnectionStatus {
+    static let offTailnetDiagnostic = "OFF_TAILNET"
+    static let writeLockNote = "Saving needs a Tailscale connection."
+
+    static func isOffTailnet(lastReadError: String) -> Bool {
+        lastReadError.localizedCaseInsensitiveContains(offTailnetDiagnostic)
+    }
+
+    /// Whether a write control may be enabled. `otherwiseEnabled` carries the
+    /// control's own gating (validation, an in-flight save).
+    static func allowsWrite(lastReadError: String, otherwiseEnabled: Bool = true) -> Bool {
+        otherwiseEnabled && !isOffTailnet(lastReadError: lastReadError)
+    }
+
+    /// The inline note shown beside a disabled write control, or nil.
+    static func writeLockMessage(lastReadError: String) -> String? {
+        isOffTailnet(lastReadError: lastReadError) ? writeLockNote : nil
+    }
+}
+
+/// The Contract 7.2 inline note for write surfaces. Renders nothing while the
+/// device can reach the server.
+struct TailnetWriteLockNote: View {
+    @Environment(\.theme) private var theme
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
+
+    var body: some View {
+        if let note = ReadConnectionStatus.writeLockMessage(lastReadError: lastReadError) {
+            Text(note)
+                .ledgerType(.rowMeta)
+                .foregroundStyle(theme.warn)
+                .accessibilityIdentifier("write.tailnetLock")
+        }
+    }
+}
+
 /// The narrow context surface needed to make local persistence a testable
 /// production gate. `ModelContext` is the production implementation; tests use a
 /// throwing context to prove a failed save cannot start remote writeback.
@@ -125,6 +166,7 @@ final class SyncStatusStore: ObservableObject {
         let result: ConvexWriteResult?
         let localFailure: LocalSaveFailure?
         let retryAction: (@MainActor @Sendable () -> Void)?
+        let onDismiss: (@MainActor @Sendable () -> Void)?
     }
 
     private var activeOperationIDs: Set<UUID> = []
@@ -158,6 +200,7 @@ final class SyncStatusStore: ObservableObject {
         id: UUID,
         result: ConvexWriteResult,
         retry: (@MainActor @Sendable () -> Void)? = nil,
+        onDismiss: (@MainActor @Sendable () -> Void)? = nil,
     ) {
         activeOperationIDs.remove(id)
         pendingCount = activeOperationIDs.count
@@ -173,6 +216,7 @@ final class SyncStatusStore: ObservableObject {
                 result: result,
                 localFailure: nil,
                 retry: result.isRetryable ? retry : nil,
+                onDismiss: result.isRetryable ? onDismiss : nil,
             )
         }
     }
@@ -187,6 +231,7 @@ final class SyncStatusStore: ObservableObject {
             result: nil,
             localFailure: failure,
             retry: nil,
+            onDismiss: nil,
         )
     }
 
@@ -201,7 +246,7 @@ final class SyncStatusStore: ObservableObject {
 
     func dismissFailure() {
         guard let id = displayedFailureID else { return }
-        removeFailure(id: id)
+        removeFailure(id: id, invokeDismiss: true)
         refreshPresentation()
     }
 
@@ -209,7 +254,7 @@ final class SyncStatusStore: ObservableObject {
     /// that happens to share its user-facing operation label.
     func dismissFailure(id: UUID) {
         guard retainedFailures[id] != nil else { return }
-        removeFailure(id: id)
+        removeFailure(id: id, invokeDismiss: true)
         refreshPresentation()
     }
 
@@ -218,6 +263,7 @@ final class SyncStatusStore: ObservableObject {
     }
 
     func resetForTesting() {
+        retainedFailures.values.forEach { $0.onDismiss?() }
         activeOperationIDs.removeAll()
         retainedFailures.removeAll()
         failureOrder.removeAll()
@@ -238,6 +284,7 @@ final class SyncStatusStore: ObservableObject {
         result: ConvexWriteResult?,
         localFailure: LocalSaveFailure?,
         retry: (@MainActor @Sendable () -> Void)?,
+        onDismiss: (@MainActor @Sendable () -> Void)?,
     ) {
         if retainedFailures[id] == nil {
             failureOrder.append(id)
@@ -248,6 +295,7 @@ final class SyncStatusStore: ObservableObject {
             result: result,
             localFailure: localFailure,
             retryAction: retry,
+            onDismiss: onDismiss,
         )
         if displayedFailureID == nil {
             displayedFailureID = id
@@ -255,12 +303,13 @@ final class SyncStatusStore: ObservableObject {
         refreshPresentation()
     }
 
-    private func removeFailure(id: UUID) {
-        retainedFailures.removeValue(forKey: id)
+    private func removeFailure(id: UUID, invokeDismiss: Bool = false) {
+        let failure = retainedFailures.removeValue(forKey: id)
         failureOrder.removeAll { $0 == id }
         if displayedFailureID == id {
             displayedFailureID = nil
         }
+        if invokeDismiss { failure?.onDismiss?() }
     }
 
     private func refreshPresentation(fallbackOperation: String? = nil) {

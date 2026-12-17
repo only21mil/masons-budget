@@ -11,6 +11,7 @@ struct TaskDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
+    @AppStorage(ConvexSyncService.lastSyncErrorKey) private var lastReadError = ""
 
     let todo: TodoItem
 
@@ -112,6 +113,7 @@ struct TaskDetailView: View {
                     }
                 }
 
+                TailnetWriteLockNote()
                 saveButton
                 deleteButton
             }
@@ -151,8 +153,15 @@ struct TaskDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .opacity(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
+        .disabled(!canSave)
+        .opacity(canSave ? 1 : 0.5)
+    }
+
+    private var canSave: Bool {
+        ReadConnectionStatus.allowsWrite(
+            lastReadError: lastReadError,
+            otherwiseEnabled: !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        )
     }
 
     private var deleteButton: some View {
@@ -166,6 +175,7 @@ struct TaskDetailView: View {
                 .padding(.vertical, 11)
         }
         .buttonStyle(.plain)
+        .disabled(!ReadConnectionStatus.allowsWrite(lastReadError: lastReadError))
     }
 
     private func save() {
@@ -174,7 +184,7 @@ struct TaskDetailView: View {
             return
         }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         let previous = DeletedTodoSnapshot(todo: todo)
         todo.title = trimmed
         todo.dueDate = hasDueDate ? dueDate : nil
@@ -199,6 +209,7 @@ struct TaskDetailView: View {
             dismiss()
             return
         }
+        guard ReadConnectionStatus.allowsWrite(lastReadError: lastReadError) else { return }
         if TaskUndoStore.shared.delete(todo, in: modelContext) {
             dismiss()
         }

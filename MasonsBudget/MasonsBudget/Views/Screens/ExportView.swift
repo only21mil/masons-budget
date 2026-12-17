@@ -10,6 +10,7 @@ struct ExportView: View {
     @AppStorage("selected_family_member") private var selectedMemberRaw = FamilyMember.victor.rawValue
 
     @Query(sort: \Transaction.date, order: .reverse) private var allTransactions: [Transaction]
+    @Query(sort: \BTCBillPay.date, order: .reverse) private var allBillPays: [BTCBillPay]
     @Query(sort: \BudgetCategory.sortOrder) private var categories: [BudgetCategory]
     @Query private var budgetSnapshots: [MonthlyBudgetSnapshot]
     @Query(sort: \NetWorthSnapshot.date, order: .reverse) private var netWorthSnapshots: [NetWorthSnapshot]
@@ -28,6 +29,20 @@ struct ExportView: View {
 
     static func transactionsVisible(to member: FamilyMember, in transactions: [Transaction]) -> [Transaction] {
         transactions.filter { member.canSee(dataOwnedBy: $0.ownerMember) }
+    }
+
+    /// Budget Summary rows use the spending scope shared with bill pays and
+    /// Home, so a child's purchases never roll into an adult export.
+    static func budgetSummaryTransactions(
+        _ transactions: [Transaction],
+        viewer: FamilyMember,
+        now: Date,
+        calendar: Calendar = .current,
+    ) -> [Transaction] {
+        transactions.filter {
+            viewer.isSpendingScope(of: $0.ownerMember) &&
+                calendar.isDate($0.date, equalTo: now, toGranularity: .month)
+        }
     }
 
     /// The CSV Card column renders the display label; label(forWire:)
@@ -139,11 +154,22 @@ struct ExportView: View {
         let monthKey = df.string(from: Date())
         let cal = Calendar.current
 
-        let monthTxns = myTransactions.filter { cal.isDate($0.date, equalTo: Date(), toGranularity: .month) }
+        let monthTxns = Self.budgetSummaryTransactions(myTransactions, viewer: activeMember, now: Date(), calendar: cal)
+        let monthBillPays = allBillPays.filter {
+            activeMember.isSpendingScope(of: $0.ownerMember) &&
+                cal.isDate($0.date, equalTo: Date(), toGranularity: .month) &&
+                (try? $0.validatedBudgetEffect()) == .budgetCategory
+        }
 
         var csv = "Category,Budget,Actual,Remaining,Percent Used\n"
         for cat in categories.filter({ activeMember.sharesNetWorth(with: $0.ownerMember) && !$0.isIncome }) {
-            let spent = monthTxns.filter { $0.category == cat.name && $0.isSpend }.reduce(Decimal(0)) { $0 + $1.spendAmount }
+            let categoryID = BudgetSpendContract.categoryIdentity(cat.displayName)
+            let spent = monthTxns.filter {
+                BudgetSpendContract.categoryIdentity($0.category) == categoryID &&
+                    $0.isSpend && !BudgetSpendContract.isExcluded($0.category)
+            }.reduce(Decimal(0)) { $0 + $1.amount } + monthBillPays.filter {
+                BudgetSpendContract.categoryIdentity($0.category) == categoryID
+            }.reduce(Decimal(0)) { $0 + $1.amountUSD + $1.effectiveFeeUSD }
             let remaining = cat.monthlyBudget - spent
             let pct = cat.monthlyBudget > 0 ? Int(NSDecimalNumber(decimal: (spent / cat.monthlyBudget) * 100).doubleValue) : 0
             let row = [

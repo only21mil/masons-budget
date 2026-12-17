@@ -3,6 +3,7 @@ package com.sats21m.vogelvault.data
 import com.sats21m.vogelvault.domain.Budget
 import com.sats21m.vogelvault.domain.BudgetCategory
 import com.sats21m.vogelvault.domain.BudgetIncome
+import com.sats21m.vogelvault.domain.BtcBuy
 import com.sats21m.vogelvault.domain.BtcAccount
 import com.sats21m.vogelvault.domain.BtcBalance
 import com.sats21m.vogelvault.domain.BtcBillPay
@@ -13,7 +14,7 @@ import com.sats21m.vogelvault.domain.ReadModel
 import com.sats21m.vogelvault.domain.Slice
 import java.util.logging.Logger
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /**
  * A non-secret diagnosis for a rejected row projection.
@@ -29,9 +30,13 @@ enum class RowReadFailure(
     DISABLED("disabled"),
     NOT_CONFIGURED("not_configured"),
     TRANSPORT("transport"),
+    OFF_TAILNET("off_tailnet"),
     HTTP("http"),
     DEPLOYMENT_MISCONFIGURED("deployment_misconfigured"),
+    READ_TOKEN_INVALID("read_token_invalid"),
     SERVER_REJECTED("server_rejected"),
+    VIEWER_NOT_ALLOWED("viewer_not_allowed"),
+    PROFILE_BINDING_REQUIRED("profile_binding_required"),
     MALFORMED_PAYLOAD("malformed_payload"),
     ;
 
@@ -84,6 +89,12 @@ data class RowReadDiagnostic(
     }
 }
 
+/** A loaded model plus the owner revisions its paged reads were fenced against. */
+internal data class RevisionedReadModel(
+    val model: ReadModel,
+    val ownerRevisions: OwnerRevisions?,
+)
+
 /** Every failed projection retained by this model's slices. */
 val ReadModel.rowReadDiagnostics: Set<RowReadDiagnostic>
     get() =
@@ -114,7 +125,17 @@ class RowReadModelLoader(
     private val repository: RowQueryRepository,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun load(viewer: FamilyMember): ReadModel = coroutineScope {
+    suspend fun load(viewer: FamilyMember): ReadModel = loadWithOwnerRevisions(viewer).model
+
+    /**
+     * Loads every projection under one per-load [OwnerRevisionScope].
+     *
+     * The scope lives in this call's coroutine context, so concurrent loads on
+     * the same repository never share or clear each other's revision probe.
+     */
+    internal suspend fun loadWithOwnerRevisions(viewer: FamilyMember): RevisionedReadModel {
+        val revisionScope = OwnerRevisionScope(viewer)
+        val model = withContext(revisionScope) {
         val transactions = async { repository.listTransactions(viewer) }
         val todos = async { repository.listTodos(viewer) }
         // VISIBLE is intentional for the oversight surfaces. Net-worth totals
@@ -167,7 +188,7 @@ class RowReadModelLoader(
             completeEmptyIsLive = true,
         )
         val budgetSlice = budget.await().toBudgetSlice(stamp)
-        val latestBuy = buySlice.value.maxByOrNull { it.date }
+        val latestBuy = latestBuy(buySlice.value)
 
         ReadModel(
             transactions = transactionSlice,
@@ -190,9 +211,14 @@ class RowReadModelLoader(
             btcBillPays = billPaySlice,
             btcTransfers = btcTransfers.await().toMappedSlice(emptyList(),
                 RowReadProjection.BITCOIN_TRANSFERS.sourceName, stamp, { it }, completeEmptyIsLive = true),
-        )
+            )
+        }
+        return RevisionedReadModel(model, revisionScope.snapshot)
     }
 }
+
+/** Selects the first buy in the repository's canonical newest-first order. */
+internal fun latestBuy(buys: List<BtcBuy>): BtcBuy? = buys.minWithOrNull(buyComparator())
 
 private fun IncomeRow.toDomain(): IncomeEntry = IncomeEntry(
     id = id,
@@ -265,7 +291,7 @@ private val legacyBudgetMonthPattern = Regex("""^([A-Za-z]+) (\d{4})$""")
  * Normalize the English legacy label without consulting the device locale,
  * timezone, or a lenient date parser.
  */
-private fun canonicalBudgetMonth(raw: String): String? {
+internal fun canonicalBudgetMonth(raw: String): String? {
     val canonical = canonicalBudgetMonthPattern.matchEntire(raw)
     if (canonical != null) {
         return raw.takeUnless { canonical.groupValues[1] == "0000" }
@@ -278,7 +304,7 @@ private fun canonicalBudgetMonth(raw: String): String? {
     return "$year-$month"
 }
 
-private fun BudgetDocumentRow.toDomain(): Budget? {
+internal fun BudgetDocumentRow.toDomain(): Budget? {
     val canonicalMonth = canonicalBudgetMonth(month) ?: return null
     return Budget(
         month = canonicalMonth,
@@ -409,13 +435,23 @@ internal fun ConvexResult<*>.toRowReadFailure(): RowReadFailure =
         ConvexResult.Disabled -> RowReadFailure.DISABLED
         ConvexResult.NotConfigured -> RowReadFailure.NOT_CONFIGURED
         is ConvexResult.Failed -> when (failure) {
+            ConvexFailure.OffTailnet -> RowReadFailure.OFF_TAILNET
             ConvexFailure.Transport -> RowReadFailure.TRANSPORT
             is ConvexFailure.Http -> RowReadFailure.HTTP
             ConvexFailure.DeploymentMisconfigured -> RowReadFailure.DEPLOYMENT_MISCONFIGURED
+            ConvexFailure.ReadTokenInvalid -> RowReadFailure.READ_TOKEN_INVALID
             is ConvexFailure.ServerRejected -> RowReadFailure.SERVER_REJECTED
             ConvexFailure.MalformedResponse,
             ConvexFailure.InvalidResponse,
             -> RowReadFailure.MALFORMED_PAYLOAD
+            ConvexFailure.ProfileBindingRequired -> RowReadFailure.PROFILE_BINDING_REQUIRED
+            ConvexFailure.ViewerNotAllowed -> RowReadFailure.VIEWER_NOT_ALLOWED
+            ConvexFailure.Forbidden -> RowReadFailure.SERVER_REJECTED
+            ConvexFailure.AccountImmutable,
+            ConvexFailure.AccountNotFound,
+            ConvexFailure.CategoryNotInBudget,
+            ConvexFailure.InconsistentBtcTuple,
+            -> RowReadFailure.SERVER_REJECTED
         }
         is ConvexResult.Ok,
         ConvexResult.Missing,

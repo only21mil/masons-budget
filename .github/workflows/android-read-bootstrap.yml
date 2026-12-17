@@ -1,6 +1,7 @@
-name: Android read + todo bootstrap APKs
+name: Android device bootstrap APKs
 
-# This is an exceptional combined read + todo-write enrollment path. It is
+# This is an exceptional Wave 0 v2 device-scoped bootstrap enrollment path;
+# capabilities come from the minted server slot, not from a Gradle flag. It is
 # manual-only and uses the existing stable debug signing identity so both APKs
 # update the installed Fold app without an uninstall. The temporary pairing
 # secret must be removed by a repository administrator after the run; this
@@ -17,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build combined bootstrap and clean replacement APKs
+    name: Build device bootstrap and clean replacement APKs
     if: github.repository == 'only21mil/masons-budget'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -62,7 +63,7 @@ jobs:
           keystore_file="$private_root/vogel-debug.keystore"
 
           if [ -z "${PAIRING:-}" ]; then
-            echo "::error::A todo-write-enabled ANDROID_READ_BOOTSTRAP_PAIR is required for this manual run."
+            echo "::error::A fresh device-scoped ANDROID_READ_BOOTSTRAP_PAIR is required for this manual run."
             exit 1
           fi
           if [ -z "${KEYSTORE_BASE64:-}" ]; then
@@ -105,8 +106,9 @@ jobs:
             --clean-out "$clean_apk"
 
           # The helper deletes the entire app build tree between assemblies.
-          # It also verifies the non-secret todo-write intent is true only in
-          # the first BuildConfig and false in the clean replacement. Inspect
+          # It also verifies the first BuildConfig embeds the pairing, the clean
+          # replacement carries an empty pairing and read token, and neither
+          # contains the removed todo-write flag. Inspect
           # decompressed dex strings without placing the pairing in argv or
           # output: bootstrap must carry it and the fresh replacement must not.
           unzip -p "$bootstrap_apk" 'classes*.dex' > "$private_root/bootstrap.dex"

@@ -278,6 +278,40 @@ final class ConvexSyncRetryController {
 
 extension UserDefaults: SyncMetadataStoring {}
 
+/// Monotonic fence for completed local todo writes.
+///
+/// A todo snapshot is only as fresh as the moment its fetch started. When a
+/// local create, edit, restore or delete for a todo completes after that
+/// moment, the in-flight snapshot cannot prove the todo's absence or presence,
+/// and must not install its older revision on that row. Every other row is
+/// reconciled normally, so a remote delete of the newest todo, or an empty
+/// snapshot, still removes the server-authoritative local copies.
+@MainActor
+enum TodoLocalWriteFence {
+    private(set) static var generation: UInt64 = 0
+    /// Last completion generation per todo id. Bounded by the number of
+    /// distinct todos this process has written.
+    private static var completedAt: [String: UInt64] = [:]
+
+    static func recordCompletedWrite(id: String) {
+        generation &+= 1
+        completedAt[id] = generation
+    }
+
+    /// True when a local write for `id` completed after `fence` was taken.
+    static func completedWrite(for id: String, after fence: UInt64) -> Bool {
+        (completedAt[id] ?? 0) > fence
+    }
+
+    /// Installs an accepted server revision for a local write and records the
+    /// completion in the same main-actor step.
+    static func installAcceptedRevision(_ revision: Double, on todo: TodoItem) {
+        todo.updatedAtMs = revision
+        todo.hasServerAuthority = true
+        recordCompletedWrite(id: todo.id)
+    }
+}
+
 @MainActor
 final class ConvexSyncService {
     private let reader: ConvexDataReader
@@ -426,11 +460,17 @@ final class ConvexSyncService {
         errors: [String],
         totalEntities: Int,
     ) {
-        let published = Self.completedVersions(
+        var published = Self.completedVersions(
             previous: previous,
             remote: remote,
             completed: completed,
         )
+        // A successful source is loaded even when the revision probe was
+        // temporarily unreachable. Store a local success marker so fresh,
+        // genuinely empty data does not render as unavailable.
+        for source in completed where published[source] == nil {
+            published[source] = now()
+        }
         metadataStore.set(member.rawValue, forKey: Self.versionsMemberKey)
         metadataStore.set(Array(failed), forKey: Self.failedFilesKey)
         if errors.isEmpty {
@@ -484,7 +524,7 @@ final class ConvexSyncService {
             guard !Task.isCancelled, selectedMember == member else { return false }
             if !sameMember { metadataStore.removeObject(forKey: Self.dataVersionsKey) }
             metadataStore.set(member.rawValue, forKey: Self.versionsMemberKey)
-            Self.recordFailure("Could not check for updates", at: now, to: metadataStore)
+            Self.recordFailure("Updates: \(Self.syncDiagnostic(error))", at: now, to: metadataStore)
             return false
         }
     }
@@ -519,6 +559,19 @@ final class ConvexSyncService {
         store.set(count, forKey: failureCountKey)
         store.set(now + retryDelay(failureCount: count), forKey: nextRetryKey)
         store.set(message, forKey: lastSyncErrorKey)
+    }
+
+    static func syncDiagnostic(_ error: Error) -> String {
+        if let convex = error as? ConvexError {
+            switch convex {
+            case .offTailnetOrUnreachable: return "OFF_TAILNET"
+            case .offline: return "OFFLINE"
+            default: break
+            }
+            if convex.isReadTokenInvalid { return "READ_TOKEN_INVALID" }
+            if convex.isConfigMissing { return "CONFIG_MISSING" }
+        }
+        return "UNAVAILABLE"
     }
 
     static func publishSuccessfulSync(
@@ -557,7 +610,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Transactions sync failed: \(error.localizedDescription)")
-            errors.append("Transactions: \(error.localizedDescription)")
+            errors.append("Transactions: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -577,7 +630,7 @@ final class ConvexSyncService {
             return 1 + historicalSnapshots.count + categories.count + incomeTransactions.count
         } catch {
             log.error("Budget sync failed: \(error.localizedDescription)")
-            errors.append("Budget: \(error.localizedDescription)")
+            errors.append("Budget: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -591,7 +644,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("BTC accounts sync failed: \(error.localizedDescription)")
-            errors.append("BTC accounts: \(error.localizedDescription)")
+            errors.append("BTC accounts: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -609,7 +662,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("BTC buys sync failed: \(error.localizedDescription)")
-            errors.append("BTC buys: \(error.localizedDescription)")
+            errors.append("BTC buys: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -623,13 +676,16 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("BTC bill pays sync failed: \(error.localizedDescription)")
-            errors.append("BTC bill pays: \(error.localizedDescription)")
+            errors.append("BTC bill pays: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
 
     private func syncTodos(_ errors: inout [String]) async -> Int {
         do {
+            // Taken before the request leaves: any local write that completes
+            // while this snapshot is in flight is newer than the snapshot.
+            let fetchFence = TodoLocalWriteFence.generation
             let batch = try await reader.readTodos(viewer: currentMember)
             try checkSyncActive()
             let models = LedgerMapper.mapTodos(batch.value, viewer: currentMember)
@@ -637,11 +693,12 @@ final class ConvexSyncService {
                 visibleTo: currentMember,
                 with: models,
                 replacementOwners: batch.replacementOwners,
+                fetchFence: fetchFence,
             )
             return models.count
         } catch {
             log.error("Todos sync failed: \(error.localizedDescription)")
-            errors.append("Todos: \(error.localizedDescription)")
+            errors.append("Todos: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -655,7 +712,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("Finances sync failed: \(error.localizedDescription)")
-            errors.append("Finances: \(error.localizedDescription)")
+            errors.append("Finances: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -669,7 +726,7 @@ final class ConvexSyncService {
             return accounts.count
         } catch {
             log.error("Son balances sync failed: \(error.localizedDescription)")
-            errors.append("Son balances: \(error.localizedDescription)")
+            errors.append("Son balances: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -685,7 +742,7 @@ final class ConvexSyncService {
             return 1 + categories.count
         } catch {
             log.error("Mason budget sync failed: \(error.localizedDescription)")
-            errors.append("Mason budget: \(error.localizedDescription)")
+            errors.append("Mason budget: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -731,7 +788,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Mason transactions sync failed: \(error.localizedDescription)")
-            errors.append("Mason transactions: \(error.localizedDescription)")
+            errors.append("Mason transactions: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -749,7 +806,7 @@ final class ConvexSyncService {
             return models.count
         } catch {
             log.error("Mason BTC buys sync failed: \(error.localizedDescription)")
-            errors.append("Mason BTC buys: \(error.localizedDescription)")
+            errors.append("Mason BTC buys: \(Self.syncDiagnostic(error))")
             return 0
         }
     }
@@ -863,19 +920,22 @@ final class ConvexSyncService {
     private func replaceBTCAccounts(ownedBy owners: [FamilyMember], with accounts: [BTCAccount]) throws {
         let existing = try context.fetch(FetchDescriptor<BTCAccount>())
 
-        let remoteKeys = Set(accounts.map(\.key))
+        let remoteKeys = Set(accounts.map(\.identity))
         var existingByKey: [String: BTCAccount] = [:]
         for account in existing {
-            existingByKey[account.key] = account
+            if account.identity.isEmpty {
+                account.identity = BTCAccount.identity(owner: account.ownerMember, key: account.key)
+            }
+            existingByKey[account.identity] = account
         }
 
         for account in existing where owners.contains(account.ownerMember) {
-            guard !remoteKeys.contains(account.key) else { continue }
+            guard !remoteKeys.contains(account.identity) else { continue }
             context.delete(account)
         }
 
         for account in accounts {
-            if let local = existingByKey[account.key] {
+            if let local = existingByKey[account.identity] {
                 updateBTCAccount(local, from: account)
             } else {
                 context.insert(account)
@@ -889,6 +949,7 @@ final class ConvexSyncService {
         local.btc = remote.btc
         local.fiat = remote.fiat
         local.owner = remote.owner
+        local.identity = BTCAccount.identity(owner: remote.ownerMember, key: local.key)
         local.lastUpdated = remote.lastUpdated
     }
 
@@ -1001,6 +1062,7 @@ final class ConvexSyncService {
     private func updateBTCBuy(_ local: BTCBuy, from remote: BTCBuy) {
         local.date = remote.date
         local.source = remote.source
+        local.accountKey = remote.accountKey
         local.amountBTC = remote.amountBTC
         local.amountSats = remote.amountSats
         local.priceUSD = remote.priceUSD
@@ -1077,10 +1139,13 @@ final class ConvexSyncService {
         }
     }
 
+    /// - Parameter fetchFence: `TodoLocalWriteFence.generation` read before the
+    ///   snapshot was requested. Nil treats the snapshot as fetched now.
     func replaceTodos(
         visibleTo viewer: FamilyMember,
         with remoteTodos: [TodoItem],
         replacementOwners: Set<FamilyMember>? = nil,
+        fetchFence: UInt64? = nil,
     ) throws {
         guard remoteTodos.allSatisfy({ viewer.canAccessTodo(ownedBy: $0.ownerMember) }) else {
             throw ConvexRowDecodeError.ownerOutOfScope
@@ -1098,16 +1163,35 @@ final class ConvexSyncService {
         let scopedLegacyImports = exactOwnerExisting.filter {
             $0.createdBy == "mc2" && remoteOwners.contains($0.ownerMember)
         }
+        let scopedAuthoritativeApp = exactOwnerExisting.filter {
+            $0.createdBy == "app" && $0.hasServerAuthority && remoteOwners.contains($0.ownerMember)
+        }
         // Full id index across ALL existing rows so an insert can never collide with an
         // existing @Attribute(.unique) id (app-created or out-of-scope owner).
         let existingById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let remoteById = Dictionary(remoteTodos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let fence = fetchFence ?? TodoLocalWriteFence.generation
+        // A local write that completed after the fetch started is newer than
+        // this snapshot for that one todo. Freshness is per row, never
+        // inferred from the snapshot's largest revision.
+        func writtenAfterFetch(_ id: String) -> Bool {
+            TodoLocalWriteFence.completedWrite(for: id, after: fence)
+        }
         // A todo the user just deleted is removed locally immediately and its
         // remote delete starts immediately. Do not resurrect it if a sync lands
         // while that delete is still in flight. Same-actor (@MainActor) read.
         let pendingDeleteID = TaskUndoStore.shared.pending?.id
+        let inFlightDeleteIDs = TaskUndoStore.shared.inFlightDeleteIDs
+        let pendingDeleteIDs: Set<String> = pendingDeleteID.map { [$0] } ?? []
+        let deletingIDs = inFlightDeleteIDs.union(pendingDeleteIDs)
 
         for remote in remoteTodos {
+            if inFlightDeleteIDs.contains(remote.id) {
+                if let local = existingById[remote.id] {
+                    context.delete(local)
+                }
+                continue
+            }
             if let local = existingById[remote.id] {
                 guard viewer.canAccessTodo(ownedBy: local.ownerMember) else {
                     log.warning("Skipping imported todo \(remote.id): id belongs to another profile")
@@ -1121,18 +1205,48 @@ final class ConvexSyncService {
                         log.warning("Skipping imported todo \(remote.id): id belongs to another profile")
                         continue
                     }
-                    Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                    if !local.hasServerAuthority {
+                        // An accepted local write whose revision readback has
+                        // not landed must not adopt the stale snapshot revision.
+                        if !writtenAfterFetch(local.id) {
+                            Self.installTodoRevision(local, revision: remote.updatedAtMs)
+                        }
+                        continue
+                    }
+                    // Strict server-revision order: an older in-flight
+                    // snapshot never overwrites a newer local edit.
+                    guard let remoteRevision = remote.updatedAtMs,
+                          remoteRevision > (local.updatedAtMs ?? -1)
+                    else { continue }
+                    local.title = remote.title
+                    local.project = remote.project
+                    local.lane = remote.lane
+                    local.area = remote.area
+                    local.notes = remote.notes
+                    local.dueDate = remote.dueDate
+                    local.priority = remote.priority
+                    local.isFlagged = remote.isFlagged
+                    local.isDone = remote.isDone
+                    local.owner = remote.owner
+                    local.createdAt = remote.createdAt
+                    local.updatedAt = remote.updatedAt
+                    local.completedAt = remote.completedAt
+                    local.sourceFile = remote.sourceFile
+                    Self.installTodoRevision(local, revision: remoteRevision)
                     continue
                 }
                 guard local.createdBy == "mc2" else {
                     log.warning("Skipping imported todo \(remote.id): id already owned by another source")
                     continue
                 }
+                guard !writtenAfterFetch(local.id) else { continue }
                 // Content lane: strict `>` — see the tie-break policy above.
                 if remote.updatedAt > local.updatedAt {
                     local.title = remote.title
                     local.project = remote.project
+                    local.lane = remote.lane
                     local.area = remote.area
+                    local.notes = remote.notes
                     local.dueDate = remote.dueDate
                     local.priority = remote.priority
                     local.isFlagged = remote.isFlagged
@@ -1145,15 +1259,20 @@ final class ConvexSyncService {
                     local.createdBy = "mc2"
                 }
                 Self.installTodoRevision(local, revision: remote.updatedAtMs)
-            } else if remote.id != pendingDeleteID {
+            } else if !deletingIDs.contains(remote.id), !writtenAfterFetch(remote.id) {
+                // A delete that completed after the fetch started outranks the
+                // stale snapshot that still lists the todo.
                 context.insert(remote)
             }
         }
 
-        for local in scopedLegacyImports {
-            if remoteById[local.id] == nil {
-                context.delete(local)
-            }
+        for local in scopedLegacyImports where remoteById[local.id] == nil && !deletingIDs.contains(local.id) && !writtenAfterFetch(local.id) {
+            context.delete(local)
+        }
+        for local in scopedAuthoritativeApp
+            where remoteById[local.id] == nil && !deletingIDs.contains(local.id) && !writtenAfterFetch(local.id)
+        {
+            context.delete(local)
         }
     }
 

@@ -60,7 +60,9 @@ struct ProfileSwitcherView: View {
 
     private func profileRow(_ member: FamilyMember) -> some View {
         let isSelected = member == activeMember
-        let isAllowed = activeMember.allowedSwitchTargets.contains(member)
+        let isAllowed = AppAuthenticationState.allowsTarget(
+            member, from: activeMember, boundProfile: AppWritebackConfig.boundProfile,
+        )
 
         return Button {
             select(member)

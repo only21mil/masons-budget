@@ -55,11 +55,15 @@ declare const process: { env: Record<string, string | undefined> };
 // The only evidence is scripts/verify-read-auth.sh reporting ENFORCED — and the
 // permissive admissions logged below. Never leave a hatch on past its soak.
 //
-// Cutover order (docs/convex-read-auth-cutover.md is authoritative):
-//   set ALLOW_TOKENLESS_READ=true → deploy the gated code (still permissive) →
-//   set CONVEX_READ_TOKEN and ship clients that send it (still permissive) →
-//   confirm → remove the hatch. Removing the hatch is the enforcement flip;
-//   re-setting it is the rollback.
+// Cutover is complete (2026-07-26). ALLOW_TOKENLESS_{READ,SYNC} must stay ABSENT
+// in production. Rollback is a FUNCTION REDEPLOY of the last known-good bundle,
+// never re-setting a hatch. Once pairing backfill or an Android v2 bootstrap
+// exists, the pre-Wave-0 schema cannot validate. Rollback keeps the additive
+// Wave 0 schema or fix-forwards. After an older rollback writer, run
+// `npx convex run revisions:bumpAllDomains '{}'` before Wave 0 clients resume.
+// Token rotation uses CONVEX_*_TOKEN_NEXT (dual
+// acceptance), never a tokenless window. docs/convex-read-auth-cutover.md is
+// authoritative; scripts/vv-deploy-preflight.mjs fails if a hatch is present.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -94,6 +98,7 @@ function warnPermissive(hatchVar: string, tokenVar: string, tokenSet: boolean) {
 // that the door is locked, not which key unlocks it.
 function validateSyncToken(token?: string) {
   const expected = process.env.CONVEX_SYNC_TOKEN;
+  const next = process.env.CONVEX_SYNC_TOKEN_NEXT;
   if (process.env.ALLOW_TOKENLESS_SYNC === "true") {
     warnPermissive(
       "ALLOW_TOKENLESS_SYNC",
@@ -108,12 +113,14 @@ function validateSyncToken(token?: string) {
         "is being rejected. Configure the deployment write credential — do " +
         "not set ALLOW_TOKENLESS_SYNC to recover.",
     );
-    throw new Error(
-      "Unauthorized: write auth is not configured (fail-closed).",
-    );
+    throw new ConvexError({ code: "SYNC_UNAUTHORIZED", message: "Unauthorized: write auth is not configured (fail-closed)." });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    throw new Error("Unauthorized: invalid sync token");
+  const matchesCurrent = expected !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    throw new ConvexError({ code: "SYNC_UNAUTHORIZED", message: "Unauthorized: invalid sync token" });
   }
 }
 
@@ -127,6 +134,7 @@ function validateSyncToken(token?: string) {
 // reach an unauthenticated caller.
 function validateReadToken(token?: string) {
   const expected = process.env.CONVEX_READ_TOKEN;
+  const next = process.env.CONVEX_READ_TOKEN_NEXT;
   if (process.env.ALLOW_TOKENLESS_READ === "true") {
     warnPermissive(
       "ALLOW_TOKENLESS_READ",
@@ -141,13 +149,18 @@ function validateReadToken(token?: string) {
         "is being rejected. Configure the deployment read credential — do " +
         "not set ALLOW_TOKENLESS_READ to recover.",
     );
-    throw new ConvexError(
-      "Unauthorized: read auth is not configured (fail-closed).",
-    );
+    throw new ConvexError({ code: "CONFIG_MISSING", message: "read auth is not configured (fail-closed)." });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    throw new ConvexError("Unauthorized: invalid read token");
+  const matchesCurrent = expected !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, expected)
+    : false;
+  const matchesNext = next !== undefined && token !== undefined
+    ? timingSafeEqualStrings(token, next)
+    : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    throw new ConvexError({ code: "READ_TOKEN_INVALID", message: "invalid read token" });
   }
+  console.log("SHARED_TOKEN_READ", "dataFiles");
 }
 
 // Deliberately hatch-free, unlike the two gates above. Minting a mobile pairing
@@ -155,10 +168,11 @@ function validateReadToken(token?: string) {
 // alive through a cutover, so no reason to accept an unauthenticated caller.
 function validateConfiguredSyncToken(token?: string) {
   const expected = process.env.CONVEX_SYNC_TOKEN;
+  const next = process.env.CONVEX_SYNC_TOKEN_NEXT;
   if (!expected) {
     throw new ConvexError({
       code: "CONFIG_MISSING",
-      message: "CONVEX_SYNC_TOKEN is required for mobile pairing",
+      message: "sync auth is not configured (fail-closed).",
     });
   }
   if (token !== undefined && (token.length < 16 || token.length > 512)) {
@@ -167,9 +181,11 @@ function validateConfiguredSyncToken(token?: string) {
       message: "Malformed sync credential.",
     });
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
+  const matchesCurrent = token !== undefined ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
     throw new ConvexError({
-      code: "DEVICE_UNAUTHORIZED",
+      code: "SYNC_UNAUTHORIZED",
       message: "Unauthorized: invalid sync token",
     });
   }
@@ -182,6 +198,7 @@ type PairingErrorCode =
   | "PAIRING_EXPIRED"
   | "PAIRING_NOT_FOUND"
   | "PAIRING_PROOF_INVALID"
+  | "PAIRING_CANCELLED"
   | "VALIDATION_FAILED";
 
 function pairingFailure(code: PairingErrorCode, message: string): never {
@@ -216,15 +233,24 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ANDROID_WRITE_CAPABILITIES = [
   "todos:write", "transactions:write", "budget:write", "bitcoin:write",
 ] as const;
+const PAIRING_DIGEST_DOMAIN = "vogel-vault:mobile-pairing:v2:";
+export const MOBILE_PAIRING_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function pairingProofDigest(proofHash: string): Promise<string> {
+  return sha256Hex(PAIRING_DIGEST_DOMAIN + proofHash);
+}
 
 type AndroidReadBootstrapErrorCode =
   | "ANDROID_READ_BOOTSTRAP_NOT_FOUND"
   | "ANDROID_READ_BOOTSTRAP_EXPIRED"
   | "ANDROID_READ_BOOTSTRAP_ALREADY_CLAIMED"
   | "ANDROID_READ_BOOTSTRAP_PROOF_INVALID"
+  | "ANDROID_BOOTSTRAP_CONTRACT_MISMATCH"
+  | "ANDROID_BOOTSTRAP_CLIENT_UPGRADE_REQUIRED"
   | "CONFIG_MISSING"
   | "DEVICE_ID_CONFLICT"
   | "DEVICE_UNAUTHORIZED"
+  | "SYNC_UNAUTHORIZED"
   | "PAIRING_ID_CONFLICT"
   | "VALIDATION_FAILED";
 
@@ -257,10 +283,11 @@ function validateAndroidReadBootstrapProof(proof: string) {
 
 function validateAndroidReadBootstrapCapabilities(
   capabilities?: readonly string[],
+  allowEmpty = false,
 ) {
   if (
     capabilities !== undefined &&
-    (capabilities.length === 0 ||
+    ((!allowEmpty && capabilities.length === 0) ||
       new Set(capabilities).size !== capabilities.length ||
       capabilities.some((capability) =>
         !ANDROID_WRITE_CAPABILITIES.some((allowed) => allowed === capability)))
@@ -271,6 +298,7 @@ function validateAndroidReadBootstrapCapabilities(
 
 function validateAndroidReadBootstrapSyncToken(token?: string) {
   const expected = process.env.CONVEX_SYNC_TOKEN;
+  const next = process.env.CONVEX_SYNC_TOKEN_NEXT;
   if (!expected || !expected.trim()) {
     androidReadBootstrapFailure("CONFIG_MISSING");
   }
@@ -280,8 +308,10 @@ function validateAndroidReadBootstrapSyncToken(token?: string) {
   ) {
     androidReadBootstrapFailure("VALIDATION_FAILED");
   }
-  if (!token || !timingSafeEqualStrings(token, expected)) {
-    androidReadBootstrapFailure("DEVICE_UNAUTHORIZED");
+  const matchesCurrent = token !== undefined ? timingSafeEqualStrings(token, expected) : false;
+  const matchesNext = next !== undefined && token !== undefined ? timingSafeEqualStrings(token, next) : false;
+  if (!token || (!matchesCurrent && !matchesNext)) {
+    androidReadBootstrapFailure("SYNC_UNAUTHORIZED");
   }
 }
 
@@ -422,6 +452,7 @@ export const createAndroidReadBootstrap = mutation({
     expiresAt: v.float64(),
     capabilities: v.optional(v.array(deviceCapabilityValidator)),
     profile: v.optional(deviceProfileValidator),
+    contract: v.optional(v.literal(2)),
     token: v.optional(v.string()),
   },
   returns: v.object({
@@ -430,14 +461,18 @@ export const createAndroidReadBootstrap = mutation({
   }),
   handler: async (
     ctx,
-    { pairId, proofHash, expiresAt, capabilities, profile, token },
+    { pairId, proofHash, expiresAt, capabilities, profile, contract, token },
   ) => {
     validateAndroidReadBootstrapSyncToken(token);
     validateAndroidReadBootstrapPairId(pairId);
     validateAndroidReadBootstrapProofHash(proofHash);
-    validateAndroidReadBootstrapCapabilities(capabilities);
+    validateAndroidReadBootstrapCapabilities(capabilities, contract === 2);
     const grantsDeviceWrite = (capabilities?.length ?? 0) > 0;
-    if (grantsDeviceWrite !== (profile !== undefined)) {
+    if (contract === 2) {
+      if (capabilities === undefined || profile === undefined) {
+        androidReadBootstrapFailure("VALIDATION_FAILED");
+      }
+    } else if (grantsDeviceWrite !== (profile !== undefined)) {
       androidReadBootstrapFailure("VALIDATION_FAILED");
     }
 
@@ -466,6 +501,7 @@ export const createAndroidReadBootstrap = mutation({
       claimedAt: undefined,
       capabilities,
       profile,
+      contract,
     });
     return { pairId, expiresAt };
   },
@@ -484,6 +520,7 @@ export const claimAndroidReadBootstrap = mutation({
     proof: v.string(),
     deviceId: v.optional(v.string()),
     deviceToken: v.optional(v.string()),
+    clientContract: v.optional(v.literal(2)),
   },
   returns: v.union(
     v.object({
@@ -500,8 +537,15 @@ export const claimAndroidReadBootstrap = mutation({
       capabilities: v.array(deviceCapabilityValidator),
       profile: deviceProfileValidator,
     }),
+    v.object({
+      ok: v.literal(true),
+      pairedAt: v.float64(),
+      deviceId: v.string(),
+      capabilities: v.array(deviceCapabilityValidator),
+      profile: deviceProfileValidator,
+    }),
   ),
-  handler: async (ctx, { pairId, proof, deviceId, deviceToken }) => {
+  handler: async (ctx, { pairId, proof, deviceId, deviceToken, clientContract }) => {
     validateAndroidReadBootstrapPairId(pairId);
     validateAndroidReadBootstrapProof(proof);
     if ((deviceId === undefined) !== (deviceToken === undefined)) {
@@ -532,9 +576,16 @@ export const claimAndroidReadBootstrap = mutation({
       androidReadBootstrapFailure("ANDROID_READ_BOOTSTRAP_EXPIRED");
     }
 
-    validateAndroidReadBootstrapCapabilities(bootstrap.capabilities);
+    if (bootstrap.contract === 2 && clientContract !== 2) {
+      androidReadBootstrapFailure("ANDROID_BOOTSTRAP_CLIENT_UPGRADE_REQUIRED");
+    }
+    if (bootstrap.contract !== 2 && clientContract === 2) {
+      androidReadBootstrapFailure("ANDROID_BOOTSTRAP_CONTRACT_MISMATCH");
+    }
+
+    validateAndroidReadBootstrapCapabilities(bootstrap.capabilities, bootstrap.contract === 2);
     const capabilities = bootstrap.capabilities ?? [];
-    const grantsDeviceWrite = capabilities.length > 0;
+    const grantsDeviceWrite = capabilities.length > 0 || bootstrap.contract === 2;
     if (grantsDeviceWrite) {
       if (deviceId === undefined || deviceToken === undefined) {
         androidReadBootstrapFailure("VALIDATION_FAILED");
@@ -542,7 +593,7 @@ export const claimAndroidReadBootstrap = mutation({
       validateDeviceCredentialShape(deviceId, deviceToken);
 
       const readToken = process.env.CONVEX_READ_TOKEN;
-      if (!isValidAndroidReadToken(readToken)) {
+      if (bootstrap.contract !== 2 && !isValidAndroidReadToken(readToken)) {
         androidReadBootstrapFailure("CONFIG_MISSING");
       }
 
@@ -573,7 +624,7 @@ export const claimAndroidReadBootstrap = mutation({
       await ctx.db.patch(bootstrap._id, { claimedAt: now });
       return {
         ok: true as const,
-        readToken,
+        ...(bootstrap.contract === 2 ? {} : { readToken: readToken as string }),
         pairedAt: now,
         deviceId,
         capabilities,
@@ -615,11 +666,14 @@ export const createMobilePairing = mutation({
     validateConfiguredSyncToken(token);
     const now = Date.now();
     validatePairingInput(pairId, proofHash, createdBy);
+    if (profile === undefined) {
+      pairingFailure("VALIDATION_FAILED", "profile is required");
+    }
     if (!Number.isFinite(expiresAt) || expiresAt <= now) {
       pairingFailure("VALIDATION_FAILED", "expiresAt must be in the future");
     }
-    if (expiresAt > now + 366 * 24 * 60 * 60 * 1000) {
-      pairingFailure("VALIDATION_FAILED", "expiresAt must be within 366 days");
+    if (expiresAt > now + MOBILE_PAIRING_MAX_TTL_MS) {
+      pairingFailure("VALIDATION_FAILED", "expiresAt must be within 24 hours");
     }
 
     const existing = await ctx.db
@@ -631,7 +685,8 @@ export const createMobilePairing = mutation({
     }
     const record = {
       pairId,
-      proofHash,
+      proofHash: undefined,
+      proofDigest: await pairingProofDigest(proofHash),
       createdAt: now,
       expiresAt,
       createdBy: createdBy || "sats",
@@ -642,10 +697,106 @@ export const createMobilePairing = mutation({
           ? undefined
           : normalizeDeviceCapabilities(capabilities),
       profile,
+      cancelledAt: undefined,
     };
 
     await ctx.db.insert("mobilePairings", record);
     return { pairId, expiresAt };
+  },
+});
+
+/** Atomically mint a bounded batch of profile-bound pairing slots. */
+export const createMobilePairings = mutation({
+  args: {
+    slots: v.array(v.object({ pairId: v.string(), proofHash: v.string() })),
+    expiresAt: v.float64(),
+    createdBy: v.string(),
+    capabilities: v.optional(v.array(deviceCapabilityValidator)),
+    profile: deviceProfileValidator,
+    token: v.string(),
+  },
+  returns: v.object({ pairIds: v.array(v.string()), expiresAt: v.float64() }),
+  handler: async (ctx, args) => {
+    validateConfiguredSyncToken(args.token);
+    if (args.slots.length < 1 || args.slots.length > 50) {
+      pairingFailure("VALIDATION_FAILED", "slots must contain 1-50 entries");
+    }
+    if (new Set(args.slots.map((slot) => slot.pairId)).size !== args.slots.length) {
+      pairingFailure("PAIRING_ID_CONFLICT", "Pairing ids must be distinct");
+    }
+    const now = Date.now();
+    if (!Number.isFinite(args.expiresAt) || args.expiresAt <= now ||
+      args.expiresAt > now + MOBILE_PAIRING_MAX_TTL_MS) {
+      pairingFailure("VALIDATION_FAILED", "expiresAt must be within 24 hours");
+    }
+    for (const slot of args.slots) validatePairingInput(slot.pairId, slot.proofHash, args.createdBy);
+    for (const slot of args.slots) {
+      const existing = await ctx.db.query("mobilePairings")
+        .withIndex("by_pair_id", (q) => q.eq("pairId", slot.pairId)).unique();
+      if (existing) pairingFailure("PAIRING_ID_CONFLICT", "Pairing id is already in use");
+    }
+    const capabilities = args.capabilities === undefined
+      ? undefined
+      : normalizeDeviceCapabilities(args.capabilities);
+    for (const slot of args.slots) {
+      await ctx.db.insert("mobilePairings", {
+        pairId: slot.pairId,
+        proofHash: undefined,
+        proofDigest: await pairingProofDigest(slot.proofHash),
+        createdAt: now,
+        expiresAt: args.expiresAt,
+        createdBy: args.createdBy,
+        claimedAt: undefined,
+        deviceId: undefined,
+        capabilities,
+        profile: args.profile,
+        cancelledAt: undefined,
+      });
+    }
+    return { pairIds: args.slots.map((slot) => slot.pairId), expiresAt: args.expiresAt };
+  },
+});
+
+/**
+ * Idempotently expire unclaimed slots after a failed mint/file write.
+ *
+ * Every requested id lands in exactly one bucket. `alreadyCancelled` counts
+ * unclaimed slots an earlier call already cancelled, so a retry after a lost
+ * response can verify the slot is dead instead of seeing it unaccounted for.
+ */
+export const cancelMobilePairings = mutation({
+  args: { pairIds: v.array(v.string()), token: v.string() },
+  returns: v.object({
+    cancelled: v.float64(),
+    alreadyCancelled: v.float64(),
+    alreadyClaimed: v.array(v.string()),
+    notFound: v.float64(),
+  }),
+  handler: async (ctx, args) => {
+    validateConfiguredSyncToken(args.token);
+    if (args.pairIds.length < 1 || args.pairIds.length > 50) {
+      pairingFailure("VALIDATION_FAILED", "pairIds must contain 1-50 entries");
+    }
+    const now = Date.now();
+    let cancelled = 0;
+    let alreadyCancelled = 0;
+    let notFound = 0;
+    const alreadyClaimed: string[] = [];
+    for (const pairId of args.pairIds) {
+      const pairing = await ctx.db.query("mobilePairings")
+        .withIndex("by_pair_id", (q) => q.eq("pairId", pairId)).unique();
+      if (!pairing) {
+        notFound += 1;
+      } else if (pairing.claimedAt !== undefined) {
+        alreadyClaimed.push(pairId);
+      } else if (pairing.cancelledAt === undefined) {
+        await ctx.db.patch(pairing._id, { expiresAt: now, cancelledAt: now });
+        cancelled += 1;
+      } else {
+        alreadyCancelled += 1;
+      }
+    }
+    return { cancelled, alreadyCancelled, alreadyClaimed, notFound };
   },
 });
 
@@ -657,16 +808,26 @@ export const claimMobilePairing = mutation({
     deviceName: v.string(),
     deviceId: v.string(),
     deviceToken: v.string(),
+    responseVersion: v.optional(v.literal(2)),
   },
-  returns: v.object({
-    ok: v.literal(true),
-    deviceId: v.string(),
-    pairedAt: v.float64(),
-    capabilities: v.array(deviceCapabilityValidator),
-  }),
+  returns: v.union(
+    v.object({
+      ok: v.literal(true),
+      deviceId: v.string(),
+      pairedAt: v.float64(),
+      capabilities: v.array(deviceCapabilityValidator),
+    }),
+    v.object({
+      ok: v.literal(true),
+      deviceId: v.string(),
+      pairedAt: v.float64(),
+      capabilities: v.array(deviceCapabilityValidator),
+      profile: deviceProfileValidator,
+    }),
+  ),
   handler: async (
     ctx,
-    { pairId, proofHash, deviceName, deviceId, deviceToken },
+    { pairId, proofHash, deviceName, deviceId, deviceToken, responseVersion },
   ) => {
     const now = Date.now();
     validatePairingInput(pairId, proofHash);
@@ -689,13 +850,17 @@ export const claimMobilePairing = mutation({
     // and verified BEFORE claim state or expiry are disclosed. Reporting
     // ALREADY_CLAIMED / PAIRING_EXPIRED first would let anyone holding a pairId
     // probe that slot's state without ever possessing its secret.
-    if (!equalSha256Hex(pairing.proofHash, proofHash)) {
+    const presentedDigest = await pairingProofDigest(proofHash);
+    const proofMatches = pairing.proofDigest !== undefined
+      ? equalSha256Hex(pairing.proofDigest, presentedDigest)
+      : pairing.proofHash !== undefined && equalSha256Hex(pairing.proofHash, proofHash);
+    if (!proofMatches) {
       pairingFailure("PAIRING_PROOF_INVALID", "Invalid pairing proof");
     }
-    if (pairing.claimedAt) {
+    if (pairing.claimedAt !== undefined) {
       pairingFailure("PAIRING_ALREADY_CLAIMED", "Pairing already claimed");
     }
-    if (pairing.expiresAt <= now) {
+    if (pairing.cancelledAt !== undefined || pairing.expiresAt <= now) {
       pairingFailure("PAIRING_EXPIRED", "Pairing expired");
     }
 
@@ -723,12 +888,19 @@ export const claimMobilePairing = mutation({
     await ctx.db.insert("mobileDevices", deviceRecord);
 
     await ctx.db.patch(pairing._id, { claimedAt: now, deviceId });
-    return {
+    const result = {
       ok: true as const,
       deviceId,
       pairedAt: now,
       capabilities: normalizeDeviceCapabilities(pairing.capabilities),
     };
+    if (responseVersion === 2) {
+      if (pairing.profile === undefined) {
+        pairingFailure("VALIDATION_FAILED", "Pairing profile is unavailable");
+      }
+      return { ...result, profile: pairing.profile };
+    }
+    return result;
   },
 });
 
