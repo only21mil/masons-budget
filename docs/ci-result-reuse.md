@@ -40,9 +40,12 @@ The landing verifier requires:
   hashes, unchanged public protection policy and `BUDGET_CI_REUSE_EPOCH`.
 - Equal candidate, tested and landed trees. A two-parent landing must have the
   exact tested base and candidate as its ordered parents. A fast-forward keeps
-  the candidate SHA and must descend from the tested base. Squash landings are
-  refused because their single parent cannot prove that topology.
-  Release-qualified PRs must use the repository's merge-commit method.
+  the candidate SHA and must descend from the tested base. Any landing that
+  creates a new commit SHA without `[tested base, candidate]` as its ordered
+  parents — such as a squash merge, whose single parent is only the base — is
+  refused. Because GitHub PR merges do not fast-forward (and rules must not be
+  bypassed to force one), release-qualified PRs must use the repository's
+  merge-commit method.
 - Stable source workflows, checks, protection and current main across the
   final readback. The PR readback compares its authority fields (number, state,
   draft, head/base/merge commits and repositories, author, permissions,
@@ -110,8 +113,11 @@ GITHUB_REPOSITORY=only21mil/masons-budget \
 This command performs API/Git verification only. No CI workflow dispatch is
 needed after merge. A refusal stops promotion/release follow-through; investigate
 its reason and qualify the affected reviewed source again if inputs are missing,
-expired or changed. Do not manufacture proof for an old run, silently launch a
-full main suite, or rewrite a source SHA to match the landing.
+expired or changed. If a squash or other rewritten-SHA landing already reached
+main, its immutable topology cannot be repaired in place. Use a fresh reviewed
+PR, qualify it on the current main base, land it with a merge commit, and verify
+that exact landing before promotion. Do not manufacture proof for an old run,
+silently launch a full main suite, or rewrite a source SHA to match the landing.
 
 ## Focused checks
 
