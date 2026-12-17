@@ -76,7 +76,7 @@ concurrency:
 env:
   # Both registered Apple hosts must expose this exact version through their
   # selected /Applications/Xcode.app. A mismatch fails before build work starts.
-  XCODE_VERSION: '27.2'
+  XCODE_VERSION: '27.3'
   BUDGET_CI_REUSE_EPOCH: ${{ vars.BUDGET_CI_REUSE_EPOCH }}
 
 jobs:
@@ -247,7 +247,7 @@ jobs:
           fetch-depth: 0
 
       # Self-hosted: setup-xcode expects the hosted image's versioned bundles
-      # (/Applications/Xcode_27.2.app). Our build hosts have a single /Applications/
+      # (/Applications/Xcode_27.3.app). Our build hosts have a single /Applications/
       # Xcode.app, so that action fails outright. Assert the version instead —
       # the guarantee we actually need is "the pinned Xcode is what built this",
       # and a mismatch must fail loudly rather than silently build with another.

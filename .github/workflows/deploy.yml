@@ -142,7 +142,7 @@ jobs:
       - name: Verify the pinned Xcode
         run: |
           set -euo pipefail
-          expected='27.2'
+          expected='27.3'
           # NOT `xcodebuild -version | head -1`: head closes the pipe after one
           # line, xcodebuild writes into the closed descriptor and dies with an
           # uncaught NSException, exit 134. Capture in full, then parse.

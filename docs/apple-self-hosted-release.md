@@ -8,7 +8,7 @@ release.
 
 - MacBook Pro primary: `self-hosted`, `macOS`, `ARM64`, `xcode`, `mason-mbp`
 - Mac mini fallback: `self-hosted`, `macOS`, `ARM64`, `xcode`, `mason-mini`
-- Both hosts must expose Xcode `27.2` through `/Applications/Xcode.app`.
+- Both hosts must expose Xcode `27.3` through `/Applications/Xcode.app`.
 - The mini is selected only with the manual `apple_runner: mini` input.
 
 Do not put both custom machine labels on one runner. Automatic Swift events
