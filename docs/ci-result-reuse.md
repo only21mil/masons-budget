@@ -42,8 +42,8 @@ The landing verifier requires:
   exact tested base and candidate as its ordered parents. A fast-forward keeps
   the candidate SHA and must descend from the tested base. Any landing that
   creates a new commit SHA without `[tested base, candidate]` as its ordered
-  parents — such as a squash merge, whose single parent is only the base — is
-  refused. Because GitHub PR merges do not fast-forward (and rules must not be
+  parents — such as a squash or rebase merge, whose single parent is only the
+  then-current base — is refused with `landed ordered parents changed`. Because GitHub PR merges do not fast-forward (and rules must not be
   bypassed to force one), release-qualified PRs must use the repository's
   merge-commit method.
 - Stable source workflows, checks, protection and current main across the
@@ -114,10 +114,17 @@ This command performs API/Git verification only. No CI workflow dispatch is
 needed after merge. A refusal stops promotion/release follow-through; investigate
 its reason and qualify the affected reviewed source again if inputs are missing,
 expired or changed. If a squash or other rewritten-SHA landing already reached
-main, its immutable topology cannot be repaired in place. Use a fresh reviewed
-PR, qualify it on the current main base, land it with a merge commit, and verify
-that exact landing before promotion. Do not manufacture proof for an old run,
-silently launch a full main suite, or rewrite a source SHA to match the landing.
+main, its immutable topology cannot be repaired in place. A follow-up receipt
+qualifies only that PR's own base-to-head diff, so path-filtered skips do not
+re-qualify platform trees changed by the earlier landing. If the rewritten
+landing lacks complete, unexpired qualification for its exact tree, do not use
+an unrelated narrow PR to clear the gate. Revert and re-land the affected
+changes, or make the recovery PR re-qualify every affected platform tree, then
+land it with a merge commit and verify that exact landing before promotion. If
+the earlier landing's exact tree already has complete, unexpired qualification,
+retain that evidence separately and do not treat skipped checks in the recovery
+receipt as platform proof. Do not manufacture proof for an old run, silently
+launch a full main suite, or rewrite a source SHA to match the landing.
 
 ## Focused checks
 

@@ -6,6 +6,7 @@ import os
     import AppKit
 #endif
 
+// Keep topology-repair candidates in the Apple-owned diff so their release proof runs the iOS checks.
 @main
 struct MasonsBudgetApp: App {
     private static let resetLog = Logger(subsystem: "com.sats21m.masonsbudget", category: "App")
