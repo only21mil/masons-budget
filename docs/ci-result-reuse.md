@@ -40,7 +40,9 @@ The landing verifier requires:
   hashes, unchanged public protection policy and `BUDGET_CI_REUSE_EPOCH`.
 - Equal candidate, tested and landed trees. A two-parent landing must have the
   exact tested base and candidate as its ordered parents. A fast-forward keeps
-  the candidate SHA and must descend from the tested base.
+  the candidate SHA and must descend from the tested base. Squash landings are
+  refused because their single parent cannot prove that topology.
+  Release-qualified PRs must use the repository's merge-commit method.
 - Stable source workflows, checks, protection and current main across the
   final readback. The PR readback compares its authority fields (number, state,
   draft, head/base/merge commits and repositories, author, permissions,
