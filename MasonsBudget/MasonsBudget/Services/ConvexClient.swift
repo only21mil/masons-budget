@@ -125,7 +125,7 @@ enum ConvexConfig {
         if let profile = AppWritebackConfig.boundProfile, !profile.isAdult { return false }
         #if MAC_DESIGN_PACKET
             // Render the connected UI using fixture reads; credentials remain empty.
-            true
+            return true
         #else
             return !syncToken.isEmpty
         #endif
