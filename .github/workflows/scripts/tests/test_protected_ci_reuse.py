@@ -593,6 +593,10 @@ class LandingTests(unittest.TestCase):
                 self.api.sources["swift"][field] = original
 
     def test_landed_tree_parents_ref_and_required_app_changes_refuse(self):
+        self.api.landed["parents"] = [{"sha": BASE}]
+        with self.assertRaisesRegex(reuse.Refusal, "landed ordered parents changed"):
+            self.verify()
+        self.api.landed["parents"] = [{"sha": BASE}, {"sha": SOURCE}]
         self.api.landed["parents"].reverse()
         self.refuse()
         self.api.landed["parents"].reverse()
