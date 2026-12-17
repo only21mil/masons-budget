@@ -43,8 +43,9 @@ The landing verifier requires:
   the candidate SHA and must descend from the tested base. Any landing that
   creates a new commit SHA without `[tested base, candidate]` as its ordered
   parents — such as a squash or rebase merge, whose single parent is only the
-  then-current base — is refused with `landed ordered parents changed`. Because GitHub PR merges do not fast-forward (and rules must not be
-  bypassed to force one), release-qualified PRs must use the repository's
+  then-current base — is refused with `landed ordered parents changed`.
+  Because GitHub PR merges do not fast-forward (and rules must not be bypassed
+  to force one), release-qualified PRs must use the repository's
   merge-commit method.
 - Stable source workflows, checks, protection and current main across the
   final readback. The PR readback compares its authority fields (number, state,
